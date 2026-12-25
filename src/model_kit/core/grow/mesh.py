@@ -35,6 +35,7 @@ from model_kit.core.grow.shape import (
     SEGMENT_EPS,
     SIDE,
     UP,
+    WELD_REACH,
 )
 from model_kit.core.grow.skeleton import DOME, Skeleton, arc_lengths, unit
 from model_kit.core.sight import Sight
@@ -115,6 +116,12 @@ class Lobe:
     half_width: float  # radians about the axis
 
 
+def _lobe_fall(s: np.ndarray, lobe: Lobe) -> np.ndarray:
+    """The share of a lobe's reach left at each arc length: a smoothstep from 1 to 0."""
+    x = np.clip((s - lobe.seat_s) / lobe.height, 0.0, 1.0)
+    return 1.0 - x * x * (3.0 - 2.0 * x)
+
+
 def _lobed_radii(pts, radii, ns, bs, sides: int, lobes) -> np.ndarray:
     """(rings, sides) corner radii: the ring's radius, pushed out by each lobe's cos squared bump
     about its root's azimuth in the ring's own frame, scaled by the smoothstep fall with height."""
@@ -122,8 +129,7 @@ def _lobed_radii(pts, radii, ns, bs, sides: int, lobes) -> np.ndarray:
     ang = 2.0 * np.pi * np.arange(sides) / sides
     out = np.repeat(radii[:, None], sides, axis=1)
     for lobe in lobes:
-        x = np.clip((s - lobe.seat_s) / lobe.height, 0.0, 1.0)
-        fall = 1.0 - x * x * (3.0 - 2.0 * x)
+        fall = _lobe_fall(s, lobe)
         u, v = ns @ lobe.direction, bs @ lobe.direction
         round_here = np.hypot(u, v) > FLAT_EPS  # a ring seen along the root has no side to bulge
         gap = np.abs((ang[None, :] - np.arctan2(v, u)[:, None] + np.pi) % (2.0 * np.pi) - np.pi)
@@ -261,7 +267,8 @@ def _fillet(d_in: np.ndarray, d_out: np.ndarray, node: np.ndarray, rho: float, t
     return centre + rho * (np.outer(-np.cos(theta), inward) + np.outer(np.sin(theta), d_in))
 
 
-def _round_bends(pts: np.ndarray, radii: np.ndarray, sight: Sight) -> tuple[np.ndarray, np.ndarray]:
+def _round_bends(pts: np.ndarray, radii: np.ndarray, sight: Sight, sides: int | None = None,
+                 lobes=(), chord: float | None = None) -> tuple[np.ndarray, np.ndarray]:
     """The axis and radii with each kink that would show rounded where it can be (the buds-v2
     mesh), and kept as a sharp crease where it cannot.
 
@@ -287,19 +294,95 @@ def _round_bends(pts: np.ndarray, radii: np.ndarray, sight: Sight) -> tuple[np.n
     tree's limb can turn sharply where it grew so (a tree is not a hose bent smooth), and the room
     goes back to its neighbours. When several arcs fold at once, only the one furthest short is
     creased before the bands are shared again, so a bend that can be rounded once its neighbour
-    is kept is rounded. A crease's edges are judged by `detail` like any other edge.
+    is kept is rounded. A crease's edges are judged by `detail` like any other edge, so a crease
+    that would show is not kept: the node that crowds it is dropped and the limb is rounded again,
+    with a longer band for the arc (`_without_crowding`).
 
     The wall is then read as `detail` reads it (`_over_gap_bands`, on the tube's own sides). An
     edge over the gap adds a chord to the arc it lies on, or rounds the kink it lies beside (a kink
     judged quiet on whole bands may not be once an arc has taken one), until none shows; an edge
-    beside a crease is the crease's, and is left as it is."""
+    beside a crease is the crease's, and is left to it.
+
+    A trunk with root lobes is wider than its radii, and its lobes may need more sides than the
+    plain tube: `lobes` and `sides` give both, so an arc clears the lobes too and the wall is read
+    on the sides it will have. With `chord`, the arcs in the lobes' height are cut in chords no
+    longer than that, for `_flare_path` to resample."""
+    whole = pts
+    while True:
+        path, shown = _round_kinks(pts, radii, sight, sides, lobes, chord)
+        if not shown:
+            return path
+        freed = _without_crowding(pts, radii, shown, whole, lobes)
+        if freed is None:
+            return path
+        pts, radii = freed
+
+
+def _bulge(pts: np.ndarray, lobes) -> np.ndarray:
+    """(n,) how far past the round tube the furthest lobe reaches at each point."""
+    s = arc_lengths(pts)
+    out = np.zeros(len(pts))
+    for lobe in lobes:
+        out = np.maximum(out, lobe.extra * _lobe_fall(s, lobe))
+    return out
+
+
+def _without_crowding(pts, radii, shown: set[int], whole, lobes
+                      ) -> tuple[np.ndarray, np.ndarray] | None:
+    """The points and radii less one node beside a crease that shows (`shown`), or None when no
+    node can go.
+
+    A bend is a crease because a band beside it is shorter than the reach its arc needs and the
+    reach the bend at the band's other end needs. The node at that other end is a point of the pipe
+    model (a seat, a step of the radius), not a place where the limb has to have a ring, so it
+    goes. Where it is the limb's first or last point it stays, and the crease's own node goes: the
+    limb ends in a stub too short to turn in. The band furthest short goes first. No node goes
+    whose loss would leave any of the limb's own points (`whole`, which its children stand on)
+    outside its wall."""
+    n = len(pts)
+    seg = pts[1:] - pts[:-1]
+    length = np.sqrt((seg * seg).sum(axis=1))
+    wide = radii + _bulge(pts, lobes)
+    need = np.zeros(n)
+    for k in range(1, n - 1):
+        need[k] = float(wide[k - 1:k + 2].max()) * np.tan(_turn(seg[k - 1], seg[k]) / 2.0)
+    short = []
+    for k in shown:
+        for j in (k - 1, k + 1):
+            over = need[k] + need[j] - length[min(j, k)]
+            if over > 0.0:
+                short.append((-over, j if 0 < j < n - 1 else k))
+    for _, j in sorted(short):
+        less, thin = np.delete(pts, j, axis=0), np.delete(radii, j)
+        if all(_off_axis(less, thin, q) < 0.0 for q in whole):
+            return less, thin
+    return None
+
+
+def _off_axis(pts, radii, q) -> float:
+    """How far q lies outside the tube round the polyline (under 0: inside it)."""
+    a, ab = pts[:-1], pts[1:] - pts[:-1]
+    f = np.clip(((q - a) * ab).sum(axis=1) / np.maximum((ab * ab).sum(axis=1), SEGMENT_EPS),
+                0.0, 1.0)
+    off = np.sqrt(((a + ab * f[:, None] - q) ** 2).sum(axis=1))
+    return float((off - (radii[:-1] + f * (radii[1:] - radii[:-1]))).min())
+
+
+def _round_kinks(pts, radii, sight: Sight, sides: int | None, lobes, chord: float | None
+                 ) -> tuple[tuple[np.ndarray, np.ndarray], set[int]]:
+    """(the rounded points and radii, and the creases with an edge over the gap beside them) of one
+    limb: `_round_bends` on the nodes it is given. A crease in the lobes' height always counts: the
+    flare needs rings there, and rings set beside a crease cross."""
     if len(pts) < 3:
-        return pts, radii
+        return (pts, radii), set()
     seg = pts[1:] - pts[:-1]
     length = np.sqrt((seg * seg).sum(axis=1))
     rise = radii[1:] - radii[:-1]
     lean = np.arctan2(rise, length)  # the wall's lean against the axis, per band
-    sides = tube_sides(float(radii.max()), sight)
+    if sides is None:
+        sides = tube_sides(float(radii.max()), sight)
+    bulge = _bulge(pts, lobes)
+    wide = radii + bulge
     # node: (bend, turn in degrees, thickest ring)
     kinks: dict[int, tuple[float, float, float]] = {}
     rounded: set[int] = set()
@@ -311,13 +394,15 @@ def _round_bends(pts: np.ndarray, radii: np.ndarray, sight: Sight) -> tuple[np.n
         turn = float(np.degrees(bend + abs(float(lean[k] - lean[k - 1]))))
         if not turn > 0.0:
             continue
-        kinks[k] = (bend, turn, float(radii[k - 1:k + 2].max()))
+        kinks[k] = (bend, turn, float(wide[k - 1:k + 2].max()))
         if turn >= sight.crease_deg or edges.chord_sagitta(min(a, b), turn) > sight.gap:
             rounded.add(k)
     creases: set[int] = set()
     counts: dict[int, int] = {}
+    fine = {} if chord is None else dict.fromkeys(np.flatnonzero(bulge > 0.0).tolist(), chord)
     while True:
-        path, owner, folds = _rounded(pts, radii, seg, length, rise, kinks, rounded, counts, sight)
+        path, owner, folds = _rounded(pts, radii, seg, length, rise, kinks, rounded, counts, sight,
+                                      bulge, fine)
         if folds:
             # Crease one fold, the one furthest short of the reach it needs, and share the bands
             # again: the room it gives back may let the others round (two bends that crowd one
@@ -328,23 +413,26 @@ def _round_bends(pts: np.ndarray, radii: np.ndarray, sight: Sight) -> tuple[np.n
             creases.add(worst)
             continue
         finer, more = set(), set()  # arcs that take a chord more, kinks to round
+        shown: set[int] = set()  # creases that show
         for j in _over_gap_bands(*path, sides, sight) if kinks else ():
             here = {int(owner[j]), int(owner[j + 1])}
             if not here & creases:
                 finer |= here & rounded
                 more |= (here & set(kinks)) - rounded
+            shown |= here & creases
         if not (finer or more):
-            return path
+            return path, shown | {k for k in creases if bulge[k] > 0.0}
         for k in finer:
             counts[k] += 1
         rounded |= more
 
 
-def _rounded(pts, radii, seg, length, rise, kinks, rounded, counts, sight):
+def _rounded(pts, radii, seg, length, rise, kinks, rounded, counts, sight, bulge, fine):
     """((points, radii), the node each row belongs to, and each kink in `rounded` whose arc would
     fold with how far its reach falls short of `r tan(bend / 2)`, r its thickest ring) of a limb
     with the kinks in `rounded` blended and the others kept (`_round_bends`). `counts` holds each
-    blend's chords, and gets the starting count of a new one."""
+    blend's chords, and gets the starting count of a new one. `bulge` is how far root lobes reach
+    past each node's ring, and `fine` the longest chord of an arc that has one."""
     n = len(pts)
     want, least = np.zeros(n), np.zeros(n)
     for k, (bend, turn, thick) in kinks.items():
@@ -375,10 +463,13 @@ def _rounded(pts, radii, seg, length, rise, kinks, rounded, counts, sight):
             counts[k] = max(edges.segments_for((span + kinks[k][2] * bend) / np.radians(turn),
                                                turn, sight.gap),
                             int(turn // sight.crease_deg) + 1)
+            if k in fine:
+                counts[k] = max(counts[k], int(np.ceil(span / fine[k])))
         p, r = _blend(pts[k], seg[k - 1] / a, seg[k] / b, bend, float(arc[k]), float(radii[k]),
                       float(rise[k - 1] / a), float(rise[k] / b), counts[k])
-        if not (rho > r.max() and r.min() > 0.0):
-            folds[k] = max(float(r.max()) * np.tan(bend / 2.0) - float(arc[k]), 0.0)
+        thick = float(r.max() + bulge[k - 1:k + 2].max())
+        if not (rho > thick and r.min() > 0.0):
+            folds[k] = max(thick * np.tan(bend / 2.0) - float(arc[k]), 0.0)
         out_p.append(p)
         out_r.append(r)
         owner.extend([k] * len(p))
@@ -387,9 +478,11 @@ def _rounded(pts, radii, seg, length, rise, kinks, rounded, counts, sight):
     owner.append(n - 1)
     path, radius, owner = np.concatenate(out_p), np.concatenate(out_r), np.array(owner)
     # Where the arcs on a band take all of it (or an arc takes a whole band up to a kept node),
-    # the ring that ends one is the ring that starts the next: what is left of the band has no
-    # direction, so it is one ring, and the node's own ring is the one kept.
-    full = length - arc[:-1] - arc[1:] <= NO_DIRECTION
+    # the ring that ends one is the ring that starts the next: what is left of the band is so short
+    # that corners of its two rings can weld into one vertex, so it is one ring, and the node's own
+    # ring is the one kept. (A nearly straight kept node keeps its neighbours' arcs off by about a
+    # millionth of a unit, which is such a band.)
+    full = length - arc[:-1] - arc[1:] <= WELD_REACH
     first = np.concatenate([[True], owner[1:] != owner[:-1]])  # each item's first row
     same = np.zeros(len(path), dtype=bool)
     for i in np.flatnonzero(first)[1:]:
@@ -648,24 +741,78 @@ def _lobed_gaps(pts, radii, lobes, sides: int, crease_deg: float) -> tuple[float
     return girth, max(across, diagonal)
 
 
-def _lobed_rings(pts, radii, lobes, sight: Sight, who: str
-                 ) -> tuple[np.ndarray, np.ndarray, int]:
-    """The rings and the corners per ring of a buds-v2 tube with root lobes: the flare is cut in
-    `FLARE_RINGS` steps and the ring in the sides a plain tube of its thickest ring needs, and
-    each is raised by one while a lobe's outline (more sides) or profile (more steps) still shows
-    a gap. No ring goes in within the gap of another, so once every lobe's steps are that short
-    more steps cannot help; the profile is then still over the gap, and `who` (the piece) is named
-    in the error: a tube over what the eye resolves is never returned."""
-    sides = tube_sides(float(radii.max()), sight)
+def _flare_path(pts, radii, lobes, step: float) -> tuple[np.ndarray, np.ndarray]:
+    """The path with its rings in the lobes' height set `step` apart along it, from its base to the
+    first of its own points past the flare. Evenly spaced rings each stand square to the path's
+    bend, so where an arc clears the lobes no ring crosses its neighbour; a ring set close to a
+    corner of the path does."""
+    cum = arc_lengths(pts)
+    top = max(lobe.seat_s + lobe.height for lobe in lobes)
+    past = min(int(np.searchsorted(cum, top)), len(pts) - 1)
+    arcs = np.linspace(0.0, cum[past], int(np.ceil(cum[past] / step)) + 1)
+    at = np.concatenate([arcs, cum[past + 1:]])
+    return np.stack([np.interp(at, cum, pts[:, k]) for k in range(3)], axis=1), np.interp(
+        at, cum, radii)
+
+
+def _rings_cross(pts, radii, sides: int, lobes) -> bool:
+    """Whether a ring in the lobes' height has a corner that is not ahead of the same corner of the
+    ring before it: the wall folds back on itself there."""
+    rings, tans, *_ = _rings(pts, radii, sides, lobes)
+    top = max(lobe.seat_s + lobe.height for lobe in lobes)
+    flare = np.flatnonzero(arc_lengths(pts)[:-1] < top)
+    return any(float(((rings[i + 1] - rings[i]) @ (tans[i] + tans[i + 1])).min()) <= 0.0
+               for i in flare)
+
+
+def _lobed_rings(pts, radii, lobes_of, sight: Sight, who: str
+                 ) -> tuple[np.ndarray, np.ndarray, int, list[Lobe]]:
+    """The rings, the corners per ring and the lobes of a buds-v2 tube with root lobes, from the
+    limb's merged points. `lobes_of(points, radii)` places the lobes on a path.
+
+    First the limb is rounded as a plain tube, the flare is cut in `FLARE_RINGS` steps and the ring
+    in the sides a plain tube of its thickest ring needs, and each is raised by one while a lobe's
+    outline (more sides) or profile (more steps) still shows a gap. No ring goes in within the gap
+    of another, so once every lobe's steps are that short more steps cannot help.
+
+    What still shows then, or makes a ring cross the one before it (`_rings_cross`), is a bend that
+    was rounded without the lobes: one whose arc is tighter than they are wide, or one that was
+    quiet on fewer sides. So the limb is rounded again with both (`_round_bends`), and the flare's
+    rings are set evenly along that path (`_flare_path`), closer until nothing shows. If the profile
+    is over the gap with rings no further apart than that, `who` (the piece) is named in the error:
+    a tube over what the eye resolves is never returned."""
+    path = _round_bends(pts, radii, sight)
+    lobes = lobes_of(*path)
+    sides = tube_sides(float(path[1].max()), sight)
     steps = FLARE_RINGS
     while True:
-        rings = _with_flare_rings(pts, radii, lobes, steps, sight.gap)
+        rings = _with_flare_rings(*path, lobes, steps, sight.gap)
         girth, profile = _lobed_gaps(*rings, lobes, sides, sight.crease_deg)
         if girth > sight.gap:
             sides += 1
         elif profile <= sight.gap:
-            return *rings, sides
+            if _rings_cross(*rings, sides, lobes):
+                break
+            return *rings, sides, lobes
         elif all(lobe.height / steps <= sight.gap for lobe in lobes):
+            break
+        else:
+            steps += 1
+    sides = tube_sides(float(path[1].max()), sight)
+    on = lobes_of(pts, radii)  # the lobes' reach for the arcs to clear, on the limb's own points
+    steps, rounded_for = FLARE_RINGS, None
+    while True:
+        if rounded_for != sides:
+            path = _round_bends(pts, radii, sight, sides, on, sight.gap)
+            lobes, rounded_for = lobes_of(*path), sides
+        step = max(lobe.height for lobe in lobes) / steps
+        rings = _flare_path(*path, lobes, step)
+        girth, profile = _lobed_gaps(*rings, lobes, sides, sight.crease_deg)
+        if girth > sight.gap:
+            sides += 1
+        elif profile <= sight.gap:
+            return *rings, sides, lobes
+        elif step <= sight.gap:
             raise ManifestError(
                 f"{who}: a root lobe's flare still shows a gap of {profile:.3g} between its faces "
                 f"and the curve (over the {sight.gap:.3g} the eye resolves) with its rings "
@@ -718,12 +865,15 @@ def _limb_tris_v2(sk: Skeleton, i: int, kids: list[int], sight: Sight | None) ->
         raise ManifestError(f"skeleton {sk.info.get('piece')!r}: the {MESH_VERSION} mesh takes "
                             "its tube sides from the piece's view, and was given no sight (the "
                             "piece has no view, or the style no crease_deg)")
-    pts, radii = _round_bends(*_merged(sk, i, kids, sight.gap), sight)
-    lobes = _lobes(sk, pts, radii, [c for c in kids if sk.buried[c]])
+    merged = _merged(sk, i, kids, sight.gap)
+    roots = [c for c in kids if sk.buried[c]]
+    lobes = _lobes(sk, *merged, roots)
     if lobes:
         who = f"skeleton {sk.info.get('piece')!r}, limb {sk.limb_id[i]}"
-        pts, radii, sides = _lobed_rings(pts, radii, lobes, sight, who)
+        pts, radii, sides, lobes = _lobed_rings(
+            *merged, lambda p, r: _lobes(sk, p, r, roots), sight, who)
     else:
+        pts, radii = _round_bends(*merged, sight)
         sides = tube_sides(float(radii.max()), sight)
     return tube_tris(pts, radii, sides, int(sk.tip[i]), lobes)
 

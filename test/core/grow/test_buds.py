@@ -12,6 +12,7 @@ import pytest
 
 from model_kit.core.checks.branching._pairs import limb_pairs
 from model_kit.core.errors import ManifestError
+from model_kit.core.grow import buds
 from model_kit.core.grow.buds import (
     MESH_V1,
     MESH_VERSION,
@@ -116,6 +117,53 @@ def spiral_rules():
 def test_same_seed_same_tree(path):
     rules = load(path)
     assert same_skeleton(skeleton(rules), skeleton(rules))
+
+
+class _NoisyMath:
+    """`math`, with each turn function's answer up to 2 last bits off, as another computer's may be."""
+
+    def __init__(self, rng):
+        self.rng = rng
+
+    def __getattr__(self, name):
+        f = getattr(math, name)
+        if name not in ("sin", "cos", "acos", "atan2"):
+            return f
+        return lambda *a: f(*a) * (1.0 + int(self.rng.integers(-2, 3)) * np.finfo(float).eps)
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+@pytest.mark.parametrize("path", [TINY_BUDS, TINY_SPIRAL])
+def test_float_noise_grows_the_same_tree(monkeypatch, path, seed):
+    # Another processor's BLAS and another system's math library change the last bits of every
+    # direction. The tree must come out the same, to the last bit.
+    rules = load(path)
+    clean = skeleton(rules, seed=seed)
+    rng = np.random.default_rng(seed)
+
+    def noisy(f):
+        return lambda *a: f(*a) * (1.0 + rng.integers(-4, 5, 3) * np.finfo(float).eps)
+
+    monkeypatch.setattr(buds, "unit", noisy(buds.unit))
+    monkeypatch.setattr(buds, "_rotate", noisy(buds._rotate))
+    monkeypatch.setattr(buds, "math", _NoisyMath(rng))
+    assert same_skeleton(clean, skeleton(rules, seed=seed))
+
+
+def test_siblings_with_the_same_tips_are_equally_thick(tmp_path):
+    # An exponent whose powers are not exact, so the order a sum is made in shows in its last bits.
+    kit = with_params_kit(tmp_path, **{"leonardo.exponent": 2.3})
+    # Two children that carry the same number of tips tie in the pipe model; the radii must tie to
+    # the last bit, or float noise picks which one carries the limb on.
+    tree, _ = tree_of(load(TINY_BUDS, kit=kit))
+    radius, tips = _radii(tree), np.zeros(len(tree), dtype=int)
+    for i in range(len(tree) - 1, -1, -1):
+        tips[i] = max(tips[i], 1)
+        if tree.parent[i] >= 0:
+            tips[tree.parent[i]] += tips[i]
+    assert len(set(tips.tolist())) > 5
+    for count in set(tips.tolist()):
+        assert len(set(radius[tips == count].tolist())) == 1
 
 
 @pytest.mark.parametrize("path", [TINY_BUDS, TINY_SPIRAL])
@@ -449,17 +497,59 @@ def soil_tree(path, seed, height_m, lite):
 
 @pytest.mark.parametrize("case", SOIL_CASES, ids=_soil_id)
 def test_no_limb_grows_into_the_soil(case):
-    """The soil (y = 0) is an obstacle: the grower keeps every limb axis above it, so no ring of
-    a limb lies below it by more than the tree's thinnest radius (far inside floor-organic's
-    tolerance of a tube thickness). The trunk's foot (its first point, sunk into the soil on
-    purpose) and the buried roots are left out."""
+    """The soil (y = 0) is an obstacle: no ring of a limb lies below it. The trunk's foot (its
+    first point, sunk into the soil on purpose) and the buried roots are left out."""
     sk = soil_tree(*case)
-    touch = float(sk.radii.min())
     for i in np.flatnonzero(~sk.buried):
-        axis = sk.limb_points(i)[1 if sk.rooted[i] else 0:, 1]
-        assert axis.min() >= 0.0, (sk.limb_id[i], float(axis.min()))
         low = ring_lows(sk.limb_points(i), sk.limb_radii(i))[1 if sk.rooted[i] else 0:]
-        assert low.min() >= -touch, (sk.limb_id[i], float(low.min()))
+        assert low.min() >= 0.0, (sk.limb_id[i], float(low.min()))
+
+
+def limb_turns_deg(sk, i):
+    seg = np.diff(sk.limb_points(i), axis=0)
+    seg /= np.linalg.norm(seg, axis=1)[:, None]
+    return np.degrees(np.arccos(np.clip((seg[1:] * seg[:-1]).sum(axis=1), -1.0, 1.0)))
+
+
+def test_a_low_limb_turns_up_off_the_soil_with_no_kink(monkeypatch):
+    """A limb too thick for the height its axis keeps turns up from its seat: no limb is lost or
+    shortened, and no joint bends more than a degree more than it grew."""
+    case = (TINY_BUDS, 4, 1.5, False)
+    lifted = soil_tree(*case)
+    monkeypatch.setattr(buds, "_lift_off_the_soil", lambda *args: None)
+    grown = soil_tree.__wrapped__(*case)
+    low = [i for i in np.flatnonzero(~grown.buried & ~grown.rooted)
+           if ring_lows(grown.limb_points(i), grown.limb_radii(i)).min() < 0.0]
+    assert len(low) == 1
+    assert lifted.limb_id.tolist() == grown.limb_id.tolist()
+    assert np.array_equal(lifted.start, grown.start) and len(lifted.host) == len(grown.host)
+    size = lifted.info["scale"] / grown.info["scale"]  # both are scaled to the asked height
+    for i in range(len(grown.limb_id)):
+        assert arc_lengths(lifted.limb_points(i))[-1] == pytest.approx(
+            size * arc_lengths(grown.limb_points(i))[-1], rel=1e-9), grown.limb_id[i]
+        more = limb_turns_deg(lifted, i) - limb_turns_deg(grown, i)
+        assert more.max(initial=0.0) < 1.0, (grown.limb_id[i], float(more.max()))
+
+
+def test_a_tree_clear_of_the_soil_is_left_as_it_grew(monkeypatch):
+    lifted = soil_tree(TINY_BUDS, 1, 1.5, False)
+    monkeypatch.setattr(buds, "_lift_off_the_soil", lambda *args: None)
+    assert same_skeleton(lifted, soil_tree.__wrapped__(TINY_BUDS, 1, 1.5, False))
+
+
+def test_a_limb_that_cannot_turn_up_any_further_raises():
+    """An upright limb whose wood reaches into the soil has no turn left to make."""
+    par = _read(RuleReader(load(TINY_BUDS)), False).par
+    tree = _Metamers(par)
+    tree.add(np.zeros(3), UP.copy(), 0.05, -1, 0, 0, 0, np.array([1.0, 0.0, 0.0]), 0.0)
+    tree.add(tree.end[0], np.array([1.0, 0.0, 0.0]), 0.05, 0, 0, 0, 1, UP.copy(), 0.0)
+    tree.add(tree.end[1], -UP, 0.05, 1, 0, 0, 1, np.array([1.0, 0.0, 0.0]), 0.0)
+    tree.add(tree.end[2], UP.copy(), 0.01, 2, 1, 1, 1, np.array([1.0, 0.0, 0.0]), 0.0, link=0)
+    wood = np.array([0.001, 0.001, 0.001, 0.05])
+    parent = np.array([-1, 0, 1, 2])
+    with pytest.raises(ManifestError, match="cannot turn up"):
+        buds._lift_off_the_soil(tree, np.arange(4), parent,
+                                [np.array([0, 1, 2]), np.array([3])], wood, "test")
 
 
 @pytest.mark.parametrize("case", SOIL_CASES, ids=_soil_id)

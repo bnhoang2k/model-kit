@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 import numpy as np
 
 from model_kit.core.errors import ManifestError, RecordError
+from model_kit.core.tolerances import PX_PER_DETAIL
 
 if TYPE_CHECKING:  # the form types live in `forms.py`, which imports this module
     from .forms import Falloff, SoftForm
@@ -74,6 +75,8 @@ FRAME_AXES = ("gltf",)
 
 CABLE_SHAPE = "cable"
 """The shape of a connector's part. A cable bends (`Part.bends`)."""
+LATHE_SHAPE = "lathe"
+"""The shape of a part spun about an axis (`PartKind.turned`)."""
 
 
 DECAL_SHAPE = "decal"
@@ -95,6 +98,11 @@ open patch printed on its host."""
 
 MOUNT_KINDS = ("rest", "power", "signal")
 
+PIECE_LIGHT_KINDS = ("point", "spot")
+
+SPOT_FIELDS = ("axis", "cone_deg", "blend")
+"""The `PieceLight` fields a spot must have and a point must not."""
+
 
 Finish = Literal["solid", "print", "paint", "inlay", "display"]
 FINISHES = get_args(Finish)
@@ -107,6 +115,22 @@ HELD = get_args(Held)
 """How a listed row's parts are held to their hosts. `rests` is the default: gravity and the
 part's fasteners hold them (the bearing check judges the rest). `bonded` is glued, welded or
 moulded in: the bond holds them, and the gravity rule does not apply."""
+
+
+EXPORTER_COAT_ROUGHNESS = 0.03
+"""The clear coat roughness Blender's glTF exporter leaves out of the file: it is the add-on's own
+`BLENDER_COAT_ROUGHNESS` (`io/com/constants.py`), the value Blender's coat roughness has by
+default. The exporter drops a coat roughness within `COAT_ROUGHNESS_WINDOW` of it (`clearcoat.py`),
+though the glTF default for `clearcoatRoughnessFactor` is 0. A material may not carry it."""
+
+
+GLTF_IOR = 1.5
+"""The glTF default for `KHR_materials_ior`. The exporter writes no ior equal to it
+(`io/com/constants.py` `GLTF_IOR`), and a material's ior is set to it when the record has none."""
+
+
+COAT_ROUGHNESS_WINDOW = 1e-5
+"""How near to `EXPORTER_COAT_ROUGHNESS` a clear coat roughness is read as that value."""
 
 
 PART_ROLES = ("solid", "eyes", "decal", "skip_outline")
@@ -163,12 +187,31 @@ def _finite(value: object) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def _number_problem(value: object) -> str | None:
+    """Why `value` is not a finite number, or None."""
+    return None if _finite(value) else f"must be a finite number, got {value!r}"
+
+
 def _positive_problem(value: object) -> str | None:
     """Why `value` is not a finite number above 0, or None."""
-    if not _finite(value):
-        return f"must be a finite number, got {value!r}"
-    if value <= 0:
-        return f"must be above 0, got {value!r}"
+    if why := _number_problem(value):
+        return why
+    return None if value > 0 else f"must be above 0, got {value!r}"
+
+
+def _share_problem(value: object) -> str | None:
+    """Why `value` is not a number from 0 to 1, or None."""
+    if why := _number_problem(value):
+        return why
+    return None if 0 <= value <= 1 else f"must be from 0 to 1, got {value!r}"
+
+
+def _cone_problem(value: object) -> str | None:
+    """Why `value` is not a spot's half angle in degrees, or None."""
+    if why := _number_problem(value):
+        return why
+    if not 0 < value < 90:
+        return f"must be above 0 and below 90 (the half angle), got {value!r}"
     return None
 
 
@@ -182,6 +225,32 @@ def _text_problem(value: object) -> str | None:
 def _choice_problem(value: object, options: tuple[str, ...]) -> str | None:
     """Why `value` is not one of `options`, or None."""
     return None if value in options else f"must be one of {list(options)}, got {value!r}"
+
+
+def _name_problem(value: object, pattern: str = _NAME) -> str | None:
+    """Why `value` is not a name, or None."""
+    if not isinstance(value, str) or not re.fullmatch(pattern, value):
+        return f"must be a name made of letters, digits, '_' or '-', got {value!r}"
+    return None
+
+
+def _vec_at(field: str, value: object, n: int,
+            each: Callable[[object], str | None] = _number_problem) -> tuple[str, str | None]:
+    """The place and the reason `value` is not `n` numbers that `each` accepts. The place is
+    `field`, or `field[i]` for one bad number; the reason is None for a legal value."""
+    if not isinstance(value, tuple | list) or len(value) != n:
+        return field, f"must be a list of {n} numbers, got {value!r}"
+    for i, number in enumerate(value):
+        if why := each(number):
+            return f"{field}[{i}]", why
+    return field, None
+
+
+def _refuse(where: str, *judged: tuple[str, str | None]) -> None:
+    """Raise a `RecordError` for the first `(field, reason)` pair that has a reason."""
+    for name, why in judged:
+        if why is not None:
+            raise RecordError(where, name, why)
 
 
 @dataclass(frozen=True)
@@ -252,6 +321,268 @@ class Listed:
     """`rests` unless the row is bonded to its host: then bearing skips the gravity rule."""
 
 
+@dataclass(frozen=True)
+class ClearCoat:
+    """A second glossy layer over the base (glTF `KHR_materials_clearcoat`)."""
+
+    amount: float
+    roughness: float
+
+    def __post_init__(self) -> None:
+        self.validate("clear coat")
+
+    def validate(self, where: str) -> None:
+        """Raise a `RecordError` when the amount or the roughness is not from 0 to 1, or the
+        roughness is one the exporter leaves out of the file."""
+        _refuse(where, ("amount", _share_problem(self.amount)),
+                ("roughness", _share_problem(self.roughness)))
+        if abs(self.roughness - EXPORTER_COAT_ROUGHNESS) <= COAT_ROUGHNESS_WINDOW:
+            raise RecordError(where, "roughness",
+                              f"{self.roughness} is within {COAT_ROUGHNESS_WINDOW} of "
+                              f"{EXPORTER_COAT_ROUGHNESS}, a value the exporter drops from the "
+                              "file; pick another roughness")
+
+
+@dataclass(frozen=True)
+class Sheen:
+    """A soft fibre glow at grazing angles (glTF `KHR_materials_sheen`)."""
+
+    color: Vec3
+    roughness: float
+
+    def __post_init__(self) -> None:
+        self.validate("sheen")
+
+    def validate(self, where: str) -> None:
+        """Raise a `RecordError` when a colour channel or the roughness is not from 0 to 1."""
+        _refuse(where, _vec_at("color", self.color, 3, _share_problem),
+                ("roughness", _share_problem(self.roughness)))
+
+
+@dataclass(frozen=True)
+class Anisotropy:
+    """A stretched highlight, as on brushed metal (glTF `KHR_materials_anisotropy`)."""
+
+    strength: float
+    rotation_deg: float
+
+    def __post_init__(self) -> None:
+        self.validate("anisotropy")
+
+    def validate(self, where: str) -> None:
+        """Raise a `RecordError` when the strength is not from 0 to 1 or the rotation is not a
+        finite number."""
+        _refuse(where, ("strength", _share_problem(self.strength)),
+                ("rotation_deg", _number_problem(self.rotation_deg)))
+
+
+def anisotropy_turn(rotation_deg: float) -> float:
+    """The float32 fraction of a turn that Blender holds for an anisotropy rotation of
+    `rotation_deg` degrees: the value `build.materials` puts in the Principled BSDF's
+    "Anisotropic Rotation" input."""
+    return float(np.float32(rotation_deg / 360.0))
+
+
+def anisotropy_exported_radians(rotation_deg: float) -> float:
+    """The `anisotropyRotation` the glTF file holds for `rotation_deg`, at float32.
+
+    It mirrors the add-on's `get_anisotropy_rotation_blender_to_gltf` (`blender/com/conversion.py`),
+    which writes Blender's turn fraction times 2*pi. Degrees cannot reach the file's radians
+    exactly: the turn is rounded to float32 first, so the largest gap to
+    `float32(radians(rotation_deg))` is one float32 step (4.77e-7 rad, measured). This is the
+    route's own number, not a tolerance: a file matches its pack when it holds exactly this."""
+    return float(np.float32(anisotropy_turn(rotation_deg) * math.tau))
+
+
+@dataclass(frozen=True)
+class Specular:
+    """The strength and tint of the non-metal highlight (glTF `KHR_materials_specular`)."""
+
+    amount: float
+    color: Vec3
+
+    def __post_init__(self) -> None:
+        self.validate("specular")
+
+    def validate(self, where: str) -> None:
+        """Raise a `RecordError` when the amount or a colour channel is not from 0 to 1."""
+        _refuse(where, ("amount", _share_problem(self.amount)),
+                _vec_at("color", self.color, 3, _share_problem))
+
+
+def _colour_param(field: str, value: object, tile_m: tuple[float, float]):
+    """A pattern param that is a linear colour."""
+    return _vec_at(field, value, 3, _share_problem)
+
+
+def _plank_param(field: str, value: object, tile_m: tuple[float, float]):
+    """A plank's width in metres. The planks stack along the tile's second side."""
+    if why := _positive_problem(value):
+        return field, why
+    count = tile_m[1] / value
+    if (not math.isfinite(count) or round(count) < 1
+            or not math.isclose(round(count) * value, tile_m[1])):
+        return field, (f"{value} must divide the tile's second side {tile_m[1]} into whole "
+                       "planks, or the tile would not wrap")
+    return field, None
+
+
+def _thread_param(field: str, value: object, tile_m: tuple[float, float]):
+    """The distance between two threads in metres. A plain weave repeats every two threads."""
+    if why := _positive_problem(value):
+        return field, why
+    for side in tile_m:
+        pairs = side / (2 * value)
+        if (not math.isfinite(pairs) or round(pairs) < 1
+                or not math.isclose(round(pairs) * 2 * value, side)):
+            return field, (f"{value} must divide the tile's side {side} into an even number of "
+                           "threads, or the tile would not wrap")
+    return field, None
+
+
+def _patch_param(field: str, value: object, tile_m: tuple[float, float]):
+    """The size of a pile's patches in metres. A side of the tile holds at least one."""
+    if why := _positive_problem(value):
+        return field, why
+    if value > min(tile_m):
+        return field, f"{value} is longer than the tile's side {min(tile_m)}"
+    return field, None
+
+
+PATTERN_PARAMS: Mapping[str, Mapping[str, Callable[..., tuple[str, str | None]]]] = {
+    "wood_grain": {"light": _colour_param, "dark": _colour_param, "plank_m": _plank_param},
+    "plain_weave": {"light": _colour_param, "dark": _colour_param, "thread_m": _thread_param},
+    "brushed_pile": {"light": _colour_param, "dark": _colour_param, "patch_m": _patch_param},
+}
+"""Each pattern a `Pattern` can name, with its params (all needed, no others allowed) and the
+rule of each. `blender/patterns.py` holds the generator that draws it, which takes them by
+name."""
+
+
+NAP_M = 0.002
+"""The size in metres of the clumps of a brushed pile's fine nap (`blender/patterns.py`)."""
+
+
+FINEST_DETAIL_M: Mapping[str, Callable[[Mapping[str, Any]], float]] = {
+    "plain_weave": lambda params: params["thread_m"],
+    "brushed_pile": lambda params: NAP_M,
+}
+"""The finest detail, in metres, of each pattern whose picture must hold it."""
+
+
+PATTERNS = tuple(PATTERN_PARAMS)
+"""The painted-surface patterns a `Pattern` can name."""
+
+
+@dataclass(frozen=True)
+class Pattern:
+    """A painted surface pattern: one tile of `tile_m` metres, painted at `px_per_m` pixels per
+    metre. `params` are the pattern's own settings, listed in `PATTERN_PARAMS`."""
+
+    name: str
+    tile_m: tuple[float, float]
+    px_per_m: float
+    params: Mapping[str, Any]
+
+    def __post_init__(self) -> None:
+        self.validate(f"pattern {self.name!r}")
+
+    def validate(self, where: str) -> None:
+        """Raise a `RecordError` naming `where` and the field when the pattern cannot be painted:
+        an unknown name, a tile side or a density that is not above 0, a tile under one pixel
+        wide, a param that is unknown, missing or refused by its own rule, or a density too low
+        to hold the pattern's finest detail (`FINEST_DETAIL_M`)."""
+        _refuse(where, ("name", _choice_problem(self.name, PATTERNS)),
+                _vec_at("tile_m", self.tile_m, 2, _positive_problem),
+                ("px_per_m", _positive_problem(self.px_per_m)))
+        sides = [side * self.px_per_m for side in self.tile_m]
+        if not all(math.isfinite(side) and round(side) >= 1 for side in sides):
+            raise RecordError(where, "px_per_m", f"a tile of {list(self.tile_m)} m at "
+                              f"{self.px_per_m} px per metre is {sides} pixels; each side needs "
+                              "at least one")
+        rules = PATTERN_PARAMS[self.name]
+        if not isinstance(self.params, Mapping):
+            raise RecordError(where, "params", f"must be an object, got {self.params!r}")
+        for key in self.params:
+            if key not in rules:
+                raise RecordError(where, "params",
+                                  f"unknown param {key!r} (it takes {list(rules)})")
+        for key in rules:
+            if key not in self.params:
+                raise RecordError(where, "params", f"needs param {key!r} (it takes {list(rules)})")
+        _refuse(where, *(rule(f"params.{key}", self.params[key], self.tile_m)
+                         for key, rule in rules.items()))
+        if self.name in FINEST_DETAIL_M:
+            detail = FINEST_DETAIL_M[self.name](self.params)
+            if detail * self.px_per_m < PX_PER_DETAIL:
+                raise RecordError(where, "px_per_m", f"{self.px_per_m} gives its finest detail, "
+                                  f"{detail} m across, {detail * self.px_per_m:g} pixels; under "
+                                  f"{PX_PER_DETAIL} the picture cannot hold it. Give at least "
+                                  f"{PX_PER_DETAIL / detail:g} px per metre")
+
+    @property
+    def size_px(self) -> tuple[int, int]:
+        """The tile's size in pixels."""
+        return tuple(round(side * self.px_per_m) for side in self.tile_m)
+
+
+@dataclass(frozen=True)
+class Material:
+    """What a surface is made of, in the terms the glTF export keeps: a value the exporter drops
+    is refused, so a build never writes a surface its file cannot say. `why` says where the values
+    come from. `law` is the rule the values follow, when there is one."""
+
+    name: str
+    base: Vec3
+    metal: float
+    roughness: float
+    why: str
+    clear_coat: ClearCoat | None = None
+    sheen: Sheen | None = None
+    anisotropy: Anisotropy | None = None
+    transmission: float | None = None
+    ior: float | None = None
+    specular: Specular | None = None
+    pattern: Pattern | None = None
+    law: str = ""
+
+    def __post_init__(self) -> None:
+        self.validate(f"material {self.name!r}")
+
+    def validate(self, where: str) -> None:
+        """Raise a `RecordError` naming `where` and the field when the material is not legal: a
+        bad name, a number out of its range, an empty `why`, or an `ior` the exporter would
+        drop. The nested records check themselves."""
+        _refuse(where, ("name", _name_problem(self.name)),
+                _vec_at("base", self.base, 3, _share_problem),
+                ("metal", _share_problem(self.metal)),
+                ("roughness", _share_problem(self.roughness)), ("why", _text_problem(self.why)),
+                ("transmission", None if self.transmission is None
+                 else _share_problem(self.transmission)),
+                ("law", None if self.law == "" else _text_problem(self.law)))
+        if self.ior is not None:
+            _refuse(where, ("ior", _number_problem(self.ior)), ("ior", self._ior_problem()))
+
+    def _ior_problem(self) -> str | None:
+        if not _finite(self.ior) or self.ior < 1:
+            return f"must be at least 1 (KHR_materials_ior), got {self.ior!r}"
+        if self.transmission is None and self.specular is None:
+            return ("the exporter writes ior only beside transmission or specular, so this ior "
+                    "would be dropped; add one of them or remove the ior")
+        if np.float32(self.ior) == np.float32(GLTF_IOR):
+            return None
+        no_transmission = self.transmission is None or np.float32(self.transmission) == 0
+        no_specular = self.specular is None or (
+            np.float32(self.specular.amount) == 1
+            and all(np.float32(c) == 1 for c in self.specular.color))
+        if no_transmission and no_specular:
+            return (f"the exporter writes ior (other than {GLTF_IOR}) only beside a transmission "
+                    "above 0 or a specular that is not at its defaults (amount 1, white), so this "
+                    "ior would be dropped; raise the transmission, move the specular off its "
+                    "defaults, or remove the ior")
+        return None
+
+
 class PartKind:
     """What a part is, derived from its `role` and `shape` alone. `Part` (the manifest record) and
     `PartMesh` (the record's geometry in a check) both inherit it, so a fact such as "printed" has
@@ -296,6 +627,12 @@ class PartKind:
         return self.shape == CABLE_SHAPE
 
     @property
+    def turned(self) -> bool:
+        """The part is a profile spun about an axis (shape `lathe`): its facets stand for a round,
+        and their corners lie on it. A declaration, which `checks/_turned.py` holds the mesh to."""
+        return self.shape == LATHE_SHAPE
+
+    @property
     def tube(self) -> bool:
         """The part is a grown limb (shape `tube`); a leaf card is not."""
         return self.shape == TUBE_SHAPE
@@ -331,6 +668,9 @@ class Part(PartKind):
     rests_on: tuple[str, ...] = field(default=(), metadata={"tag": True})
     """Two or more parts of the same piece this part rests on at once (a lead across two
     shelves). One support is `on`; a part has `on` or `rests_on`, never both."""
+    materials: tuple[str, ...] = field(default=(), metadata={"tag": False})
+    """The names of the pack's materials this part's surface is made of. The builder reads them
+    from the mesh's own materials, so they are not a custom property."""
 
     def __post_init__(self) -> None:
         self.validate(f"part {self.name!r}")
@@ -354,6 +694,37 @@ class Part(PartKind):
 PART_TAGGED: tuple[str, ...] = tuple(f.name for f in fields(Part) if f.metadata.get("tag") is True)
 """The `Part` fields the Blender builder writes as custom properties and reads back, in field
 order. Predicates (`printed`, `solid`, ...) are properties, not fields, so they are not here."""
+
+
+def _tagged_of(*types: str) -> tuple[str, ...]:
+    return tuple(f.name for f in fields(Part) if f.name in PART_TAGGED and f.type in types)
+
+
+PART_FLAGS = _tagged_of("bool")
+"""The tagged fields that are true or false; unset means false."""
+
+PART_LISTS = _tagged_of("tuple[str, ...]")
+"""The tagged fields that are lists of part names; unset means none."""
+
+PART_STRINGS = _tagged_of("str")
+"""The tagged fields that are a string every part has."""
+
+PART_OPTIONAL_STRINGS = _tagged_of("str | None")
+"""The tagged fields that are a string or None."""
+
+
+def part_prop_problem(key: str, value: object) -> str | None:
+    """Why `value` cannot be the custom property of the tagged field `key`, or None. A field of a
+    type with no property form raises, so a new one is not written unchecked."""
+    if key in PART_FLAGS:
+        return None if isinstance(value, bool) else f"must be true or false, got {value!r}"
+    if key in PART_LISTS:
+        if isinstance(value, list | tuple) and all(isinstance(v, str) for v in value):
+            return None
+        return f"must be a list of part names, got {value!r}"
+    if key in (*PART_STRINGS, *PART_OPTIONAL_STRINGS):
+        return None if isinstance(value, str) else f"must be a string, got {value!r}"
+    raise TypeError(f"Part.{key} has a type with no custom property form")
 
 
 def rests_on_problem(part: Part) -> str | None:
@@ -438,6 +809,60 @@ class Mount:
     takes: str
     fits: tuple[str, ...] | None
     part: str | None = None
+
+
+@dataclass(frozen=True)
+class PieceLight:
+    """A light a piece carries (a lamp's bulb). `point` is in the piece's glTF frame; `part` is
+    the part that holds the bulb; `glow` lists the parts the light shines through (empty for an
+    opaque shade). A spot also has `axis`, `cone_deg` (the half angle) and `blend`; a point has
+    none of the three. `radius` is the bulb's size in pack units."""
+
+    id: str
+    kind: Literal["point", "spot"]
+    point: Vec3
+    part: str
+    glow: tuple[str, ...]
+    why: str
+    axis: Vec3 | None = None
+    cone_deg: float | None = None
+    blend: float | None = None
+    radius: float | None = None
+
+    def __post_init__(self) -> None:
+        self.validate(f"light {self.id!r}")
+
+    def validate(self, where: str) -> None:
+        """Raise a `RecordError` naming `where` and the field when the light is not legal: a bad
+        name or kind, an empty `why`, a radius that is not above 0, a spot without one of
+        `SPOT_FIELDS` or a point with one. Whether `part` and `glow` are parts of the piece is the
+        pack reader's check."""
+        _refuse(where, ("id", _name_problem(self.id)), ("kind", light_kind_problem(self.kind)),
+                _vec_at("point", self.point, 3), ("part", _name_problem(self.part)),
+                *((f"glow[{i}]", _name_problem(g)) for i, g in enumerate(self.glow)),
+                ("why", _text_problem(self.why)),
+                ("radius", None if self.radius is None else _positive_problem(self.radius)))
+        if len(set(self.glow)) != len(self.glow):
+            raise RecordError(where, "glow", f"names repeat: {list(self.glow)}")
+        for name in SPOT_FIELDS:
+            given = getattr(self, name) is not None
+            if given != (self.kind == "spot"):
+                raise RecordError(where, name, "a point light has none; only a spot does" if given
+                                  else "a spot needs one")
+        if self.kind == "spot":
+            _refuse(where, _vec_at("axis", self.axis, 3),
+                    ("axis", None if any(self.axis) else "must not be the zero vector"),
+                    ("cone_deg", _cone_problem(self.cone_deg)),
+                    ("blend", _share_problem(self.blend)))
+
+
+def light_kind_problem(kind: object) -> str | None:
+    """Why `kind` is not a piece light's kind, or None. The pack reader asks before it reads the
+    other fields, because the kind says which of them a light has."""
+    if kind in PIECE_LIGHT_KINDS:
+        return None
+    return (f"must be one of {list(PIECE_LIGHT_KINDS)}: a sun, a hemisphere or an area light has "
+            f"no fixture, so it goes in the stage file, got {kind!r}")
 
 
 @dataclass(frozen=True)
@@ -573,6 +998,15 @@ class KeepOff:
     radius: float
     why: str
 
+    def __post_init__(self) -> None:
+        self.validate(f"keep-off {self.id!r}")
+
+    def validate(self, where: str) -> None:
+        """Raise a `RecordError` naming `where` and the field when the point is not legal: a bad
+        name, a point that is not 3 numbers, a radius that is not above 0 or an empty `why`."""
+        _refuse(where, ("id", _name_problem(self.id)), _vec_at("point", self.point, 3),
+                ("radius", _positive_problem(self.radius)), ("why", _text_problem(self.why)))
+
 
 @dataclass(frozen=True)
 class View:
@@ -666,6 +1100,8 @@ class Piece:
     cards_of: str = ""
     """A card copy of a grown tree: the name of the branching piece of the same pack it copies.
     The card piece shares that piece's skeleton and has none of its own."""
+    lights: tuple[PieceLight, ...] = ()
+    """The lights the piece carries, such as a lamp's bulb."""
 
 
 @dataclass(frozen=True)
@@ -675,6 +1111,8 @@ class Pack:
     pieces: dict[str, Piece]
     spacing: float | None = None
     """The grid `PackBuilder` laid the pieces on, or None for a pack in its stage frame."""
+    materials: Mapping[str, Material] = field(default_factory=dict)
+    """The pack's named materials. A part names them in `Part.materials`."""
 
 
 @dataclass(frozen=True)
@@ -807,7 +1245,8 @@ class Clip:
     def validate(self, where: str) -> None:
         """Raise a `RecordError` naming `where` and the field when the clip is not legal: frames,
         fps, authoring, targets, seat, posture, lifts, loop or mirror that disagree with each
-        other, or a ref slot that two placements claim."""
+        other, a ref slot that two placements claim, or a window (of a hold, a lift or the seat)
+        that is not forward and inside the frames."""
 
         def fail(field: str | None, why: str):
             raise RecordError(where, field, why)
@@ -826,15 +1265,11 @@ class Clip:
             fail("targets", "a solved clip needs key targets")
         if self.seat_when is not None and self.seat is None:
             fail("seat_when", "needs a seat: seat_when says when the clip sits")
+        windowed = [(f"holds[{i}].when", hold.when) for i, hold in enumerate(self.holds)]
+        windowed += [(f"lifts[{i}].when", lift.when) for i, lift in enumerate(self.lifts)]
         if self.seat_when is not None:
-            if not self.seat_when:
-                fail("seat_when", "must not be empty")
-            for i, window in enumerate(self.seat_when):
-                if not (isinstance(window, tuple | list) and len(window) == 2
-                        and all(_finite(v) for v in window)):
-                    fail(f"seat_when[{i}]", f"must be [start, end] frame numbers, got {window!r}")
-                if why := window_problem(window, self.frames):
-                    fail(f"seat_when[{i}]", why)
+            windowed.append(("seat_when", self.seat_when))
+        _refuse(where, *(_windows_at(name, windows, self.frames) for name, windows in windowed))
         if self.posture is not None and (why := _choice_problem(self.posture, CLIP_POSTURES)):
             fail("posture", why)
         if self.seat is not None and self.posture not in (None, "sit"):
@@ -879,6 +1314,20 @@ def window_problem(window: Window, frames: tuple[int, int]) -> str | None:
     return None
 
 
+def _windows_at(field: str, windows: object, frames: tuple[int, int]) -> tuple[str, str | None]:
+    """The place and the reason `windows` is not a non-empty run of windows inside `frames`; the
+    reason is None for legal windows."""
+    if not windows:
+        return field, "must not be empty"
+    for i, window in enumerate(windows):
+        if not (isinstance(window, tuple | list) and len(window) == 2
+                and all(_finite(v) for v in window)):
+            return f"{field}[{i}]", f"must be [start, end] frame numbers, got {window!r}"
+        if why := window_problem(window, frames):
+            return f"{field}[{i}]", why
+    return field, None
+
+
 def name_clash(placements: Mapping[str, Placement], props: Mapping[str, Prop]) -> str | None:
     """Why a ref's piece slot could mean two things in a clip, or None.
 
@@ -921,7 +1370,10 @@ class LayoutPlacement:
     id of the same layout) that this placement is plugged into; the placement keeps its own
     position anyway, so a check can compare the two. `rests_on` names a placement it sits on
     with no mount (gear on a deck, a box on a table); a placement has `on` or `rests_on`, not
-    both."""
+    both. `against` names further contacts it has by design: a second support, the wall it is
+    fixed to, a neighbour it stands flush with. One name is one contact, under the placement or
+    beside it. A host that touches it both ways is named in `rests_on` and `against`, or, when
+    something else holds the placement, twice in `against`."""
 
     id: str
     pack: str
@@ -931,6 +1383,10 @@ class LayoutPlacement:
     on: Ref | None = None
     rests_on: str | None = None
     """Another placement id of the same layout that this one rests on without a mount."""
+    against: tuple[str, ...] = ()
+    """Other placement ids of the same layout that this one touches by design, one for each
+    contact. Not its `on` host, not itself, its `rests_on` once, another at most twice;
+    `load_layout` checks that."""
 
     def __post_init__(self) -> None:
         q = np.asarray(self.quaternion, dtype=float)

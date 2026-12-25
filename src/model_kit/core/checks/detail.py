@@ -9,9 +9,9 @@ direction, so every smooth edge is judged and no camera is assumed. The check me
 at rest, in real metres (`Pack.units_per_metre`); a count of triangles is never compared with a
 limit.
 
-An edge is smooth when its turn is under the crease angle and over the rounding a float32 mesh
-carries (`edges.rounding_band_deg` at `edges.float32_step`, the kit's own model of how far a turn
-can move): under that, the two faces are flat, as the diagonal of a flat quad is. The floor is on
+An edge is smooth (`edges.smooth_edges`) when its turn is under the crease angle and over the
+rounding a float32 mesh carries (`edges.rounding_band_deg` at `edges.float32_step`, the kit's own
+model of how far a turn can move): under that, the two faces are flat, as the diagonal of a flat quad is. The floor is on
 the turn, so it does not grow with the piece or hide a finely cut curve. An edge beside a sliver
 face, whose band the model caps, is not judged. Parts that skip their outline
 (`Part.skips_outline`: a decal follows its host, and the roles in `NO_OUTLINE_ROLES` opt out) are
@@ -41,7 +41,8 @@ multiplies every gap by the same factor and keeps every turn, so the plant never
 crease angle. Rule 2 (only for a part whose largest smooth turn doubled stays under the crease
 angle, the same condition coverage reports): the piece declared from so far that the part's
 largest merged gap is `CALIBRATION_PASS` times the limit. The part is the same, the distance is
-the fault, so the plant cannot fail to build; the item names the new distance. A part with no
+the fault, so the plant cannot fail to build; the item names the new distance. When no part of the
+scene is such a part, one `not applicable` line says so for the rule. A part with no
 smooth edge has no unit (coverage says so). A unit none of whose candidates the check catches
 stops the gate with `BlindCheck`.
 """
@@ -57,11 +58,10 @@ import numpy as np
 from model_kit.core.checks import pieces
 from model_kit.core.checks.pieces import PartMesh, PieceView, item_of
 from model_kit.core.edges import (
-    float32_step,
     interior_edges,
     merged_gaps,
-    rounding_band_deg,
     sagittas,
+    smooth_edges,
 )
 from model_kit.core.metagate import Finding, Plant, PlantUnit, Unmeasured
 from model_kit.core.scene import SceneCtx
@@ -74,6 +74,9 @@ from model_kit.core.tolerances import (
 )
 
 NAME = "detail"
+BLOCKY, WASTED = "blocky", "finer than the eye"  # its two rules
+# Why a part has neither rule: it has no edge that shades smooth on a side the view shows.
+NO_SMOOTH = "no smooth edge in view"
 PRINCIPLE = ("A curve is built from flat facets, and the gap between a facet and the curve it "
              "stands for shows only when it subtends more than the eye resolves at the nearest "
              "distance the piece is seen from, so a curve is blocky when that gap is over what "
@@ -145,10 +148,7 @@ def _read(tris: np.ndarray, size: float, crease: float, hidden: tuple[str, ...])
     if not len(edges):
         empty = np.zeros(0)
         return _Read(np.zeros(0, dtype=np.intp), empty, empty, empty)
-    # smooth: over the rounding a float32 turn carries, under the crease angle, and not beside a
-    # sliver face (its band is capped: the turn cannot be trusted)
-    band, capped = rounding_band_deg(edges.points, edges, float32_step(edges.points), crease)
-    keep = (edges.turn_deg < crease) & (edges.turn_deg > band) & ~capped
+    keep = smooth_edges(edges, crease)
     if hidden:
         keep &= ~faces_on_sides(tris, hidden)[edges.faces].all(axis=1)
     index = np.flatnonzero(keep)
@@ -184,6 +184,7 @@ class Detail:
     scope = "piece"
     principle = PRINCIPLE
     source = SOURCE
+    rules = (BLOCKY, WASTED)
 
     def __init__(self) -> None:
         self._reads: dict[tuple, tuple[np.ndarray, _Read]] = {}
@@ -248,7 +249,7 @@ class Detail:
             return [Finding(NAME, f"{item} blocky at {distance:g} m", (
                 f"edge {int(read.index[i])}: a gap of {_metres(s, upm)} between its facets and "
                 f"the curve they stand for, over a turn of {turn:.2f} deg, is over what the eye "
-                f"resolves, {seen}: add segments"))]
+                f"resolves, {seen}: add segments"), BLOCKY)]
         if _wasted(read, limit, crease):
             j = read.worst_merged
             return [Finding(NAME, f"{item} finer than the eye at {distance:g} m", (
@@ -256,7 +257,7 @@ class Detail:
                 f"{_metres(float(read.merged[j]), upm)} over a turn of {float(read.turn[j]):.2f} "
                 f"deg, still under what the eye resolves, {seen}, and the largest turn doubled, "
                 f"{2.0 * float(read.turn.max()):.2f} deg, stays under the crease angle "
-                f"{crease:g}: halve the segments"))]
+                f"{crease:g}: halve the segments"), WASTED)]
         return []
 
     # -- coverage
@@ -283,7 +284,7 @@ class Detail:
             lines += [f"{NAME}: not applicable ({kind} part): {view.key} {p.name}"
                       for p in view.parts if (kind := _exempt(p)) is not None]
             reads = {p.name: self._read(view, p, crease) for p in kept}
-            lines += [f"{NAME}: not applicable (no smooth edge in view): {view.key} {p.name}"
+            lines += [f"{NAME}: not applicable ({NO_SMOOTH}): {view.key} {p.name}"
                       for p in kept if not len(reads[p.name].index)]
             smooth = [r for r in reads.values() if len(r.index)]
             fixed = [r for r in smooth if not _doubled_stays_smooth(r, crease)]
@@ -303,6 +304,14 @@ class Detail:
         for view in pieces.measured_pieces(ctx, self.kinds):
             if view.piece.view is not None:
                 units += self._plant_piece(ctx, view, crease)
+        if not units:
+            return [PlantUnit(item_of(view, p.name), (), not_applicable=NO_SMOOTH, rules=self.rules)
+                    for view in pieces.measured_pieces(ctx, self.kinds) if view.piece.view is not None
+                    for p in view.parts if _exempt(p) is None and len(p.tris)]
+        if not any(u.rule == WASTED for u in units):
+            units.append(PlantUnit(f"{WASTED} rule", (), rules=(WASTED,), not_applicable=(
+                "halving the segments of any part would turn an edge past the crease angle "
+                f"{crease:g}")))
         return units
 
     def _plant_piece(self, ctx: SceneCtx, view: PieceView, crease: float) -> list[PlantUnit]:
@@ -340,7 +349,7 @@ class Detail:
         piece = dataclasses.replace(view.piece, view=declared)
         item = _far_item(item_of(view, part.name), distance)
         return Plant(f"declared from {distance:g} m: {item}", item,
-                     pieces.with_piece(ctx, view.pack, view.name, piece))
+                     pieces.with_piece(ctx, view.pack, view.name, piece), rule=WASTED)
 
     def _scaled(self, ctx: SceneCtx, view: PieceView, part: PartMesh, item: str, factor: float
                 ) -> Plant:
@@ -349,4 +358,4 @@ class Detail:
         moved = centre + (part.tris - centre) * factor
         geometry = {p.name: p.tris for p in view.parts} | {part.name: moved}
         return Plant(f"part scaled by {factor:.3g}: {item}", item,
-                     pieces.with_geometry(ctx, view, geometry))
+                     pieces.with_geometry(ctx, view, geometry), rule=BLOCKY)

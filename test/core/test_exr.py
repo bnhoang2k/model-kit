@@ -97,3 +97,44 @@ def test_a_cut_short_file_raises(tmp_path, picture):
     path.write_bytes(encode(picture)[:-30])
     with pytest.raises(ManifestError, match="cut.exr"):
         exr.read_exr(path)
+
+
+def with_attr(data: bytes, name: str, value: bytes) -> bytes:
+    """`data` with the first bytes of the header attribute `name` replaced by `value`."""
+    at = data.index(name.encode() + b"\0")
+    at = data.index(b"\0", at + len(name) + 1) + 1 + 4  # past the name, the type and the size
+    return data[:at] + value + data[at + len(value):]
+
+
+@pytest.mark.parametrize("right, bottom, why", [
+    (2**30, 15, "more than a file of"),  # one block of rows, so the offset table is long enough
+    (-1, 15, "0 x 16 px"), (4, -1, "5 x 0 px"), (4, -40, "5 x -39 px"),
+])
+def test_a_size_the_file_cannot_hold_is_refused_before_it_is_set_aside(tmp_path, picture, right,
+                                                                       bottom, why):
+    path = tmp_path / "vast.exr"
+    path.write_bytes(with_attr(encode(picture[:16]), "dataWindow",
+                               struct.pack("<4i", 0, 0, right, bottom)))
+    with pytest.raises(ManifestError, match=f"vast.exr: .*{why}"):
+        exr.read_exr(path)
+
+
+def test_the_flattest_picture_is_under_the_size_limit(tmp_path):
+    """All zeros is the most a ZIP block shrinks: a real file of it still reads."""
+    path = tmp_path / "flat.exr"
+    path.write_bytes(encode(np.zeros((64, 2048, 3), dtype=np.float16)))
+    assert not exr.read_exr(path).any()
+
+
+def test_two_table_entries_for_one_block_are_refused(tmp_path, picture):
+    """The second entry names the first block, so rows 16 to 19 are never read: they must not
+    come back as black."""
+    data = encode(np.concatenate([picture[:16], picture[:16]]))
+    start = data.index(struct.pack("<iI", 0, len(zip_block(b"".join(
+        picture[r, :, c].astype("<f2").tobytes() for r in range(16) for c in (2, 1, 0))))))
+    entry = struct.pack("<Q", start)
+    at = data.index(entry)
+    path = tmp_path / "twice.exr"
+    path.write_bytes(data[:at + 8] + entry + data[at + 16:])
+    with pytest.raises(ManifestError, match="twice.exr: EXR block 1 says it starts at row 0"):
+        exr.read_exr(path)

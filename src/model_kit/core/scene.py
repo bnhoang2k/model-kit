@@ -21,6 +21,11 @@ and their `times` are clip frame numbers, the same unit as a hold's `when` windo
     sources/<name>.py              the build scripts, as text; optional
     nodes/<pack>.json              the packed .glb's node table, `{"nodes": [...]}`; optional
                                    (an exporter writes it with `write_nodes`)
+    materials/<pack>.json          what each material of the packed .glb carries: node name to one
+                                   entry per primitive (see `core.glb`); optional (an exporter
+                                   writes it with `write_materials`, and only when a material of
+                                   the .glb carries a key). The gate reads this table, never the
+                                   .glb
     pieces/<pack>/<piece>.skeleton.npz   a branching piece's grown skeleton; optional
     rules/<file>.rules.json        a species' growth rules, loaded with the kit file; optional
                                    (`sources/` takes only .py, so rules have their own folder)
@@ -43,14 +48,23 @@ import re
 import shutil
 import tempfile
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
 
 from model_kit.core.bake_data import BakeData, load_bake
 from model_kit.core.errors import ManifestError
-from model_kit.core.glb import GlbNode, glb_nodes, nodes_from_json, nodes_to_json
+from model_kit.core.glb import (
+    GlbMaterial,
+    GlbNode,
+    glb_materials,
+    glb_nodes,
+    materials_from_json,
+    materials_to_json,
+    nodes_from_json,
+    nodes_to_json,
+)
 from model_kit.core.grow.rules import KIT_RULES, GrowthRules, load_rules
 from model_kit.core.grow.skeleton import Skeleton, load_skeleton, save_skeleton
 from model_kit.core.manifest import (
@@ -69,7 +83,7 @@ from model_kit.core.manifest import (
 )
 from model_kit.core.rig import RigData
 from model_kit.core.units import Style, load_style
-from model_kit.core.writer import clips_json, write_layout, write_pack
+from model_kit.core.writer import check_clips_read_back, clips_json, write_layout, write_pack
 
 
 @dataclass(eq=False)
@@ -130,6 +144,8 @@ class SceneCtx:
     folder: str = ""  # the scene folder's name, set by `load_scene`; empty for a scene in code
     rules: dict[str, GrowthRules] = field(default_factory=dict)  # `rules/` file name -> rules
     bake: BakeData | None = None  # `bake/`, read by `load_scene`; None for a scene with none
+    # `materials/`: pack -> node name -> one entry per primitive of the packed .glb
+    materials: dict[str, dict[str, tuple[GlbMaterial | None, ...]]] = field(default_factory=dict)
 
 
 def piece_key(pack: str, piece: str) -> str:
@@ -168,6 +184,14 @@ def rig_spec(ctx: SceneCtx, clip: str) -> RigSpec:
     return piece.rig
 
 
+def with_clip_copy(ctx: SceneCtx, clip: Clip, samples: ClipSamples, name: str) -> SceneCtx:
+    """The scene with `clip` a second time under `name`, on the same rig and with these samples."""
+    return replace(
+        ctx, clips={**ctx.clips, name: replace(clip, name=name)},
+        samples={**ctx.samples, name: replace(samples, clip=name)},
+        rig_of_clip={**ctx.rig_of_clip, name: ctx.rig_of_clip[clip.name]})
+
+
 def check_times(times, where: str) -> None:
     """Sample times must be a non-empty run of finite, strictly increasing frame numbers."""
     times = np.asarray(times, dtype=float)
@@ -180,20 +204,6 @@ def check_times(times, where: str) -> None:
 # A sample is due when its time lies in a window, give or take this many frames (float rounding
 # of sample times, not a measuring tolerance).
 DUE_SLACK_FRAMES = 1e-6
-
-
-def check_windows(clip: Clip, windows, item: str, field: str = "when") -> None:
-    """Raise a `ManifestError` naming `item` and `field` unless `windows` is a non-empty run of
-    forward windows inside the clip's frames. A clip built in code is guarded like a loaded
-    one."""
-    if not windows:
-        raise ManifestError(f"{item}: its {field} windows are empty")
-    for t0, t1 in windows:
-        if t0 > t1:
-            raise ManifestError(f"{item}: {field} window {[t0, t1]} runs backwards")
-        if t0 < clip.frames[0] or t1 > clip.frames[1]:
-            raise ManifestError(f"{item}: {field} window {[t0, t1]} is outside the clip's "
-                                f"frames {list(clip.frames)}")
 
 
 def due(times: np.ndarray, windows) -> np.ndarray:
@@ -304,8 +314,8 @@ def save_scene(ctx: SceneCtx, dir: Path) -> None:
 
     The scene is written to a private temporary folder first and read back there with
     `load_scene`, so save refuses exactly what load refuses. Each pack goes through
-    `writer.write_pack`, so it must also read back as the same records. Only a scene that loads
-    is copied into `dir`; a refused scene leaves `dir` as it was.
+    `writer.write_pack`, so it must also read back as the same records, and so must the clips. Only
+    a scene that loads is copied into `dir`; a refused scene leaves `dir` as it was.
     """
     dir = Path(dir)
     if dir.exists() and (not dir.is_dir() or any(dir.iterdir())):
@@ -315,7 +325,7 @@ def save_scene(ctx: SceneCtx, dir: Path) -> None:
         staged = Path(tmp) / "scene"
         try:
             _write_scene(ctx, staged)
-            load_scene(staged)
+            check_clips_read_back(ctx.clips, load_scene(staged).clips, staged / "clips.json")
         except ManifestError as exc:  # name the user's folder, not the deleted staging one
             raise type(exc)(str(exc).replace(str(staged), str(dir))) from None
         shutil.copytree(staged, dir, dirs_exist_ok=True)
@@ -327,6 +337,17 @@ def write_nodes(dir: Path, pack: str, glb: Path) -> None:
     table is the file's own."""
     _file_name(pack, "nodes pack")
     _write_json(Path(dir) / "nodes" / f"{pack}.json", {"nodes": nodes_to_json(glb_nodes(glb))})
+
+
+def write_materials(dir: Path, pack: str, glb: Path) -> None:
+    """Write `materials/<pack>.json` into a scene folder from the packed .glb of that pack: what
+    each material carries, so the gate reads no .glb. An exporter calls this beside `write_nodes`.
+    A .glb in which no material carries a key (a bar built before the material record) gets no
+    file, so its scene folder keeps its bytes."""
+    _file_name(pack, "materials pack")
+    table = glb_materials(glb)
+    if any(m is not None and m.key is not None for entries in table.values() for m in entries):
+        _write_json(Path(dir) / "materials" / f"{pack}.json", materials_to_json(table))
 
 
 def stage_manifests(dir: Path, *, style: Path, clips: Path, packs: Sequence[Path],
@@ -417,6 +438,11 @@ def _check_keys(ctx: SceneCtx) -> None:
             raise ManifestError(f"nodes[{pack!r}]: pack {pack!r} is not one of the scene's "
                                 f"packs {sorted(ctx.packs)}")
         _file_name(pack, "nodes pack")
+    for pack in ctx.materials:
+        if pack not in ctx.packs:
+            raise ManifestError(f"materials[{pack!r}]: pack {pack!r} is not one of the scene's "
+                                f"packs {sorted(ctx.packs)}")
+        _file_name(pack, "materials pack")
     for key in ctx.skeletons:
         pack, _, piece = key.partition(":")
         if key != piece_key(pack, piece) or not pack or not piece:
@@ -481,6 +507,8 @@ def _write_data(ctx: SceneCtx, dir: Path) -> None:
         path.write_text(text, encoding="utf-8", newline="")  # byte for byte
     for pack, nodes in ctx.nodes.items():
         _write_json(dir / "nodes" / f"{pack}.json", {"nodes": nodes_to_json(nodes)})
+    for pack, table in ctx.materials.items():
+        _write_json(dir / "materials" / f"{pack}.json", materials_to_json(table))
     for key, skeleton in ctx.skeletons.items():
         pack, _, piece = key.partition(":")
         if (p := ctx.packs.get(pack)) and piece in p.pieces and p.pieces[piece].cards_of:
@@ -893,13 +921,31 @@ def load_scene(dir: Path, *, bake: bool = True) -> SceneCtx:
                if not path.name.startswith(".")}
     nodes = {path.stem: _read_nodes(path, packs) for path in sorted((dir / "nodes").glob("*.json"))
              if not path.name.startswith(".")}
+    materials = {path.stem: _read_materials(path, packs)
+                 for path in sorted((dir / "materials").glob("*.json"))
+                 if not path.name.startswith(".")}
     rules = {path.name: load_rules(path, kit=KIT_RULES)
              for path in sorted((dir / RULES_DIR).glob(f"*{RULES_SUFFIX}"))
              if not path.name.startswith(".")}
-    return SceneCtx(style=style, packs=packs, clips=clips, pieces=pieces, samples=samples,
-                    rigs=rigs, rig_of_clip=rig_of_clip, layouts=layouts, sources=sources,
-                    nodes=nodes, rests=rests, skeletons=skeletons, folder=dir.name, rules=rules,
-                    bake=load_bake(dir) if bake else None)
+    return _read_only(SceneCtx(
+        style=style, packs=packs, clips=clips, pieces=pieces, samples=samples, rigs=rigs,
+        rig_of_clip=rig_of_clip, layouts=layouts, sources=sources, nodes=nodes, rests=rests,
+        skeletons=skeletons, folder=dir.name, rules=rules,
+        bake=load_bake(dir) if bake else None, materials=materials))
+
+
+def _read_only(ctx: SceneCtx) -> SceneCtx:
+    """Mark every loaded part array, skeleton array and bake UV array read-only. The gate keeps
+    work per run keyed on these arrays' identity (`memo`), so a write in place would leave a stale
+    result; it raises instead. A plant that changes geometry builds a new array."""
+    arrays = [a for g in ctx.pieces.values() for a in g.parts.values()]
+    arrays += [v for sk in ctx.skeletons.values() for v in vars(sk).values()
+               if isinstance(v, np.ndarray)]
+    if ctx.bake is not None:
+        arrays += list(ctx.bake.uv.values())
+    for a in arrays:
+        a.flags.writeable = False
+    return ctx
 
 
 def _alias_card_skeletons(skeletons: dict[str, Skeleton], packs: dict[str, Pack]) -> None:
@@ -965,3 +1011,14 @@ def _read_nodes(path: Path, packs: dict[str, Pack]) -> list[GlbNode]:
     if not isinstance(raw, dict) or set(raw) != {"nodes"}:
         raise ManifestError(f"{path}: the node table file must be an object holding 'nodes'")
     return nodes_from_json(path, raw["nodes"])
+
+
+def _read_materials(path: Path, packs: dict[str, Pack]) -> dict[str, tuple[GlbMaterial | None, ...]]:
+    if path.stem not in packs:
+        raise ManifestError(f"{path}: a materials table for pack {path.stem!r}, which is not "
+                            f"loaded (loaded: {sorted(packs)})")
+    try:
+        raw = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        raise ManifestError(f"{path}: cannot read the materials table: {exc}") from exc
+    return materials_from_json(path, raw)

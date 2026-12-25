@@ -31,10 +31,12 @@ After the years, `_emit` finishes the tree:
 - radii come from the tips down by the pipe model (`_radii`, Leonardo's rule with the kit's
   exponent): a tip has the twig's tip radius and a parent's radius to the power D is the sum of its
   children's. A shed limb still counts, so the wood it grew stays in the trunk (Palubicki 2009);
-- limbs are continuation chains through the thickest child (`chains.continuation_chains`), roots
-  are added at the trunk base (`_roots`), and the stop-short rule (`segments.Clearance`) cuts every
-  limb where it would come within the clearance of a thicker limb made before it. It runs on the
-  final radii and again until a pass cuts nothing (`_stop_short`);
+- limbs are continuation chains through the thickest child (`chains.continuation_chains`). A limb
+  whose wood, at its final radius, would reach into the soil turns up from its seat until it clears
+  it (`_lift_off_the_soil`);
+- roots are added at the trunk base (`_roots`), and the stop-short rule (`segments.Clearance`) cuts
+  every limb where it would come within the clearance of a thicker limb made before it. It runs on
+  the final radii and again until a pass cuts nothing (`_stop_short`);
 - leaves sit on the nodes grown in the last year that stop-short left standing (`_leaves`): the
   petiole points out along the node's rank, the blade's angle from horizontal is drawn from the
   species' beta, and the blade hangs from the petiole's end toward the petiole's outward direction.
@@ -63,7 +65,7 @@ from model_kit.core.errors import ManifestError
 from model_kit.core.grow.chains import continuation_chains
 from model_kit.core.grow.light import ShadowGrid
 from model_kit.core.grow.rules import GrowthRules, RuleReader
-from model_kit.core.grow.segments import Clearance, Limb, make_limbs
+from model_kit.core.grow.segments import Clearance, Limb, make_limbs, seat_length
 from model_kit.core.grow.shape import (
     CLEAR_SUBSTEPS,
     FLAT_EPS,
@@ -77,6 +79,7 @@ from model_kit.core.grow.shape import (
     LEAF_SHADES,
     PERP_EPS,
     PETIOLE_START_OF_RADIUS,
+    PIPE_DECIMALS,
     QUARTER_TURN_DEG,
     RELAY_SHARE_OF_ANGLE,
     ROOT_BELOW_HORIZONTAL_DEG,
@@ -92,12 +95,20 @@ from model_kit.core.grow.shape import (
     SHADOW_CELL_OF_INTERNODE,
     SIDE,
     SOIL_Y,
+    STATE_DECIMALS,
     STOP_SHORT_PASSES,
     TRANSPORT_EPS,
     TRUNK_SINK_OF_RADIUS,
     UP,
 )
-from model_kit.core.grow.skeleton import CONE, Skeleton, arc_lengths, check_skeleton, unit
+from model_kit.core.grow.skeleton import (
+    CONE,
+    Skeleton,
+    arc_lengths,
+    check_skeleton,
+    wood_lows,
+)
+from model_kit.core.tolerances import ROOTED_DEPTH_OF_RADIUS
 
 MESH_V1 = "buds-v1"  # `info["mesh"]` of a tree grown from a rules file with `tubes.sides`
 MESH_VERSION = "buds-v2"  # `info["mesh"]` of a tree grown without it: the mesh reads the view
@@ -113,28 +124,46 @@ LITE_ONLY = ("lite.leaf_outline", "lite.leaf_thin")
 
 # ------------------------------------------------------------------------------------- helpers
 
+def _dot(a: np.ndarray, b: np.ndarray) -> float:
+    """a . b of two 3-vectors, in plain arithmetic. `a @ b` goes to BLAS, which rounds its sum
+    differently on each processor."""
+    return float(a[0] * b[0] + a[1] * b[1] + a[2] * b[2])
+
+
+def unit(v: np.ndarray) -> np.ndarray:
+    """`skeleton.unit`, on `_dot`."""
+    n = math.sqrt(_dot(v, v))
+    return v / n if n > 0.0 else np.zeros_like(v)
+
+
+def _settled(v: np.ndarray) -> np.ndarray:
+    """v rounded to `STATE_DECIMALS`, which drops the last bits, where one computer's cos and sin
+    differ from another's. Every direction the tree keeps goes through it."""
+    return np.round(v, STATE_DECIMALS)
+
+
 def _rotate(v: np.ndarray, axis: np.ndarray, rad: float) -> np.ndarray:
     """v turned `rad` radians about `axis`, right-handed (Rodrigues)."""
     k = unit(axis)
     c, s = math.cos(rad), math.sin(rad)
-    return v * c + np.cross(k, v) * s + k * (k @ v) * (1.0 - c)
+    return v * c + np.cross(k, v) * s + k * _dot(k, v) * (1.0 - c)
 
 
 def _horizontal_side(d: np.ndarray) -> np.ndarray:
     """The horizontal unit vector at right angles to d (SIDE when d is vertical)."""
     s = np.cross(d, UP)
-    return unit(s) if float(np.sqrt(s @ s)) > PERP_EPS else SIDE.copy()
+    return _settled(unit(s)) if float(np.sqrt(_dot(s, s))) > PERP_EPS else SIDE.copy()
 
 
 def _transport(ref: np.ndarray, d_old: np.ndarray, d_new: np.ndarray) -> np.ndarray:
     """ref carried along an axis that turns from d_old to d_new by the smallest turn, so it keeps
     its place round the axis."""
     turn = np.cross(d_old, d_new)
-    s = float(np.sqrt(turn @ turn))
+    s = float(np.sqrt(_dot(turn, turn)))
     if s < TRANSPORT_EPS:
         return ref
-    moved = _rotate(ref, turn, math.atan2(s, float(d_old @ d_new)))
-    return unit(moved - d_new * (moved @ d_new))
+    moved = _rotate(ref, turn, math.atan2(s, _dot(d_old, d_new)))
+    return _settled(unit(moved - d_new * _dot(moved, d_new)))
 
 
 def _bend_to_gsa(par: _Params, d: np.ndarray, order: int) -> np.ndarray:
@@ -146,14 +175,14 @@ def _bend_to_gsa(par: _Params, d: np.ndarray, order: int) -> np.ndarray:
     gsa = par.gsa[min(order, len(par.gsa) - 1)]
     rise = math.radians(gsa - QUARTER_TURN_DEG)
     flat = np.array([d[0], 0.0, d[2]])
-    heading = unit(flat) if float(np.sqrt(flat @ flat)) > PERP_EPS else _horizontal_side(d)
+    heading = unit(flat) if float(np.sqrt(_dot(flat, flat))) > PERP_EPS else _horizontal_side(d)
     target = unit(heading * math.cos(rise) + UP * math.sin(rise))
     turn = np.cross(d, target)
-    s = float(np.sqrt(turn @ turn))
+    s = float(np.sqrt(_dot(turn, turn)))
     if s < TRANSPORT_EPS:
-        return d
-    gap = math.atan2(s, float(d @ target))
-    return unit(_rotate(d, turn, min(par.gravity * math.sin(gap), gap)))
+        return _settled(d)
+    gap = math.atan2(s, _dot(d, target))
+    return _settled(unit(_rotate(d, turn, min(par.gravity * math.sin(gap), gap))))
 
 
 def years_for_height(points: np.ndarray, height_m: float) -> int:
@@ -248,7 +277,7 @@ def _flat_anchor(par: _Params, d: np.ndarray, ref: np.ndarray, phyl: float,
     when the round side drifts a quarter turn from the horizontal."""
     if last is not None and _flat_weight(par, d) > 0.0:
         return last
-    near = float(_rotate(ref, d, math.radians(phyl)) @ _horizontal_side(d))
+    near = _dot(_rotate(ref, d, math.radians(phyl)), _horizontal_side(d))
     return (1.0 if near >= 0.0 else -1.0) * _rank_parity(phyl)
 
 
@@ -269,10 +298,10 @@ def _rank_sides(par: _Params, d: np.ndarray, ref: np.ndarray, phyl: float,
             flat = sign * _rank_parity(phyl) * h
             # Turn the round side toward the flat one by the weight's share of the angle between
             # them (the short way), so the side changes smoothly with the weight.
-            gap = math.atan2(float(np.cross(side, flat) @ d), float(side @ flat))
+            gap = math.atan2(_dot(np.cross(side, flat), d), _dot(side, flat))
             side = _rotate(side, d, w * gap)
         out.append(side)
-    return np.array(out)
+    return _settled(np.array(out))
 
 
 # ----------------------------------------------------------------------------------- the tree
@@ -509,8 +538,10 @@ class _Year:
         The soil is an obstacle: a shoot cannot grow into the ground, so it ends at its last node
         above the soil. The test is on each new node after the gravity bend, the last turn a
         metamer takes: emergence alone cannot see a shoot that the bend then carries down over
-        several metamers. A bud whose first node would lie in the soil grows nothing (the caller
-        leaves it asleep, and no terminal bud is set on its node)."""
+        several metamers. It reads the axis alone: how thick a shoot gets is known only when the
+        tree is grown, and `_lift_off_the_soil` then holds its wood clear. A bud whose first node
+        would lie in the soil grows nothing (the caller leaves it asleep, and no terminal bud is
+        set on its node)."""
         tree, par = self.tree, self.par
         relay = False
         if slot == TERMINAL:  # the axis goes on
@@ -525,7 +556,7 @@ class _Year:
             # At the full angle a relay axis kinks every year and curls into loops.
             if relay:
                 beta *= RELAY_SHARE_OF_ANGLE
-            d = unit(tree.dir[m] * math.cos(beta) + tree.side[m][slot] * math.sin(beta))
+            d = _settled(unit(tree.dir[m] * math.cos(beta) + tree.side[m][slot] * math.sin(beta)))
             order = tree.order[m] + (0 if relay else 1)  # a relay is the same axis going on
             axis = tree.new_axis()
             ref = _horizontal_side(d)
@@ -696,7 +727,7 @@ def _grow_tree(setup: _Setup, *, height_m: float, seed: int) -> tuple[_Metamers,
     tree = _Metamers(par)
     tree.rng = rng
     # The seedling: one metamer, standing straight up, in year 0.
-    ref = _rotate(SIDE, UP, math.radians(rng.uniform(0.0, FULL_TURN_DEG)))
+    ref = _settled(_rotate(SIDE, UP, math.radians(rng.uniform(0.0, FULL_TURN_DEG))))
     tree.add(np.zeros(3), UP.copy(), par.internode, -1, 0, tree.new_axis(), 0, ref,
              _start_phyl(par, rng))
     if par.has_terminal:
@@ -735,15 +766,21 @@ def _radii(tree: _Metamers) -> np.ndarray:
     metamer has the twig's tip radius and any other has the radius whose power D is the sum of its
     children's powers. Shed metamers are counted: the wood a shed limb grew stays in its parent, so
     shedding never thins the trunk (Palubicki 2009). A metamer sits after its parent in the lists,
-    so one pass from the end sees every child before its parent."""
+    so one pass from the end sees every child before its parent.
+
+    Every tip is as thick as the next, so a metamer that carries n tips has n times a tip's power:
+    its radius is `tip x n ** (1 / D)`. The tips are counted, not their powers summed, so siblings
+    with the same tips are equally thick to the last bit, and the fork's tie rule
+    (`continuation_chains`) picks between them, not the float noise of a sum."""
     par = tree.par
     n = len(tree)
-    power = np.zeros(n)
+    tips = np.zeros(n, dtype=int)
     radius = np.zeros(n)
     for i in range(n - 1, -1, -1):
-        radius[i] = par.tip_radius if power[i] == 0.0 else power[i] ** (1.0 / par.exponent)
+        tips[i] = max(tips[i], 1)
+        radius[i] = par.tip_radius * round(int(tips[i]) ** (1.0 / par.exponent), PIPE_DECIMALS)
         if tree.parent[i] >= 0:
-            power[tree.parent[i]] += radius[i] ** par.exponent
+            tips[tree.parent[i]] += tips[i]
     return radius
 
 
@@ -774,13 +811,112 @@ def _roots(par: _Params, rng: random.Random, trunk: Limb) -> list[Limb]:
         step = radius * rng.uniform(*ROOT_LENGTH_OF_RADIUS) / ROOT_SEGMENTS
         pts = [base]
         for j in range(1, ROOT_SEGMENTS + 1):
-            d = unit(d - UP * (ROOT_DROOP * 2.0 * j / ROOT_SEGMENTS / ROOT_SEGMENTS))
+            d = _settled(unit(d - UP * (ROOT_DROOP * 2.0 * j / ROOT_SEGMENTS / ROOT_SEGMENTS)))
             pts.append(pts[-1] + d * step)
         r0 = ROOT_RADIUS_OF_TRUNK * radius
         rad = [r0 * (1.0 - (1.0 - ROOT_TIP_OF_BASE) * j / ROOT_SEGMENTS)
                for j in range(ROOT_SEGMENTS + 1)]
         out.append(Limb(f"root.{k}", 0, np.array(pts), rad, trunk, seat, buried=True))
     return out
+
+
+def _chain_line(tree: _Metamers, live: np.ndarray, chain: np.ndarray, wood: np.ndarray,
+                rooted: bool) -> tuple[np.ndarray, np.ndarray]:
+    """(points, radii) of the limb a chain of live metamers draws. A point is a node: the limb's
+    radius there is the pipe below the node, so a limb runs on, past a fork, to a thinner point,
+    and a limb seated there starts at its own radius; a limb's first point carries the radius of
+    its first metamer. A rooted chain (the trunk) has one point more, its foot sunk in the soil."""
+    head = int(chain[0])
+    pts = [tree.start[live[head]]] + [tree.end[live[m]] for m in chain]
+    rad = [wood[head]] + [wood[m] for m in chain]
+    if rooted:
+        pts.insert(0, -UP * TRUNK_SINK_OF_RADIUS * wood[head])
+        rad.insert(0, wood[head])
+    return np.array(pts), np.array(rad)
+
+
+def _lift_off_the_soil(tree: _Metamers, live: np.ndarray, parent: np.ndarray,
+                       chains: list[np.ndarray], wood: np.ndarray, where: str) -> None:
+    """Turn up, in place, each limb whose wood would reach into the soil.
+
+    A shoot grows while its axis is above the soil (`_Year._shoot`), but how thick it gets is known
+    only at the end, so an old low limb can sink its lower side into the ground. A real one would
+    be held up by the ground, so here the limb's low stretch turns up from its seat, and
+    everything past it rides along, moved but not turned. The rise follows a smoothstep of the
+    length from the seat to the lowest node, so it adds no bend at either end. Metamers keep their
+    lengths, nothing is drawn and no limb is dropped; a tree with no low wood is left as it is.
+
+    Wood is read as floor-organic reads it (`skeleton.wood_lows`): a limb past its seat part, which
+    lies in its parent's wood, and the trunk past the stub that may stand in the soil. A low node
+    is lifted to a twig's radius clear. Limbs are taken parent first, so a child is judged where
+    its parent carries it."""
+    limb_of = np.empty(len(live), dtype=int)
+    for c, chain in enumerate(chains):
+        limb_of[chain] = c
+    clear = tree.par.tip_radius
+
+    def line(c: int) -> tuple[np.ndarray, np.ndarray]:
+        return _chain_line(tree, live, chains[c], wood, rooted=parent[chains[c][0]] < 0)
+
+    for c, chain in enumerate(chains):
+        head = int(chain[0])
+        rooted = bool(parent[head] < 0)
+        first = 1 if rooted else 0  # the seedling stands straight up, so it cannot turn up
+        while True:
+            pts, radii = line(c)
+            lows = wood_lows(pts, radii, rooted)[-len(chain):]
+            if lows.min() >= SOIL_Y:
+                break
+            cum = arc_lengths(pts)[-len(chain):]
+            if rooted:
+                lows[cum <= ROOTED_DEPTH_OF_RADIUS * radii[0]] = np.inf
+            else:
+                seat = seat_length(pts, radii, *line(int(limb_of[parent[head]])),
+                                   tree.par.clearance)
+                # The last node inside the seat part counts too: wood runs straight between nodes.
+                lows[:max(0, int(np.searchsorted(cum, seat, side="right")) - 1)] = np.inf
+            if lows.min() >= SOIL_Y:
+                break
+            low = max(first, int(np.argmin(lows)))
+            rise = SOIL_Y - float(lows.min()) + clear
+            if first >= len(chain) or not _turn_up(tree, live, parent, chain[first:low + 1], rise):
+                raise ManifestError(f"{where}: a limb dips {-float(lows.min()):.4g} m into the "
+                                    "soil and cannot turn up any further; this is a model "
+                                    "failure, not a fit miss")
+
+
+def _turn_up(tree: _Metamers, live: np.ndarray, parent: np.ndarray, run: np.ndarray,
+             rise: float) -> bool:
+    """Turn the metamers of `run` up, in place, so its last node ends `rise` higher, and carry all
+    that grows from them. A metamer stops at straight up, so the node may gain less; returns
+    whether any metamer turned."""
+    span = np.array([math.dist(tree.start[i], tree.end[i]) for i in live[run]])
+    x = np.concatenate([[0.0], np.cumsum(span)]) / span.sum()
+    gain = np.diff(x * x * (3 - 2 * x)) * rise / span  # each metamer's gain in d_y
+    turned = {}
+    for m, by in zip(run, gain, strict=True):
+        d = tree.dir[live[m]]
+        up = min(1.0, float(d[1]) + float(by))
+        flat = math.hypot(d[0], d[2])
+        if up > d[1] and flat > PERP_EPS:
+            level = math.sqrt(1.0 - up * up) / flat
+            turned[int(m)] = _settled(np.array([d[0] * level, up, d[2] * level]))
+    if not turned:
+        return False
+    moved = set()
+    for m in range(int(run[0]), len(live)):  # a parent comes before its children
+        i = int(live[m])
+        if m not in turned and int(parent[m]) not in moved:
+            continue
+        moved.add(m)
+        length = math.dist(tree.start[i], tree.end[i])
+        if parent[m] >= 0:
+            tree.start[i] = tree.end[live[parent[m]]]
+        if m in turned:
+            old, tree.dir[i] = tree.dir[i], turned[m]
+            tree.side[i] = np.array([_transport(s, old, turned[m]) for s in tree.side[i]])
+        tree.end[i] = tree.start[i] + tree.dir[i] * length
+    return True
 
 
 def _stop_short(grown: list[Limb], share: float) -> list[Limb]:
@@ -812,7 +948,8 @@ def _stop_short(grown: list[Limb], share: float) -> list[Limb]:
 
 def _polygon_area(outline: np.ndarray) -> float:
     x, y = outline[:, 0], outline[:, 1]
-    return 0.5 * abs(float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))))
+    # Plain sums, not np.dot (see `_dot`).
+    return 0.5 * abs(float((x * np.roll(y, -1)).sum() - (y * np.roll(x, -1)).sum()))
 
 
 def _blade_frame(petiole: np.ndarray, heading: np.ndarray, theta: float
@@ -823,12 +960,12 @@ def _blade_frame(petiole: np.ndarray, heading: np.ndarray, theta: float
     is the petiole's). Where the petiole is vertical it has no outward side, and the blade takes
     the heading of the shoot it sits on."""
     out = np.array([petiole[0], 0.0, petiole[2]])
-    if float(np.sqrt(out @ out)) <= FLAT_EPS:
+    if float(np.sqrt(_dot(out, out))) <= FLAT_EPS:
         out = np.array([heading[0], 0.0, heading[2]])
-    out = unit(out) if float(np.sqrt(out @ out)) > FLAT_EPS else SIDE.copy()
+    out = unit(out) if float(np.sqrt(_dot(out, out))) > FLAT_EPS else SIDE.copy()
     mid = out * math.cos(theta) - UP * math.sin(theta)
     normal = out * math.sin(theta) + UP * math.cos(theta)
-    return mid, unit(np.cross(mid, normal)), normal
+    return _settled(mid), _settled(unit(np.cross(mid, normal))), _settled(normal)
 
 
 def _leaf_lows(tree: _Metamers, setup: _Setup, radius: np.ndarray, cand: list[tuple[int, int]],
@@ -956,40 +1093,30 @@ def _emit(tree: _Metamers, setup: _Setup, rules: GrowthRules, *, piece: str, hei
     n = len(live)
     old_parent = np.array(tree.parent, dtype=int)[live]
     parent = np.where(old_parent >= 0, remap[np.maximum(old_parent, 0)], -1)
-    starts = [tree.start[i] for i in live]
-    ends = [tree.end[i] for i in live]
     direction = np.array([tree.dir[i] for i in live])
     top = len(level_names) - 1
     wood = radius[live]
     turn = np.zeros(n)
     kids = np.flatnonzero(parent >= 0)
-    turn[kids] = np.arccos(np.clip((direction[kids] * direction[parent[kids]]).sum(axis=1),
-                                   -1.0, 1.0))
+    turn[kids] = _settled(np.arccos(np.clip(
+        (direction[kids] * direction[parent[kids]]).sum(axis=1), -1.0, 1.0)))
     chains = continuation_chains(parent, wood, turn)
+    _lift_off_the_soil(tree, live, parent, chains, wood, f"{piece} ({rules.path})")
 
-    # One limb per chain. A point is a node: the limb's radius there is the pipe below the node,
-    # so a limb runs on, past a fork, to a thinner point, and a limb seated there starts at its own
-    # radius; a limb's first point carries the radius of its first metamer.
     limb_of = np.zeros(n, dtype=int)
     point_of = np.zeros(n, dtype=int)  # the index of a metamer's end point in its limb
     grown: list[Limb] = []
     for c, chain in enumerate(chains):
         head = int(chain[0])
-        pts = [starts[head]] + [ends[int(m)] for m in chain]
-        rad = [wood[head]] + [wood[int(m)] for m in chain]
-        lift = 0
-        if parent[head] < 0:  # the trunk's base sinks into the soil
-            pts.insert(0, -UP * TRUNK_SINK_OF_RADIUS * wood[head])
-            rad.insert(0, wood[head])
-            lift = 1
+        pts, rad = _chain_line(tree, live, chain, wood, rooted=parent[head] < 0)
         for k, m in enumerate(chain):
-            limb_of[int(m)], point_of[int(m)] = c, k + 1 + lift
+            limb_of[int(m)], point_of[int(m)] = c, len(pts) - len(chain) + k
         if parent[head] < 0:
-            limb = Limb("trunk", 0, np.array(pts), rad, None, 0.0, tip=CONE, rooted=True)
+            limb = Limb("trunk", 0, pts, rad, None, 0.0, tip=CONE, rooted=True)
         else:
             p = int(parent[head])
             host = grown[int(limb_of[p])]
-            limb = Limb("chain", host.level + 1, np.array(pts), rad, host,
+            limb = Limb("chain", host.level + 1, pts, rad, host,
                         float(host.cum[point_of[p]] / host.length), tip=CONE)
         grown.append(limb)
     chain_limbs = list(grown)

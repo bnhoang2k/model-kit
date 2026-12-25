@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 import tempfile
 from pathlib import Path
@@ -53,19 +52,7 @@ SHOTS = {
 # GitHub's page colours. Each loop ships twice, laid on each, and the README picks one with
 # <picture>: an opaque loop compresses far better than one with a soft alpha shadow.
 GROUNDS = {"light": (255, 255, 255), "dark": (13, 17, 23)}
-# Compressed bytes can spell an email address by chance, and a scan of the repository's files for
-# email addresses reads binaries too.
-EMAILISH = re.compile(rb"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-
-
-def save_webp(frames: list[Image.Image], out: Path, fps: int, quality: int = 75) -> None:
-    """Save a looping WebP, one quality step lower each time its bytes look like an email."""
-    while True:
-        frames[0].save(out, save_all=True, append_images=frames[1:], duration=round(1000 / fps),
-                       loop=0, quality=quality, method=4)
-        if not EMAILISH.search(out.read_bytes()):
-            return
-        quality -= 1
+QUALITY = 75
 
 
 def join_webp(frames: Path, out_dir: Path, name: str, fps: int, width: int) -> list[str]:
@@ -83,7 +70,8 @@ def join_webp(frames: Path, out_dir: Path, name: str, fps: int, width: int) -> l
             base.alpha_composite(im)
             laid.append(base.convert("RGB"))
         out = out_dir / f"{name}-{ground}.webp"
-        save_webp(laid, out, fps)
+        laid[0].save(out, save_all=True, append_images=laid[1:], duration=round(1000 / fps), loop=0,
+                     quality=QUALITY, method=4)
         written.append(f"{out} ({out.stat().st_size / 1e6:.2f} MB)")
     return written
 

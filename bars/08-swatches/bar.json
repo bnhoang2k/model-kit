@@ -1,0 +1,29 @@
+{
+  "slug": "08-swatches",
+  "title": "Swatch board: eleven materials, baked",
+  "class": "assembly",
+  "default": false,
+  "piece": "swatches:Board",
+  "reads": "A dark slotted rail 2.8 m long holding eleven thin sample panels, each 0.20 m wide and 0.006 m thick, flat for its lower 0.25 m and curled back through a quarter turn at its top. The panels, left to right: dark red velvet, tan woven cloth, pale sheer, oak planks, brass, near-black painted metal, warm grey wall paint, cream glazed ceramic, clear glass, near-black vinyl and off-white paper. The rail stands on a grey slab floor 3.4 m by 1.8 m (swatches:Floor), lit by one wide area light in front of and above the board, with one reflection point in front of the panels.",
+  "fits": "A comparison bar for a baked scene in `full` mode of thin pieces that stand on or in another piece, lit by a soft area light: the contact cut, the strip layout, light on the stored normal and a reflection picture, and a look for each kind of surface in the material record (plain colour, sheen, clear coat, pattern picture, metal, transmission, anisotropy).",
+  "wrong_for": "Judging how closely a mirror or a rough metal in a browser matches Blender (the readings cover two cameras on one scene). A hard light (a small point or a sun). A smooth bevel narrower than a shipped texel: the panels' edges are square for that reason. Rigged characters, branching plants, rooms with walls or a ceiling. Four differences from Blender are seen or measured and not explained; the README lists them.",
+  "references": [
+    {
+      "key": "H",
+      "url": "https://hyperphysics.gsu.edu/hbase/tables/indrf.html",
+      "gives": "HyperPhysics, Index of Refraction: 'Typical crown glass' 1.52, the `ior` of the Glass panel."
+    },
+    {
+      "key": "choices",
+      "file": "README.md",
+      "gives": "The modelling choices, each in the README's tables with its value and reason: panel 0.20 m wide, 0.006 m thick, flat for 0.25 m, curled with an inside radius of 0.06 m; square edges (no bevel); a 0.05 m gap; a rail 0.04 m deep with slots 0.3 mm longer than a panel at each end; a floor 3.4 by 1.8 m, 0.9 m behind and in front of the board; the colours; the oak tile and plank width; the stage's light, cameras, density and reflection point; every value of `materials.json` but the glass `ior`, each a look choice; view.nearest_m 0.5 m and view.farthest_m 4.05 m, estimates from how a room is used."
+    }
+  ],
+  "files": {
+    "style": "style.json",
+    "pack": "swatches.pack.json",
+    "glb": "swatches.glb",
+    "scene": "scene",
+    "sheet": "sheet.png"
+  }
+}

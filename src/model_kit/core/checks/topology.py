@@ -19,17 +19,25 @@ their outline (role `skip_outline`) are not measured: a leaf is a sheet, a cable
 a decal an open patch printed on its host, and a `skip_outline` part draws no outline. They
 are listed in coverage. The item is `<pack>:<piece> <part>`.
 
-The plant is one unit per measured part with triangles: it flips one face (the first, then the
-last). It is built from the part's triangles alone, never from whether the part is clean; the
-gate skips a part that already fails. A part with no triangles is reported by the check itself, so
-it is not planted on.
+Each fault is a rule of its own and gives one finding, so a part with an open edge and a zero-area
+face gives two on its one item. A part with no triangles, one with no extent and one whose every face
+has a repeated corner have nothing to measure: the `empty` rule. The volume is read only on a part
+with none of the other faults.
+
+Plants, built from the part's triangles alone, never from whether the part is clean. On every
+measured part with triangles one face is flipped (the first, then the last). Each other rule has one
+unit per piece, on the measured part with the fewest triangles: a face with a repeated corner added,
+one face taken out, one face given twice, every face turned over, and every face taken out. A part
+that is broken already can hide a fault (an open one has no volume to read), so each unit but the
+last has a dummy: a box added beside the piece with the same fault. A part with no triangles is
+reported by the check itself, so it is not planted on.
 
 Coverage lists each part left out as `not applicable (<shape or role> part)`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 
 import numpy as np
 
@@ -41,6 +49,9 @@ from model_kit.core.scene import SceneCtx
 from model_kit.core.tolerances import WELD_OF_PIECE_SIZE, ZERO_AREA_OF_LONGEST_EDGE_SQUARED
 
 NAME = "topology"
+# Its rules: each is one way a part's surface breaks its outline.
+ZERO_AREA, OPEN, NON_MANIFOLD = "zero area", "open edge", "non-manifold"
+FLIPPED, INSIDE_OUT, EMPTY = "flipped neighbour", "inside out", "empty"
 
 
 def _exempt(part: PartMesh) -> str | None:
@@ -52,13 +63,13 @@ def _exempt(part: PartMesh) -> str | None:
     return part.shape if part.open_surface else part.role
 
 
-def problems(tris: np.ndarray, size: float) -> list[str]:
-    """What is wrong with one part's surface, each as a phrase; empty when it is clean. `size`
+def problems(tris: np.ndarray, size: float) -> list[tuple[str, str]]:
+    """What is wrong with one part's surface, each as (rule, phrase); empty when it is clean. `size`
     is the part's piece size."""
     if len(tris) == 0:
-        return ["has no triangles"]
+        return [(EMPTY, "has no triangles")]
     if not size > 0.0:
-        return ["has no extent"]
+        return [(EMPTY, "has no extent")]
     verts, faces = weld(tris, WELD_OF_PIECE_SIZE * size)
     corners = verts[faces]
     sides = np.roll(corners, -1, axis=1) - corners
@@ -67,10 +78,10 @@ def problems(tris: np.ndarray, size: float) -> list[str]:
     repeated = ((faces[:, 0] == faces[:, 1]) | (faces[:, 1] == faces[:, 2])
                 | (faces[:, 2] == faces[:, 0]))
     flat = repeated | (area < ZERO_AREA_OF_LONGEST_EDGE_SQUARED * longest)
-    out = [f"{int(flat.sum())} zero-area faces"] if flat.any() else []
+    out = [(ZERO_AREA, f"{int(flat.sum())} zero-area faces")] if flat.any() else []
     faces, corners = faces[~repeated], corners[~repeated]
     if len(faces) == 0:
-        return [*out, "has no faces left"]
+        return [*out, (EMPTY, "has no faces left")]
     directed = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
     low, high = directed.min(axis=1), directed.max(axis=1)
     edges, inverse, count = np.unique(low * len(verts) + high, return_inverse=True,
@@ -81,39 +92,80 @@ def problems(tris: np.ndarray, size: float) -> list[str]:
     many = int((count >= 3).sum())
     flipped = int(((count == 2) & (np.abs(run) == 2)).sum())
     if open_edges:
-        out.append(f"{open_edges} open edges")
+        out.append((OPEN, f"{open_edges} open edges"))
     if many:
-        out.append(f"{many} edges on 3 or more faces")
+        out.append((NON_MANIFOLD, f"{many} edges on 3 or more faces"))
     if flipped:
-        out.append(f"{flipped} flipped edges (winding is not consistent)")
+        out.append((FLIPPED, f"{flipped} flipped edges (winding is not consistent)"))
     if not out:
         volume = signed_volume(corners)
         if not volume > 0.0:
-            out.append(f"volume {volume:.6f}, not positive (inside out)")
+            out.append((INSIDE_OUT, f"volume {volume:.6f}, not positive (inside out)"))
     return out
+
+
+def _flipped(tris: np.ndarray, face: int) -> np.ndarray:
+    out = tris.copy()
+    out[face] = out[face][[0, 2, 1]]
+    return out
+
+
+# One fault for each rule but `FLIPPED` and `EMPTY`, made on any closed mesh with no other fault: how it
+# reads in a plant's label, and the faulted triangles.
+FAULTS = {
+    ZERO_AREA: ("a face with a repeated corner added",
+                lambda t: np.concatenate([t, t[:1][:, [0, 0, 1]]])),
+    OPEN: ("one face taken out", lambda t: t[1:]),
+    NON_MANIFOLD: ("one face given twice", lambda t: np.concatenate([t, t[:1]])),
+    INSIDE_OUT: ("every face turned over", lambda t: t[:, ::-1]),
+}
+
+
+def _dummy(ctx: SceneCtx, view: pieces.PieceView, rule: str,
+           fault: Callable[[np.ndarray], np.ndarray]) -> Plant:
+    """A box added beside the piece, as wide as the piece, with the fault in its triangles."""
+    (name,) = pieces.dummy_names(view, "box")
+    item, lo = item_of(view, name), pieces.beside(view, view.size)
+    mesh = fault(pieces.box_mesh(lo, lo + view.size))
+    return Plant(f"dummy: {item}", item, pieces.with_dummy(ctx, view, {name: mesh}), rule=rule)
+
+
+def _units(ctx: SceneCtx, view: pieces.PieceView) -> list[PlantUnit]:
+    """The piece's units (see the module note); none when no measured part has triangles."""
+    parts = [p for p in view.parts if _exempt(p) is None and len(p.tris)]
+    if not parts:
+        return []
+    geometry = {p.name: p.tris for p in view.parts}
+
+    def planted(label: str, part: PartMesh, rule: str, tris: np.ndarray) -> Plant:
+        item = item_of(view, part.name)
+        return Plant(f"{label}: {item}", item,
+                     pieces.with_geometry(ctx, view, geometry | {part.name: tris}), rule=rule)
+
+    # a single point has no extent for a dummy to take its size from
+    sized = view.size > 0.0
+    turned = _dummy(ctx, view, FLIPPED, lambda t: _flipped(t, 0)) if sized else None
+    out = [PlantUnit(item_of(view, part.name), tuple(
+        planted(f"flipped face {face}", part, FLIPPED, _flipped(part.tris, face))
+        for face in dict.fromkeys((0, len(part.tris) - 1))), dummy=turned) for part in parts]
+    small = min(parts, key=lambda p: len(p.tris))
+    item = item_of(view, small.name)
+    out += [PlantUnit(item, (planted(label, small, rule, fault(small.tris)),),
+                      dummy=_dummy(ctx, view, rule, fault) if sized else None)
+            for rule, (label, fault) in FAULTS.items()]
+    return [*out, PlantUnit(item, (planted("every face taken out", small, EMPTY,
+                                           small.tris[:0]),))]
 
 
 class Topology:
     name = NAME
     kinds: frozenset[str] = frozenset({"assembly"})
     scope = "piece"
+    rules = (ZERO_AREA, OPEN, NON_MANIFOLD, FLIPPED, INSIDE_OUT, EMPTY)
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
-        out = []
-        for view in pieces.measured_pieces(ctx, self.kinds):
-            for part in view.parts:
-                if _exempt(part) is not None or not len(part.tris):
-                    continue
-                item = item_of(view, part.name)
-                candidates = []
-                for face in dict.fromkeys((0, len(part.tris) - 1)):
-                    flipped = part.tris.copy()
-                    flipped[face] = flipped[face][[0, 2, 1]]
-                    geometry = {p.name: p.tris for p in view.parts} | {part.name: flipped}
-                    candidates.append(Plant(f"flipped face {face}: {item}", item,
-                                            pieces.with_geometry(ctx, view, geometry)))
-                out.append(PlantUnit(item, tuple(candidates)))
-        return out
+        return [unit for view in pieces.measured_pieces(ctx, self.kinds)
+                for unit in _units(ctx, view)]
 
     def measured(self, ctx: SceneCtx) -> set[str]:
         """Every part with triangles except the open surfaces and `skip_outline` parts it leaves out
@@ -130,8 +182,9 @@ class Topology:
             for part in view.parts:
                 item = item_of(view, part.name)
                 skipped = _exempt(part) is not None or (only is not None and item not in only)
-                if not skipped and (why := problems(part.tris, size)):
-                    found.append(Finding(NAME, item, "; ".join(why)))
+                if not skipped:
+                    found += [Finding(NAME, item, why, rule)
+                              for rule, why in problems(part.tris, size)]
         return found
 
     def coverage(self, ctx: SceneCtx) -> list[str]:

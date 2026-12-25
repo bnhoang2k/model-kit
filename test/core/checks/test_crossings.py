@@ -1,4 +1,6 @@
 import dataclasses
+import itertools
+from itertools import pairwise
 from types import SimpleNamespace
 
 import numpy as np
@@ -6,15 +8,22 @@ import pytest
 
 from model_kit.core import gate, geom
 from model_kit.core.allow import Allowlist
-from model_kit.core.checks import crossings, pieces
+from model_kit.core.checks import _contact, pieces
 from model_kit.core.checks.crossings import Crossings
-from model_kit.core.errors import BlindCheck, Unmeasurable
+from model_kit.core.errors import BlindCheck, TooManySamples, Unmeasurable
 from model_kit.core.metagate import Unmeasured, run_gate
 from model_kit.core.scene import piece_key
-from model_kit.core.tolerances import CALIBRATION_FAIL, CALIBRATION_PASS, CROSS_OF_PART_THICKNESS
+from model_kit.core.tolerances import (
+    CALIBRATION_FAIL,
+    CALIBRATION_PASS,
+    CROSS_OF_PART_THICKNESS,
+    CROSS_SAMPLE_OF_THICKNESS,
+    MAX_SURFACE_SAMPLES,
+)
+from model_kit.core.units import Style
 
 from ..bodies.furniture import chair, table, tenon
-from ..shapes import box, cylinder
+from ..shapes import box, cap, cylinder
 from .bearing_scenes import SUNK_PIECES, sunk_post
 from .piece_scenes import (
     CROSS,
@@ -187,13 +196,15 @@ def test_a_piece_with_no_geometry_in_the_scene_is_unmeasured():
 
 
 def test_a_pair_far_apart_is_planted_by_the_move_onto_its_centre_and_caught():
-    # two parts far apart: the short sinks miss, the last move puts the copy onto the other part
+    # two parts far apart: the short sinks miss, the move onto the centre puts the copy onto the
+    # other part (the two moves onto the host's matter after it sink a corner as deep as the
+    # boxes are thick, so the copy lands flush or on the box's twin, which share no space)
     ctx = make_ctx({"base": box((0, 0, 0), (0.1, 0.1, 0.1)), "far": box((5, 0, 0), (5.1, 0.1, 0.1))})
     (unit,) = Crossings().plants(ctx)
     assert unit.item == "kit:Thing base x far_plant" and unit.not_applicable == ""
     caught = [i for i, p in enumerate(unit.candidates)
               if [f.item for f in findings(p.ctx, only=p.scope)] == [unit.item]]
-    assert caught == [len(unit.candidates) - 1]
+    assert caught == [len(unit.candidates) - 3]
     assert tried_and_caught(Crossings(), ctx) == [unit.item]
     assert run_gate([Crossings()], ctx, None).status == "passed"
 
@@ -378,7 +389,8 @@ def test_crossings_plants_never_call_the_core(monkeypatch):
     from model_kit.core.checks import crossings
 
     ctx = make_ctx(post_on_base())
-    refuses_the_core(monkeypatch, crossings, "measure", "_cuts", "_touch")
+    refuses_the_core(monkeypatch, crossings, "measure", "_cuts")
+    refuses_the_core(monkeypatch, _contact, "measure", "_touch")
     monkeypatch.setattr(crossings.Crossings, "run", lambda *a, **k: 1 / 0)
     assert [u.item for u in Crossings().plants(ctx)] == ["kit:Thing base x post_plant"]
 
@@ -438,25 +450,25 @@ def test_open_part_reads_unmeasured_and_run_continues(monkeypatch):
 
 def test_a_skip_line_reads_as_one_phrase_for_a_part_with_no_thickness_at_its_centre(monkeypatch):
     parts = post_on_base()
-    real = crossings.local_thickness
+    real = _contact.local_thickness
 
     def patched(tris, point):
         if np.array_equal(tris, parts["post"]):
             raise ValueError("local_thickness: no ray hit an opposite surface")
         return real(tris, point)
 
-    monkeypatch.setattr(crossings, "local_thickness", patched)
+    monkeypatch.setattr(_contact, "local_thickness", patched)
     lines = Crossings().coverage(make_ctx(parts))
     assert "crossings: skipped (no thickness at its centre): kit:Thing post" in lines
 
 
 def test_crossings_has_no_centre_thickness_fallback(monkeypatch):
     parts = post_on_base(sink=CALIBRATION_FAIL * CROSS)
-    base, post = crossings.solid_of(parts["base"]), crossings.solid_of(parts["post"])
-    assert crossings.measure(base, post).over  # sound: a number
+    base, post = _contact.solid_of(parts["base"]), _contact.solid_of(parts["post"])
+    assert _contact.measure(base, post).over  # sound: a number
     _unsound_off_centre(monkeypatch, parts["post"])
     with pytest.raises(Unmeasurable):  # the part's centre thickness does not stand in
-        crossings.measure(base, post)
+        _contact.measure(base, post)
 
 
 @pytest.mark.parametrize("piece", SUNK_PIECES)
@@ -542,8 +554,8 @@ def test_the_shared_depth_of_a_tilted_strip_is_how_far_it_sank():
 
 def flush_pair():
     """A thin sheet on a slab, its bottom face inside the slab's top face by float noise only."""
-    slab = crossings.solid_of(box((-1.0, -0.2, -1.0), (1.0, 0.0, 1.0)))
-    sheet = crossings.solid_of(box((-0.8, -geom.TIE_DISTANCE / 2, -0.8),
+    slab = _contact.solid_of(box((-1.0, -0.2, -1.0), (1.0, 0.0, 1.0)))
+    sheet = _contact.solid_of(box((-0.8, -geom.TIE_DISTANCE / 2, -0.8),
                                    (0.8, 0.01, 0.8)))
     return sheet, slab
 
@@ -556,7 +568,7 @@ def every_fixture_pair():
               *(_sunk_ctx(name, share) for name in SUNK_SCENES for share in (0.6, 1.4))]
     for ctx in scenes:
         for view in pieces.measured_pieces(ctx, Crossings.kinds):
-            made = crossings.made_of(view)
+            made = _contact.made_of(view, ctx.style.crease_deg)
             for i, j in pieces.box_overlaps(made.parts):
                 yield made.solids[made.parts[i].name], made.solids[made.parts[j].name]
 
@@ -565,31 +577,652 @@ def test_all_leave_needs_one_way_shared_by_every_side():
     a = SimpleNamespace(leaves=np.array([[True, False], [True, True]]))
     b = SimpleNamespace(leaves=np.array([[True, True]]))
     c = SimpleNamespace(leaves=np.array([[False, True]]))
-    assert crossings._all_leave([a, b])  # way 0 on both sides
-    assert not crossings._all_leave([a, c])  # a leaves by way 0 only, c by way 1 only
-    assert crossings._all_leave([b])  # one side holds every point
+    assert _contact._all_leave([a, b])  # way 0 on both sides
+    assert not _contact._all_leave([a, c])  # a leaves by way 0 only, c by way 1 only
+    assert _contact._all_leave([b])  # one side holds every point
 
 
 def test_a_flush_pair_is_read_without_casting_a_ray(monkeypatch):
     a, b = flush_pair()
-    monkeypatch.setattr(crossings, "shortest_exit", lambda *_: pytest.fail("a ray was cast"))
-    assert crossings.measure(a, b) == crossings.Cross(0.0, 0.0, 0.0)
+    monkeypatch.setattr(_contact, "shortest_exit", lambda *_: pytest.fail("a ray was cast"))
+    assert _contact.measure(a, b) == _contact.Cross(0.0, 0.0, 0.0)
 
 
 def test_the_flush_pair_would_cast_a_ray_without_the_shortcut(monkeypatch):
-    # Proof the fixture reaches the shortcut and not an early return of `measure`.
+    # Proof the fixture reaches the shortcut and not an early return of `measure`. With the
+    # shortcut off the facet band is tried next, before any ray, so it is off here too.
     a, b = flush_pair()
-    monkeypatch.setattr(crossings, "_all_leave", lambda sides: False)
+    monkeypatch.setattr(_contact, "_facet_band", lambda sides, nears: None)
+    monkeypatch.setattr(_contact, "_all_leave", lambda sides: False)
     called = []
-    real = crossings.shortest_exit
-    monkeypatch.setattr(crossings, "shortest_exit",
+    real = _contact.shortest_exit
+    monkeypatch.setattr(_contact, "shortest_exit",
                         lambda *args: called.append(1) or real(*args))
-    assert crossings.measure(a, b) == crossings.Cross(0.0, 0.0, 0.0)
+    assert _contact.measure(a, b) == _contact.Cross(0.0, 0.0, 0.0)
     assert called
 
 
 def test_the_shortcut_never_changes_a_reading(monkeypatch):
     pairs = [flush_pair(), *every_fixture_pair()]
-    fast = [crossings.measure(a, b) for a, b in pairs]
-    monkeypatch.setattr(crossings, "_all_leave", lambda sides: False)
-    assert fast == [crossings.measure(a, b) for a, b in pairs]
+    fast = [_contact.measure(a, b) for a, b in pairs]
+    monkeypatch.setattr(_contact, "_all_leave", lambda sides: False)
+    assert fast == [_contact.measure(a, b) for a, b in pairs]
+
+
+# --- a sleeve that meets its pole on one curve: the facet band ---------------------------------
+#
+# Two pieces: a ring on a round rod (curved faces, so the band holds the facets' sagittas) and a
+# square collar on a square post (flat faces, so the band is float noise alone). Each fits
+# exactly, then 1 mm tight: the exact fit is contact, the tight one is a crossing.
+
+
+def ring_on_rod(ring_sides, rod_sides, tight=0.0):
+    """A ring 4 mm thick round a 20 mm rod, its hole the rod's size less `tight`."""
+    return {"ring": cylinder((0.0, 0.0), 0.1, -0.002, 0.002, sides=ring_sides, hole=0.01 - tight),
+            "rod": cylinder((0.0, 0.0), 0.01, -0.3, 0.3, sides=rod_sides)}
+
+
+def collar_on_post(tight=0.0):
+    """A square collar 4 mm thick round a square post 20 mm across its corners."""
+    return {"collar": cylinder((0.0, 0.0), 0.05, -0.002, 0.002, sides=4, hole=0.01 - tight),
+            "post": cylinder((0.0, 0.0), 0.01, -0.3, 0.3, sides=4)}
+
+
+SLEEVES = {"ring 96/24": lambda tight: ring_on_rod(96, 24, tight),
+           "ring 114/28": lambda tight: ring_on_rod(114, 28, tight),
+           "ring 24/24": lambda tight: ring_on_rod(24, 24, tight),
+           "square collar": collar_on_post}
+
+
+@pytest.mark.parametrize("name", SLEEVES)
+def test_a_sleeve_that_fits_its_pole_exactly_is_contact(name):
+    # Before the facet band, each read as the pull-off distance (0.0245 for the 96/24 ring).
+    assert findings(make_ctx(SLEEVES[name](0.0))) == []
+
+
+@pytest.mark.parametrize(("cap_sides", "post_sides"), [(36, 14), (96, 24)])
+def test_a_cap_that_fits_its_post_exactly_is_contact(cap_sides, post_sides):
+    def capped(sunk):
+        top = 0.2 - sunk
+        return make_ctx({"cap": cap(0.06, 0.04, top - 0.04, top, top + 0.02, sides=cap_sides),
+                         "post": cylinder((0.0, 0.0), 0.04, 0.0, 0.2, sides=post_sides)})
+
+    assert findings(capped(0.0)) == []
+    assert [f.item for f in findings(capped(0.03))] == ["kit:Thing cap x post"]
+
+
+@pytest.mark.parametrize("name", SLEEVES)
+def test_a_sleeve_1_mm_tight_on_its_pole_still_crosses(name):
+    (found,) = findings(make_ctx(SLEEVES[name](0.001)))
+    assert found.check == "crossings"
+
+
+def test_the_ring_crosses_its_rod_by_its_facets_and_no_more():
+    # the 114-sided hole and the 28-sided rod cross by the ring's sagitta, all the way round
+    ring, rod = ring_on_rod(114, 28).values()
+    a, b = (_contact.solid_of(part, _contact.facets_of(part, 1e-9, 35.0)) for part in (ring, rod))
+    held = a.samples[b.contains(a.samples)]
+    assert len(held)
+    assert b.nearest(held).dist.max() <= a.facets.sagitta.max() + geom.TIE_DISTANCE
+    assert _contact.measure(a, b) == _contact.Cross(0.0, 0.0, 0.0)
+
+
+def pin_through_coarse_shell():
+    """A 10 mm pin through the wall of a 12-sided shell 2 mm thick and 0.38 m across: the shell's
+    sagitta, 6.5 mm, is deeper than the pin is wide."""
+    shell = cylinder((0.0, 0.0), 0.19, -0.05, 0.05, sides=12, hole=0.188)
+    pin = _turned(cylinder((0.0, 0.0), 0.005, -0.02, 0.02, sides=24), 90.0, (0, 0, 1))
+    return {"shell": shell, "pin": pin + np.array([0.19, 0.0, 0.0])}
+
+
+def test_a_facet_band_over_the_limit_excuses_nothing():
+    ctx = make_ctx(pin_through_coarse_shell())
+    (found,) = findings(ctx)
+    assert found.item == "kit:Thing pin x shell"
+
+
+def test_the_coarse_shell_reaches_the_guard_and_not_an_earlier_return(monkeypatch):
+    # Proof the pin's every shared sample lies inside the band, so only the guard fails it.
+    parts = pin_through_coarse_shell()
+    pin, shell = (_contact.solid_of(parts[n], _contact.facets_of(parts[n], 1e-9, 35.0))
+                  for n in ("pin", "shell"))
+    seen = []
+    real = _contact._facet_band
+    monkeypatch.setattr(_contact, "_facet_band", lambda *a: seen.append(real(*a)) or seen[-1])
+    assert _contact.measure(pin, shell).over
+    assert seen and seen[0] is not None
+
+
+def test_a_box_dropped_onto_its_twin_shares_its_whole_space():
+    # every surface sample lies on the other surface to float noise, but the faces look the same
+    # way. (A box twin on the exact same corners is skipped: the inside test reads none of its
+    # corners as inside and the faces cut nothing, so `_touch` is False. A round twin gets past
+    # `_touch` and reads Unmeasured, "no direction takes the parts out of each other".)
+    cube = box((0.0, 0.0, 0.0), (0.1, 0.1, 0.1))
+    twin = cube + np.array([geom.TIE_DISTANCE / 2, 0.0, 0.0])
+    (found,) = findings(make_ctx({"a": cube, "b": twin}))
+    assert found.item == "kit:Thing a x b"
+    # Proof the same-way test is what fails it: read at a crease of 0, no two faces look the same
+    # way, and the twin would pass as contact.
+    blind = [_contact.solid_of(t, _contact.Facets(np.zeros(len(t)), 0.0)) for t in (cube, twin)]
+    assert _contact.measure(*blind) == _contact.Cross(0.0, 0.0, 0.0)
+
+
+def test_the_facet_band_never_changes_a_sunk_fixture_reading(monkeypatch):
+    pairs = list(every_fixture_pair())
+    banded = [_contact.measure(a, b) for a, b in pairs]
+    monkeypatch.setattr(_contact, "_facet_band", lambda sides, nears: None)
+    assert banded == [_contact.measure(a, b) for a, b in pairs]
+
+
+def uneven_ring_on_rod():
+    """A ring on a 24-sided rod of its hole's size, the ring's sides wide and narrow in turn: every
+    corner lies on one circle. The rod reaches past the hole's flats."""
+    ring, rod = ring_on_rod(24, 24).values()
+    turn, out = np.arctan2(ring[..., 2], ring[..., 0]), np.hypot(ring[..., 0], ring[..., 2])
+    turn = turn + 0.05 * np.cos(12.0 * turn)
+    ring[..., 0], ring[..., 2] = out * np.cos(turn), out * np.sin(turn)
+    corners, ids = np.unique(ring.reshape(-1, 3).round(12), axis=0, return_inverse=True)
+    return {"ring": corners[ids.reshape(-1)].reshape(-1, 3, 3), "rod": rod}
+
+
+def ball_in_socket():
+    """A ball of 48 x 24 facets in a socket of 40 x 12 of one radius."""
+    def lathe(profile, sides, start):
+        angle = start + 2.0 * np.pi * np.arange(sides + 1) / sides
+        tris = []
+        for a, b in itertools.pairwise(angle):
+            for (r, y), (s, z) in zip(profile, profile[1:] + profile[:1], strict=True):
+                p, q, u, v = ((k * np.cos(t), h, k * np.sin(t))
+                              for k, h, t in ((r, y, a), (s, z, a), (s, z, b), (r, y, b)))
+                tris += [t for t in ((p, q, u), (p, u, v)) if len(set(t)) == 3]
+        return _contact.place_corners(np.array(tris).round(12), lambda p: p)
+
+    def arc(stop, steps):
+        t = np.linspace(0.0, stop, steps + 1)
+        out = [(0.3 * np.sin(x), -0.3 * np.cos(x)) for x in t]
+        return [(0.0, -0.3), *out[1:-1], (0.0, 0.3) if stop > 3.0 else (0.3, 0.0)]
+
+    ball = lathe(arc(np.pi, 24), 48, 0.3)
+    socket = lathe([*arc(np.pi / 2, 12), (0.5, 0.0), (0.5, -0.5), (0.0, -0.5)], 40, 0.0)[:, ::-1]
+    return {"ball": ball, "socket": socket}
+
+
+@pytest.mark.parametrize("make", [uneven_ring_on_rod, ball_in_socket])
+def test_a_ring_of_uneven_sides_and_a_ball_meet_their_hosts_on_one_curve(make):
+    assert findings(make_ctx(make())) == []
+
+
+# --- the facet band decides early for a sample deeper than any face of its own part could excuse --
+
+
+def _facet_band_before(sides, nears):
+    """`_facet_band` as it read before the early answer: it searched for each sample's own face
+    first, side by side."""
+    bands = []
+    for (x, y, held), near in zip(sides, nears, strict=True):
+        if near is None:
+            continue
+        if x.facets is None or y.facets is None:
+            return None
+        own = x.nearest(held)
+        band = geom.TIE_DISTANCE + y.facets.sagitta[near.face] + x.facets.sagitta[own.face]
+        same_way = (np.einsum("ij,ij->i", own.normal, near.normal)
+                    > np.cos(np.radians(x.facets.crease_deg)))
+        if not ((near.dist <= band) & ~same_way).all():
+            return None
+        bands.append(band)
+    return np.concatenate(bands)
+
+
+def _band_side(dist, other, under, elsewhere, facets=True):
+    """One side of a facet band: a sample on the -y face of a unit box `x`, held inside the box
+    `y`, `dist` under the face of `y` that is nearest it (face 0, which turns away from the sample's
+    face). That face's sagitta is `other`; `x`'s face under the sample has `under`, and each other
+    face of `x` has `elsewhere`."""
+    sagitta = np.full(12, elsewhere)
+    sagitta[2:4] = under  # the -y face, which the sample lies on
+    x = _contact.Solid(box((0, 0, 0), (1, 1, 1)), 1.0,
+                        facets=_contact.Facets(sagitta, 35.0) if facets else None)
+    y = _contact.Solid(box((2, 0, 0), (3, 1, 1)), 1.0,
+                        facets=_contact.Facets(np.full(12, other), 35.0))
+    held = np.array([[0.7, 0.0, 0.2]])
+    near = geom.Nearest(np.array([dist]), held, np.array([0]), np.array([[1.0, 0.0, 0.0]]))
+    return (x, y, held), near
+
+
+def _searches(monkeypatch):
+    """The parts a face is searched on from now on, one entry per search."""
+    searched = []
+    real = _contact.Solid.nearest
+    monkeypatch.setattr(_contact.Solid, "nearest",
+                        lambda self, points: searched.append(self.facets) or real(self, points))
+    return searched
+
+
+OTHER, OWN, COARSEST = 0.002, 0.001, 0.005
+BAND = geom.TIE_DISTANCE + OTHER + OWN  # what the sample's own face allows
+BOUND = geom.TIE_DISTANCE + OTHER + COARSEST  # what its part's coarsest face allows
+BIG_OTHER = 0.01  # a face of the other part so coarse that the part's own faces are small beside it
+BIG_BAND = geom.TIE_DISTANCE + BIG_OTHER + OWN
+
+
+def _band_sides(*cases):
+    sides, nears = zip(*cases, strict=True)
+    return list(sides), list(nears)
+
+
+def _past(dist):
+    return float(np.nextafter(dist, 1.0))
+
+
+@pytest.mark.parametrize("deep", [0, 1])
+def test_a_sample_past_the_coarsest_face_band_decides_before_any_own_face_is_searched(
+        monkeypatch, deep):
+    searched = _searches(monkeypatch)
+    ok = _band_side(BAND, OTHER, OWN, COARSEST)
+    too_deep = _band_side(_past(BOUND), OTHER, OWN, COARSEST)
+    cases = [ok, too_deep] if deep else [too_deep, ok]
+    assert _contact._facet_band(*_band_sides(*cases)) is None
+    assert searched == []  # not on the deep side, and not on the side before it either
+
+
+@pytest.mark.parametrize("dist", [BOUND, _past(BAND)])
+def test_a_sample_past_its_own_faces_band_but_not_the_coarsest_is_searched_and_fails(
+        monkeypatch, dist):
+    searched = _searches(monkeypatch)  # the early answer stays out of it: the bound is `>`
+    assert _contact._facet_band(*_band_sides(_band_side(dist, OTHER, OWN, COARSEST))) is None
+    assert len(searched) == 1
+
+
+def test_a_sample_on_its_own_faces_band_is_excused_on_each_side(monkeypatch):
+    searched = _searches(monkeypatch)
+    one = _band_side(BAND, OTHER, OWN, COARSEST)
+    two = _band_side(float(np.nextafter(BAND, 0.0)), OTHER, OWN, COARSEST)
+    band = _contact._facet_band(*_band_sides(one, two))
+    assert band is not None and list(band) == [BAND, BAND]
+    assert len(searched) == 2  # one own face searched for each side
+
+
+def test_a_sample_on_the_coarsest_face_of_its_part_at_its_band_is_excused_on_each_side():
+    # the bound is the part's largest sagitta, not a mean or a least, and it is not met early
+    # at the band itself: the other faces of the part here have no sagitta at all
+    one = _band_side(BOUND, OTHER, COARSEST, 0.0)
+    two = _band_side(BOUND, OTHER, COARSEST, 0.0)
+    band = _contact._facet_band(*_band_sides(one, two))
+    assert band is not None and list(band) == [BOUND, BOUND]
+    assert _contact._facet_band(*_band_sides(_band_side(_past(BOUND), OTHER, COARSEST, 0.0))) \
+        is None
+
+
+def test_a_sample_at_the_band_of_a_coarse_other_part_is_excused_on_each_side():
+    # the bound holds the other part's sagitta: with it left out the bound lies under the band
+    assert geom.TIE_DISTANCE + 0.002 < BIG_BAND
+    one = _band_side(BIG_BAND, BIG_OTHER, OWN, 0.002)
+    two = _band_side(BIG_BAND, BIG_OTHER, OWN, 0.002)
+    band = _contact._facet_band(*_band_sides(one, two))
+    assert band is not None and list(band) == [BIG_BAND, BIG_BAND]
+
+
+def test_a_part_with_no_facets_decides_without_a_search(monkeypatch):
+    searched = _searches(monkeypatch)
+    assert _contact._facet_band(*_band_sides(_band_side(0.0, OTHER, OWN, COARSEST, False))) is None
+    assert searched == []
+
+
+def test_a_deep_overlap_reads_no_face_of_its_own_part(monkeypatch):
+    # two cubes half into each other: `measure` searches the other part for each side's samples
+    # (twice in all) and `_facet_band` searches no part at all
+    a, b = (_contact.solid_of(t, _contact.facets_of(t, 1e-9, 35.0))
+            for t in (box((0, 0, 0), (1, 1, 1)), box((0.5, 0, 0), (1.5, 1, 1))))
+    searched = _searches(monkeypatch)
+    assert _contact.measure(a, b).depth > 0.0
+    assert len(searched) == 2
+
+
+def _random_pairs(count, seed=7):
+    """Rings on rods (turned and fitted by a hair, or not), boxes through boxes and rods through
+    boxes, each pair turned at random, with the facets of its parts read."""
+    rng = np.random.default_rng(seed)
+    for k in range(count):
+        axis = rng.normal(size=3)
+        if k % 4 in (0, 2):
+            radius, tight = rng.uniform(0.01, 0.03), rng.uniform(-0.0002, 0.0006)
+            ring = cylinder((0, 0), 0.1, -0.002, 0.002, sides=int(rng.integers(8, 96)),
+                            hole=radius - tight)
+            a = _turned(ring, rng.uniform(0, 90), (0, 1, 0))
+            b = cylinder((0, 0), radius, -0.3, 0.3, sides=int(rng.integers(6, 40)))
+            if rng.random() < 0.5:
+                a, b = _turned(a, 40, axis), _turned(b, 40, axis)
+        elif k % 4 == 1:
+            lo = rng.uniform(-0.1, 0.0, 3)
+            hi = lo + rng.uniform(0.05, 0.3, 3)
+            a = box(lo, hi)
+            b = box(lo + rng.uniform(0.0, 0.1, 3), hi + rng.uniform(-0.02, 0.1, 3))
+        else:
+            a = cylinder((0, 0), rng.uniform(0.01, 0.05), -0.1, 0.1,
+                         sides=int(rng.integers(5, 40)))
+            b = box(rng.uniform(-0.1, 0.0, 3) + [0.02, 0, 0], rng.uniform(0.05, 0.2, 3))
+        if rng.random() < 0.7:
+            a = _turned(a, rng.uniform(0, 90), axis)
+        if rng.random() < 0.3:
+            b = _turned(b, rng.uniform(0, 90), axis)
+        yield tuple(_contact.solid_of(t, _contact.facets_of(t, 1e-9, 35.0)) for t in (a, b))
+
+
+def _reading(a, b):
+    try:
+        return _contact.measure(a, b)
+    except Unmeasurable as err:
+        return str(err)
+
+
+def test_the_early_answer_never_changes_a_band_or_a_reading_on_random_pairs(monkeypatch):
+    pairs = list(_random_pairs(32))
+    seen = []
+    real = _contact._facet_band
+
+    def both(sides, nears):
+        new, before = real(sides, nears), _facet_band_before(sides, nears)
+        assert (new is None) == (before is None)
+        assert new is None or np.array_equal(new, before)
+        seen.append(new is None)
+        return new
+
+    monkeypatch.setattr(_contact, "_facet_band", both)
+    now = [_reading(a, b) for a, b in pairs]
+    assert seen.count(True) >= 5 and seen.count(False) >= 2  # both kinds of answer are drawn
+    monkeypatch.setattr(_contact, "_facet_band", _facet_band_before)
+    assert now == [_reading(a, b) for a, b in pairs]
+
+
+def _creaseless(ctx):
+    return dataclasses.replace(ctx, style=Style(units_per_metre=1.0, page_camera={}, dials={}))
+
+
+def test_with_no_crease_angle_a_faceted_sleeve_crosses_and_says_its_band_was_not_read():
+    ctx = _creaseless(make_ctx(ring_on_rod(114, 28)))
+    (found,) = findings(ctx)
+    assert found.item == "kit:Thing ring x rod"
+    lines = [line for line in Crossings().coverage(ctx) if "facet band was not read" in line]
+    assert lines == [("crossings: skipped (the style has no crease_deg in dials.edges, so its "
+                      "facet band was not read): kit:Thing ring x rod")]
+    assert all(isinstance(line, Unmeasured) for line in lines)
+    assert run_gate([Crossings()], ctx, None).status != "passed"
+
+
+def test_with_no_crease_angle_nothing_is_excused():
+    # the square collar's faces are flat, but which faces look the same way is the crease angle's
+    ctx = _creaseless(make_ctx(collar_on_post()))
+    assert [f.item for f in findings(ctx)] == ["kit:Thing collar x post"]
+    assert [line for line in Crossings().coverage(ctx) if "facet band" in line]
+
+
+def faceted_flush_pair():
+    """`flush_pair`, each part with its facets read, so the facet band is tried on it."""
+    return tuple(_contact.solid_of(part.tris, _contact.facets_of(part.tris, 1e-9, 35.0))
+                 for part in flush_pair())
+
+
+@pytest.mark.parametrize("shortcut", [True, False])
+def test_a_flush_pair_whose_thickness_cannot_be_read_is_still_flush(monkeypatch, shortcut):
+    # The facet band needs the thinner thickness for its guard. A flush pair is read before that
+    # (the shortcut), and when the thickness cannot be read the band excuses nothing and the
+    # exit still reads a depth within float noise as flush.
+    def unreadable(a_tris, b_tris, point):
+        raise Unmeasurable("no thickness there")
+
+    monkeypatch.setattr(_contact, "thinner_thickness", unreadable)
+    if not shortcut:
+        monkeypatch.setattr(_contact, "_all_leave", lambda sides: False)
+    assert _contact.measure(*faceted_flush_pair()) == _contact.Cross(0.0, 0.0, 0.0)
+
+
+def test_the_faceted_flush_pair_reaches_the_facet_band(monkeypatch):
+    # Proof the fixture's shared samples lie inside the band, so the band's guard is what would
+    # ask for the thickness.
+    monkeypatch.setattr(_contact, "_all_leave", lambda sides: False)
+    seen = []
+    real = _contact._facet_band
+    monkeypatch.setattr(_contact, "_facet_band", lambda *a: seen.append(real(*a)) or seen[-1])
+    assert _contact.measure(*faceted_flush_pair()) == _contact.Cross(0.0, 0.0, 0.0)
+    assert seen and seen[0] is not None
+
+
+def test_the_thinner_thickness_is_read_once_for_a_pair_the_band_does_not_excuse(monkeypatch):
+    parts = pin_through_coarse_shell()
+    pin, shell = (_contact.solid_of(parts[n], _contact.facets_of(parts[n], 1e-9, 35.0))
+                  for n in ("pin", "shell"))
+    calls = []
+    real = _contact.thinner_thickness
+    monkeypatch.setattr(_contact, "thinner_thickness",
+                        lambda *a: calls.append(1) or real(*a))
+    assert _contact.measure(pin, shell).over
+    assert len(calls) == 1
+
+
+# --- a part over the sample cap is sampled for each pair, where the pair can meet ---------------
+
+
+def _fixture_and_round_pairs():
+    """Each fixture pair, both ways, and the same pairs with the first part moved (a moved part
+    shares its unmoved part's samples): boxes, tilted strips and rods, rings and shells."""
+    round_ = [tuple(_contact.solid_of(p) for p in parts.values())
+              for parts in (ring_on_rod(114, 28), pin_through_coarse_shell())]
+    for a, b in [*every_fixture_pair(), *round_]:
+        for x, y in ((a, b), (b, a)):
+            yield x, y
+            yield x.moved(np.array([0.003, -0.002, 0.001])), y
+
+
+def test_a_pair_sampled_where_it_can_meet_reads_the_same_samples_as_the_whole_surface():
+    pairs = list(_fixture_and_round_pairs())
+    assert len(pairs) > 40  # 14 pairs, both ways, moved and not
+    for x, y in pairs:
+        assert np.array_equal(_contact._near(x, y), _contact._in_box(x.samples, y))
+
+
+def _slab(xs, zs, t):
+    """A closed sheet `t` thick in y over the grid `xs` by `zs`, outward triangles: each cell a
+    quad on the top and on the bottom, each edge of the rim a quad of the side."""
+    out = []
+
+    def quad(a, b, c, d, away):
+        for tri in ((a, b, c), (a, c, d)):
+            tri = np.array(tri, dtype=float)
+            flip = np.cross(tri[1] - tri[0], tri[2] - tri[0]) @ np.asarray(away, float) < 0
+            out.append(tri[::-1] if flip else tri)
+
+    for x0, x1 in pairwise(xs):
+        for z0, z1 in pairwise(zs):
+            quad((x0, 0.0, z0), (x1, 0.0, z0), (x1, 0.0, z1), (x0, 0.0, z1), (0, -1, 0))
+            quad((x0, t, z0), (x1, t, z0), (x1, t, z1), (x0, t, z1), (0, 1, 0))
+    for x0, x1 in pairwise(xs):
+        for z, away in ((zs[0], -1), (zs[-1], 1)):
+            quad((x0, 0.0, z), (x1, 0.0, z), (x1, t, z), (x0, t, z), (0, 0, away))
+    for z0, z1 in pairwise(zs):
+        for x, away in ((xs[0], -1), (xs[-1], 1)):
+            quad((x, 0.0, z0), (x, 0.0, z1), (x, t, z1), (x, t, z0), (away, 0, 0))
+    return np.array(out)
+
+
+CLOTH = 0.0015  # m: a curtain's cloth, 1.37 m by 2.41 m
+
+
+def cloth(fine=(0.3, 1.4)):
+    """The cloth, cut in cells about 2 cm across over x 0..fine[0] and z 0..fine[1]. Past those
+    lines it is not cut again, so its far corner is one coarse cell (two triangles on each face)
+    whose samples at the cloth's spacing pass the cap alone; the rest are strips 2 cm wide. The
+    whole cloth's samples pass the cap too. By default the coarse cell (x 0.3..1.37, z 1.4..2.41)
+    lies away from the cloth's centre, (0.685, 1.205) in x and z."""
+    xs = list(np.linspace(0.0, fine[0], round(fine[0] / 0.02) + 1))
+    xs += [1.37] if fine[0] < 1.37 else []
+    zs = [*np.linspace(0.0, fine[1], round(fine[1] / 0.02) + 1), 2.41]
+    return _slab(xs, zs, CLOTH)
+
+
+def ring(x, z, share=0.0):
+    """A ring 40 mm across and 4 mm tall lying on the cloth, sunk into it `share` of the limit
+    (`CROSS_OF_PART_THICKNESS` x the cloth's thickness)."""
+    low = CLOTH - share * CROSS_OF_PART_THICKNESS * CLOTH
+    return cylinder((x, z), 0.02, low, low + 0.004, sides=24, hole=0.012)
+
+
+def _tilted(tris, degrees=5.0):
+    """The triangles turned `degrees` about the x axis, as a hung cloth leans."""
+    return _turned(tris, degrees, (1.0, 0.0, 0.0))
+
+
+def _crossing_lines(ctx):
+    return [line for line in Crossings().coverage(ctx) if "skipped" in line]
+
+
+UNPLANTED = "no plant can be measured"
+
+
+def test_the_whole_cloth_passes_the_cap():
+    tris = cloth()
+    thickness = geom.local_thickness(tris, pieces.centroid(tris))
+    assert geom.lattice_bound(tris, CROSS_SAMPLE_OF_THICKNESS * thickness) > MAX_SURFACE_SAMPLES
+
+
+def test_a_ring_on_a_large_thin_cloth_is_measured():
+    ctx = make_ctx({"cloth": cloth(), "ring": ring(0.2, 0.4, CALIBRATION_PASS)})
+    assert findings(ctx) == []
+    assert _crossing_lines(ctx) == []
+    assert run_gate([Crossings()], ctx, None).status == "passed"  # and its plant is caught
+
+
+def test_a_ring_sunk_past_half_the_cloth_fails():
+    (found,) = findings(make_ctx({"cloth": cloth(), "ring": ring(0.2, 0.4, 1.5)}))
+    assert found.item == "kit:Thing cloth x ring"
+
+
+def test_measurable_says_before_any_point_is_made_whether_a_pair_passes_the_cap():
+    big = _contact.solid_of(cloth(), capped=False)
+    small = _contact.solid_of(ring(0.2, 0.4, CALIBRATION_PASS), capped=False)
+    over = _contact.solid_of(cloth() + np.array([0.0, CLOTH / 4, 0.0]), capped=False)
+    assert not big.whole and small.whole
+    assert _contact.measurable(big, small) and _contact.measurable(small, big)
+    _contact.measure(big, small)  # reads
+    assert not _contact.measurable(big, over)  # each holds every triangle of the other's box
+    with pytest.raises(TooManySamples):
+        _contact.measure(big, over)
+
+
+def test_the_cloth_alone_has_no_skipped_line():
+    assert _crossing_lines(make_ctx({"cloth": cloth()})) == []
+
+
+def test_a_pair_over_the_cap_is_unmeasured_and_the_parts_other_pairs_are_still_measured():
+    ctx = make_ctx({"cloth": cloth(), "ring": ring(0.2, 0.4, 1.5),
+                    "far": ring(0.8, 1.9, CALIBRATION_PASS)})  # on the coarse cell
+    assert [f.item for f in findings(ctx)] == ["kit:Thing cloth x ring"]
+    (line,) = _crossing_lines(ctx)
+    assert isinstance(line, Unmeasured)
+    assert line.startswith("crossings: skipped (cloth: its thickness at its centre (")
+    assert "in far's box sampling its surface" in line and "over the kit's cap" in line
+    assert line.endswith("kit:Thing cloth x far")
+    assert run_gate([Crossings()], ctx, None).status == "partial"
+
+
+# Two layouts where only the plant meets the cloth: the cloth with its coarse cell round its centre, leaning 5 degrees, and
+# a block 10 cm across 2 cm below it or 8 cm above it. Neither touches the cloth, so the run
+# measures no pair; the plant alone could prove the check on the piece, and it cannot be measured.
+PROBE_BLOCKS = {"2 cm below": (-0.16, -0.15), "8 cm above": (-0.049, -0.039)}
+
+
+@pytest.mark.parametrize("where", PROBE_BLOCKS)
+def test_a_piece_whose_plant_cannot_be_measured_reads_partial(where):
+    lo, hi = PROBE_BLOCKS[where]
+    ctx = make_ctx({"cloth": _tilted(cloth((0.4, 0.8))),
+                    "block": box((0.95, lo, 1.45), (1.05, hi, 1.55))})
+    assert findings(ctx) == []
+    assert Crossings().plants(ctx) == []
+    (line,) = _crossing_lines(ctx)
+    assert isinstance(line, Unmeasured) and UNPLANTED in line and line.endswith("kit:Thing")
+    assert run_gate([Crossings()], ctx, None).status == "partial"
+
+
+def test_a_lining_behind_a_leaning_cloth_reads_partial():
+    lining = cloth() + np.array([0.0, -0.01 - CLOTH, 0.0])  # 1 cm behind
+    ctx = make_ctx({"cloth": _tilted(cloth()), "lining": _tilted(lining)})
+    assert findings(ctx) == []
+    assert any(UNPLANTED in line for line in _crossing_lines(ctx))
+    assert run_gate([Crossings()], ctx, None).status == "partial"
+
+
+def test_the_plant_takes_the_next_pair_when_the_cheapest_cannot_be_measured():
+    # the block 2 cm below the cloth cannot be planted; a ring on the fine cells can
+    ctx = make_ctx({"cloth": _tilted(cloth((0.4, 0.8))),
+                    "block": box((0.95, -0.16, 1.45), (1.05, -0.15, 1.55)),
+                    "ring": _tilted(ring(0.2, 0.4))})
+    (unit,) = Crossings().plants(ctx)
+    assert unit.item == "kit:Thing block x ring_plant"
+    assert run_gate([Crossings()], ctx, None).status == "passed"
+
+
+# --- the plant reaches the host's matter, not only its centre -----------------------------------
+
+
+def _upright(tris):
+    """The triangles with y and z swapped, still wound outwards."""
+    return tris[..., [0, 2, 1]][:, ::-1].copy()
+
+
+def hung(fold=0.05, period=0.2, width=1.37, height=1.2):
+    """A cloth hung in the x-y plane, `CLOTH` thick in z, cut in cells about 2 cm across and
+    folded as z = fold sin(2 pi x / period). Its whole surface passes the sample cap."""
+    xs = np.linspace(0.0, width, round(width / 0.02) + 1)
+    ys = np.linspace(0.0, height, round(height / 0.02) + 1)
+    tris = _upright(_slab(xs, ys, CLOTH))
+    tris[..., 2] += fold * np.sin(2 * np.pi * tris[..., 0] / period)
+    return tris
+
+
+def rod_and_rings(lift, height=1.2):
+    """`hung` with a 16 mm rod along its top edge at z = 0 and four rings 40 mm across round
+    it. The first and third lie over a fold's crest, 5 cm off z = 0, so they never touch the
+    cloth though their boxes may overlap its box; the second and fourth lie where the cloth
+    crosses z = 0. Each ring's lowest point lies `lift` above the cloth's top (below it when
+    negative)."""
+    y = height + lift + 0.02
+    parts = {"cloth": hung(height=height),
+             "rod": box((-0.05, y - 0.008, -0.008), (1.42, y + 0.008, 0.008))}
+    for k, x in enumerate((0.05, 0.4, 0.85, 1.0)):
+        ring = cylinder((0.0, 0.0), 0.02, -0.002, 0.002, sides=24, hole=0.012)  # axis along y
+        parts[f"ring{k}"] = _turned(ring, 90.0, (0, 0, 1)) + np.array([x, y, 0.0])  # along x
+    return parts
+
+
+@pytest.mark.parametrize("lift,status", [(0.02, "passed"), (-0.001, "failed"),
+                                         (-0.003, "failed")])
+def test_rings_on_a_rod_over_a_hung_cloth_are_planted_and_caught(lift, status):
+    # clear by 2 cm; boxes just overlapping, so the rings by z = 0 sink 1 mm into the cloth's
+    # top edge (over its limit of about 0.8 mm); sunk 3 mm. The plant copies the first ring,
+    # which never touches the cloth, so none of the moves but the one onto the cloth reaches it.
+    verdict = run_gate([Crossings()], make_ctx(rod_and_rings(lift)), None)  # BlindCheck raises
+    assert verdict.status == status
+
+
+def test_a_ring_near_a_tubes_wall_is_planted_into_the_wall():
+    # the tube's centre lies in its bore, so the move onto the centre reaches nothing
+    ctx = make_ctx({"tube": cylinder((0.0, 0.0), 0.05, 0.0, 0.3, sides=48, hole=0.045),
+                    "ring": cylinder((0.07, 0.0), 0.01, 0.148, 0.152, sides=24, hole=0.006)})
+    (unit,) = Crossings().plants(ctx)
+    assert unit.item == "kit:Thing ring_plant x tube"
+    assert plants_caught(Crossings(), ctx)
+    assert run_gate([Crossings()], ctx, None).status == "passed"
+
+
+def test_a_ring_is_planted_into_a_folded_cloth():
+    # the cloth folded once into an arch 10 cm high: its centre lies in the air under the arch,
+    # 3.6 cm from it. A ring lies 1 cm over the arch.
+    arch = hung(fold=0.1, period=2 * 1.37)
+    over = 0.1 * np.sin(np.pi * 0.3 / 1.37) + CLOTH + 0.01
+    ring = _upright(cylinder((0.3, 0.6), 0.02, over, over + 0.004, sides=24, hole=0.012))
+    ctx = make_ctx({"cloth": arch, "ring": ring})
+    (unit,) = Crossings().plants(ctx)
+    assert unit.item == "kit:Thing cloth x ring_plant"
+    assert plants_caught(Crossings(), ctx)
+    assert run_gate([Crossings()], ctx, None).status == "passed"

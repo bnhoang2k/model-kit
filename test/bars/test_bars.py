@@ -79,6 +79,14 @@ def _pinned(folder: Path) -> tuple[Path, list[str], list[str]] | None:
             [line for line in text if not line.startswith("# ")])
 
 
+@_params(_folders(lambda folder, bar: _pinned(folder)))
+def test_the_readme_of_a_pinned_bar_says_it_does_not_pass(folder):
+    # The guide sends an agent to this README to learn which findings the bar keeps.
+    text = (folder / "README.md").read_text()
+    assert "gate passes" not in text.lower()
+    assert _pinned(folder)[2][-1] in text  # the verdict, such as `partial` or `failed: 1`
+
+
 @_params(_folders(_gated))
 def test_gate_verdict(folder, capsys):
     code = gate.main(load_bar(folder).gate_args())  # with --allow when the bar has an allowlist

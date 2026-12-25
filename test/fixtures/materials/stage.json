@@ -1,0 +1,17 @@
+{
+  "stage": 1,
+  "layout": "room",
+  "mode": "full",
+  "texels_per_m": 16,
+  "samples": 16,
+  "seed": 1,
+  "layers": ["lamp"],
+  "live": [],
+  "lights": {
+    "panel": {"kind": "area", "position": [0, 2.0, 0], "direction": [0, -1, 0],
+              "size": [1.0, 1.0], "layer": "lamp"}
+  },
+  "cameras": {
+    "front": {"position": [0, 1.0, 1.5], "target": [0, 0, 0], "fov_deg": 60, "aspect": 1}
+  }
+}

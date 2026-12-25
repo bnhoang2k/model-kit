@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from run_limits import HANG
 
 from model_kit.blender.runner import run_blender
 from model_kit.core.manifest import load_pack
@@ -17,7 +18,6 @@ from model_kit.core.tolerances import FLOAT32_EPS, NODE_FLOAT32_ULPS, NODE_OF_PI
 from model_kit.core.units import load_style
 
 FIX = Path(__file__).parents[1] / "core" / "fixtures"
-TIMEOUT = 480
 
 pytestmark = pytest.mark.blender
 
@@ -149,7 +149,7 @@ def test_chain_part_at_range_ends_matches(tmp_path):
     script.write_text(SCRIPT)
     shutil.copy(FIX / "shop.style.json", tmp_path / "shop.style.json")
     result = run_blender(script, [str(out), str(pack_file), str(tmp_path / "shop.style.json"),
-                                  str(poses_file)], timeout=TIMEOUT)
+                                  str(poses_file)], timeout=HANG)
     assert "Traceback" not in result.log and "Error" not in result.log, result.log
     assert result.ok, result.log
 

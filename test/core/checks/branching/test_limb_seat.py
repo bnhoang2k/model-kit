@@ -3,7 +3,7 @@ import dataclasses
 import numpy as np
 import pytest
 
-from model_kit.core.checks.branching.limb_seat import LimbSeat
+from model_kit.core.checks.branching.limb_seat import BLADE, NODE, LimbSeat
 from model_kit.core.metagate import Unmeasured, run_gate
 from model_kit.core.tolerances import (
     CALIBRATION_FAIL,
@@ -45,15 +45,17 @@ def test_clean_passes():
 def test_plants_caught():
     for ctx in (grown_ctx(small_tree()), tiny_ctx()):
         caught = plants_caught(CHECK, ctx)
-        assert [label.split(":")[0] for label, _ in caught] == ["off axis", "blade far"]
+        assert [label.split(":")[0] for label, _ in caught] == [
+            "loose", "off axis", "off axis", "node off", "blade far"]
         assert all(ok for _, ok in caught), caught
 
 
-def test_a_tree_without_leaves_gets_only_the_limb_plant():
+def test_a_tree_without_leaves_gets_only_the_limb_plants():
     ctx = grown_ctx(make_skeleton(small_limbs(), []))
     caught = plants_caught(CHECK, ctx)
-    assert [label.split(":")[0] for label, _ in caught] == ["off axis"]
+    assert [label.split(":")[0] for label, _ in caught] == ["loose", "off axis", "off axis"]
     assert all(ok for _, ok in caught)
+    assert [u.rules for u in CHECK.plants(ctx) if u.not_applicable] == [(NODE, BLADE)]
 
 
 def test_calibration_base_off_axis():

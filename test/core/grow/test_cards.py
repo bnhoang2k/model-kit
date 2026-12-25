@@ -230,4 +230,4 @@ def test_card_parts_deterministic():
 
 def test_full_mesh_unchanged():
     parts = grown_parts(redbud(), REDBUD_SIGHT)
-    assert sum(len(t) for t in parts.values()) == 349392
+    assert sum(len(t) for t in parts.values()) == 305232

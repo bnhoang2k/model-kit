@@ -20,7 +20,6 @@ def test_the_reference_lengths_are_the_arm_and_mitt():
     (tol.AVOID_HEAD_SCALE_OF_REACH, REACH, 0.30),
     (tol.QUICK_RETRY_MISS_OF_REACH, REACH, 0.01),
     (tol.SOLID_MARGIN_OF_EFFECTOR, RADIUS, 0.003),
-    (tol.GEAR_MARGIN_OF_EFFECTOR, RADIUS, 0.006),
     (tol.BACK_PREFILTER_OF_EFFECTOR, RADIUS, 0.003),
     (tol.AVOID_ELBOW_OF_EFFECTOR, RADIUS, 0.05),
     (tol.AVOID_WRIST_OF_EFFECTOR, RADIUS, 0.055),
@@ -40,7 +39,6 @@ def test_a_weight_is_the_original_over_the_reference_reach_squared(weight, origi
 
 
 def test_counts_shares_and_steps_are_the_originals():
-    assert tol.SOLID_SAMPLES_PER_PART == 40
     assert tol.SKIN_SAMPLES_PER_CHUNK == 90
     assert tol.SOLID_SKIN_POINTS_HAND == 36
     assert tol.SOLID_SKIN_POINTS_FOREARM == 48

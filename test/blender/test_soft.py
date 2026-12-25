@@ -4,10 +4,9 @@ import json
 from pathlib import Path
 
 import pytest
+from run_limits import HANG
 
 from model_kit.blender.runner import run_blender
-
-TIMEOUT = 240
 
 pytestmark = pytest.mark.blender
 
@@ -75,7 +74,7 @@ def show(**kw):
 def _run(tmp_path: Path, body: str) -> dict:
     script = tmp_path / "script.py"
     script.write_text(PRELUDE + body + "\nrunner.done()\n")
-    result = run_blender(script, [], timeout=TIMEOUT)
+    result = run_blender(script, [], timeout=HANG)
     assert "Traceback" not in result.log, result.log
     assert result.ok, result.log
     lines = [ln for ln in result.log.splitlines() if ln.startswith("RESULT ")]
@@ -338,7 +337,7 @@ def test_build_piece_with_bad_view_leaves_no_objects(tmp_path):
     fixtures = Path(__file__).resolve().parents[1] / "core" / "fixtures"
     result = run_blender(script, [str(fixtures / "toy.pack.json"),
                                   str(fixtures / "shop.style.json"), str(tmp_path / "out")],
-                         timeout=TIMEOUT)
+                         timeout=HANG)
     assert "Traceback" not in result.log, result.log
     assert result.ok, result.log
     line = next(ln for ln in result.log.splitlines() if ln.startswith("RESULT "))
@@ -392,7 +391,7 @@ def test_build_piece_ships_a_mirror_source_split_by_beauty(tmp_path):
     fixtures = Path(__file__).resolve().parents[1] / "core" / "fixtures"
     result = run_blender(script, [str(fixtures / "toy.pack.json"),
                                   str(fixtures / "shop.style.json"), str(tmp_path / "out")],
-                         timeout=TIMEOUT)
+                         timeout=HANG)
     assert "Traceback" not in result.log, result.log
     assert result.ok, result.log
     line = next(ln for ln in result.log.splitlines() if ln.startswith("RESULT "))
@@ -658,7 +657,7 @@ def test_a_view_range_too_wide_for_a_decal_makes_the_build_raise(tmp_path):
     script = tmp_path / "script.py"
     script.write_text(TOO_WIDE)
     bar = Path(__file__).resolve().parents[2] / "bars" / "03-chibi"
-    result = run_blender(script, [str(bar), str(tmp_path / "out")], timeout=TIMEOUT)
+    result = run_blender(script, [str(bar), str(tmp_path / "out")], timeout=HANG)
     assert "Traceback" not in result.log, result.log
     assert result.ok, result.log
     line = next(ln for ln in result.log.splitlines() if ln.startswith("RESULT "))

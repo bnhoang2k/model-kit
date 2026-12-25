@@ -1,15 +1,18 @@
 import json
 import os
+import re
 import runpy
 import struct
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 import numpy as np
 import pytest
+from PIL import Image, PngImagePlugin
 
-from model_kit._shipped import PRIVATE_BAR_FILE, TEXT_SUFFIXES, shipped_files
+from model_kit._shipped import PRIVATE_BAR_FILE
 
 
 def test_core_never_imports_bpy():
@@ -21,11 +24,15 @@ def test_core_never_imports_bpy():
     assert out.stdout.strip() == "[]"
 
 
-# The names this repository must never ship sit in a private list, held back from the public
-# release; the scanner's own tests use made-up names.
+# The names and the wording this repository must never ship sit in a private list, held back from the
+# public release; the scanner's own tests use made-up ones.
 PRIVATE_NAMES = Path(__file__).resolve().parent / "private" / "banned_names.py"
-BANNED = runpy.run_path(str(PRIVATE_NAMES))["BANNED"] if PRIVATE_NAMES.exists() else []
+PRIVATE = runpy.run_path(str(PRIVATE_NAMES)) if PRIVATE_NAMES.exists() else {}
 MADE_UP = ["MadeRig", "Made_", "madeup", "made-tool", "/made/", "Fake_Guitar", "Fake_Drum"]
+MADE_UP_WORDING = [r"\bscroll \d+"]
+# Split, so this file, which the scan reads too, holds no address whole.
+MADE_UP_EMAIL = "some.one" + "@example.com"
+EMAIL = r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
 
 
 def _npz_text(path: Path) -> str:
@@ -42,74 +49,160 @@ def _npz_text(path: Path) -> str:
     return "\n".join(out)
 
 
-def scan_names(root: Path, files: list[Path], banned: list[str] = BANNED) -> list[tuple[str, str]]:
-    """Banned tokens in the given files, in the JSON chunk of every .glb under root, and in the
-    strings of every .npz under root."""
+def _glb_text(path: Path) -> str:
     from model_kit.core.glb import read_glb_json
 
+    return json.dumps(read_glb_json(path), ensure_ascii=False)
+
+
+def _png_text(path: Path) -> str:
+    """The text and EXIF chunks of a .png."""
+    data, at, out = path.read_bytes(), 8, []
+    while at < len(data):
+        size, kind = struct.unpack_from(">I4s", data, at)
+        body = data[at + 8:at + 8 + size]
+        if kind == b"zTXt":
+            key, _, packed = body.partition(b"\0")
+            body = key + b" " + zlib.decompress(packed[1:])
+        elif kind == b"iTXt":
+            key, _, rest = body.partition(b"\0")
+            language, translated, text = rest[2:].split(b"\0", 2)
+            body = b" ".join([key, language, translated, zlib.decompress(text) if rest[0] else text])
+        if kind in (b"tEXt", b"zTXt", b"iTXt", b"eXIf"):
+            out.append(body.decode("utf-8", "replace"))
+        at += 12 + size
+    return "\n".join(out)
+
+
+def _webp_text(path: Path) -> str:
+    """The EXIF and XMP chunks of a .webp."""
+    data, at, out = path.read_bytes(), 12, []
+    while at < len(data):
+        kind, size = struct.unpack_from("<4sI", data, at)
+        if kind in (b"EXIF", b"XMP "):
+            out.append(data[at + 8:at + 8 + size].decode("utf-8", "replace"))
+        at += 8 + size + size % 2
+    return "\n".join(out)
+
+
+def _exr_text(path: Path) -> str:
+    """The name of every attribute in an .exr's header, and the value of every string one."""
+    data, at, out = path.read_bytes(), 8, []
+    while data[at]:
+        name, kind, rest = data[at:].split(b"\0", 2)
+        at = len(data) - len(rest)
+        (size,) = struct.unpack_from("<i", data, at)
+        out.append(name.decode())
+        if kind == b"string":
+            out.append(data[at + 4:at + 4 + size].decode("utf-8", "replace"))
+        at += 4 + size
+    return "\n".join(out)
+
+
+# Compressed bytes spell a name or an email address by chance, so a binary file is never read as
+# text: each kind has a reader of the text it really holds.
+BINARY_TEXT = {".npz": _npz_text, ".glb": _glb_text, ".png": _png_text, ".webp": _webp_text,
+               ".exr": _exr_text}
+
+
+def scan(files: list[Path], names: list[str], wording: list[str] = ()) -> list[tuple[str, str]]:
+    """(file, what it holds) for every banned name, banned wording and email address in `files`. A
+    file of a kind not in `BINARY_TEXT` is read as UTF-8, so a new binary kind raises here."""
+    patterns = [re.compile(EMAIL), *(re.compile(w, re.IGNORECASE) for w in wording)]
     hits = []
     for path in files:
-        text = path.read_text()
-        hits += [(str(path), b) for b in banned if b in text]
-    for glb in sorted(root.rglob("*.glb")):
-        text = json.dumps(read_glb_json(glb))
-        hits += [(str(glb), b) for b in banned if b in text]
-    for npz in sorted(root.rglob("*.npz")):
-        text = _npz_text(npz)
-        hits += [(str(npz), b) for b in banned if b in text]
+        text = BINARY_TEXT.get(path.suffix, Path.read_text)(path)
+        hits += [(str(path), name) for name in names if name in text]
+        hits += [(str(path), m[0]) for p in patterns for m in p.finditer(text)]
     return hits
 
 
-@pytest.mark.held("test/private/banned_names.py")
-def test_no_private_names():
-    bars = Path("bars")
-    # Every text suffix the wheel ships (see model_kit._shipped), and the .glb JSON chunks.
-    files = [*Path("src").rglob("*.py"), *Path("src").rglob("*.md"), *Path("test").rglob("*.py"),
-             *Path("test").rglob("*.md"), *Path("tools").rglob("*.py"),
-             *(p for p in bars.rglob("*") if p.is_file() and p.suffix in TEXT_SUFFIXES),
-             Path("AGENTS.md"), Path("README.md")]
-    files = [p for p in files if p.name != "test_hygiene.py"]
-    assert scan_names(bars, files) == []
-    # the strings (names and JSON `info`) of every .npz fixture under test/
-    assert scan_names(Path("test"), []) == []
+def committed_files() -> list[Path]:
+    """Every file of the published folders that git holds, or would take at the next `git add`."""
+    allow = json.loads(Path("publish.json").read_text())["allow"]
+    out = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
+                          *allow], capture_output=True, text=True, check=True).stdout
+    return [p for p in map(Path, sorted(set(out.split("\0")) - {""})) if p.is_file()]
+
+
+@pytest.mark.held("test/private/banned_names.py", "publish.json")
+def test_no_private_names_or_wording():
+    files = committed_files()
+    assert {"REFERENCE.md", "CHANGELOG.md", "README.md"} <= {str(p) for p in files}
+    assert {".js", ".html", ".json", ".txt", ".glb", ".npz"} <= {p.suffix for p in files}
+    assert scan(files, PRIVATE["BANNED"], PRIVATE["WORDING"]) == []
 
 
 def test_no_private_bar_file():
     assert sorted(Path("bars").rglob(PRIVATE_BAR_FILE)) == []
 
 
-def test_every_shipped_file_is_scanned():
-    shipped = {p.suffix for p in shipped_files(Path("bars"))}
-    assert shipped <= {*TEXT_SUFFIXES, ".glb", ".png"}
+def test_text_is_scanned_for_names_wording_and_email(tmp_path):
+    for name in ("a.md", "a.js", "a.html", "a.allow", "LICENSE"):
+        path = tmp_path / name
+        path.write_text(f"see {MADE_UP[3]}, Scroll 12, {MADE_UP_EMAIL}")
+        assert scan([path], MADE_UP, MADE_UP_WORDING) == [
+            (str(path), MADE_UP[3]), (str(path), MADE_UP_EMAIL), (str(path), "Scroll 12")]
+        path.write_text("see the scroll")
+        assert scan([path], MADE_UP, MADE_UP_WORDING) == []
 
 
 def test_glb_names_scanned(tmp_path):
+    glb = tmp_path / "a.glb"
     body = json.dumps({"asset": {"version": "2.0"}, "meshes": [{"name": MADE_UP[5] + "_01"}]}).encode()
     body += b" " * (-len(body) % 4)
     chunk = struct.pack("<I4s", len(body), b"JSON") + body
-    (tmp_path / "a.glb").write_bytes(struct.pack("<4sII", b"glTF", 2, 12 + len(chunk)) + chunk)
-    assert scan_names(tmp_path, [], MADE_UP) == [(str(tmp_path / "a.glb"), MADE_UP[5])]
-    (tmp_path / "a.glb").unlink()
-    assert scan_names(tmp_path, [], MADE_UP) == []
+    glb.write_bytes(struct.pack("<4sII", b"glTF", 2, 12 + len(chunk)) + chunk)
+    assert scan([glb], MADE_UP) == [(str(glb), MADE_UP[5])]
 
 
 def test_npz_strings_scanned(tmp_path):
+    npz = tmp_path / "a.skeleton.npz"
     info = json.dumps({"piece": MADE_UP[5] + "_01", "seed": 1})
-    np.savez(tmp_path / "a.skeleton.npz", limb_id=np.array(["trunk", "branch.1"]),
-             pts=np.zeros((2, 3)), info=np.asarray(info))
-    assert scan_names(tmp_path, [], MADE_UP) == [(str(tmp_path / "a.skeleton.npz"), MADE_UP[5])]
-    np.savez(tmp_path / "a.skeleton.npz", limb_id=np.array(["trunk", MADE_UP[1] + "x"]))
-    assert scan_names(tmp_path, [], MADE_UP) == [(str(tmp_path / "a.skeleton.npz"), MADE_UP[1])]
-    np.savez(tmp_path / "a.skeleton.npz", **{MADE_UP[3]: np.zeros(1)})  # an array name counts
-    assert scan_names(tmp_path, [], MADE_UP) == [(str(tmp_path / "a.skeleton.npz"), MADE_UP[3])]
-    np.savez(tmp_path / "a.skeleton.npz", pts=np.zeros((2, 3)), info=np.asarray('{"seed": 1}'))
-    assert scan_names(tmp_path, [], MADE_UP) == []
+    np.savez(npz, limb_id=np.array(["trunk", "branch.1"]), pts=np.zeros((2, 3)),
+             info=np.asarray(info))
+    assert scan([npz], MADE_UP) == [(str(npz), MADE_UP[5])]
+    np.savez(npz, limb_id=np.array(["trunk", MADE_UP[1] + "x"]))
+    assert scan([npz], MADE_UP) == [(str(npz), MADE_UP[1])]
+    np.savez(npz, **{MADE_UP[3]: np.zeros(1)})  # an array name counts
+    assert scan([npz], MADE_UP) == [(str(npz), MADE_UP[3])]
+    np.savez(npz, pts=np.zeros((2, 3)), info=np.asarray('{"seed": 1}'))
+    assert scan([npz], MADE_UP) == []
 
 
-def test_test_fixtures_and_tools_are_scanned(tmp_path):
-    """The scan reads tools/*.py and test/**/*.md, and the npz strings under test/."""
-    (tmp_path / "t.md").write_text("see " + MADE_UP[3])
-    (tmp_path / "m.skeleton.npz").write_bytes(b"")
-    np.savez(tmp_path / "m.skeleton.npz", info=np.asarray(json.dumps({"source": MADE_UP[6] + "x"})))
-    assert scan_names(tmp_path, [tmp_path / "t.md"], MADE_UP) == [
-        (str(tmp_path / "t.md"), MADE_UP[3]), (str(tmp_path / "m.skeleton.npz"), MADE_UP[6])]
+def _exr(path: Path, comment: bytes, pixels: bytes) -> None:
+    path.write_bytes(b"\x76\x2f\x31\x01\x02\0\0\0" + b"compression\0compression\0"
+                     + struct.pack("<i", 1) + b"\x03" + b"comment\0string\0"
+                     + struct.pack("<i", len(comment)) + comment + b"\0" + pixels)
+
+
+def test_picture_metadata_is_scanned(tmp_path):
+    image = Image.new("RGB", (4, 4))
+    for compressed in (False, True):
+        for add in ("add_text", "add_itxt"):
+            info = PngImagePlugin.PngInfo()
+            getattr(info, add)("File", MADE_UP[4] + "x.blend", zip=compressed)
+            image.save(tmp_path / "a.png", pnginfo=info)
+            assert scan([tmp_path / "a.png"], MADE_UP) == [(str(tmp_path / "a.png"), MADE_UP[4])]
+    image.save(tmp_path / "a.webp", xmp=f"<x>{MADE_UP[4]}</x>".encode())
+    assert scan([tmp_path / "a.webp"], MADE_UP) == [(str(tmp_path / "a.webp"), MADE_UP[4])]
+    _exr(tmp_path / "a.exr", MADE_UP[4].encode(), b"")
+    assert scan([tmp_path / "a.exr"], MADE_UP) == [(str(tmp_path / "a.exr"), MADE_UP[4])]
+
+
+def test_pixels_that_spell_an_email_pass(tmp_path):
+    """Compressed pixels are not text: bytes that look like an address there are chance."""
+    chance = b"\x9ax" + b"@K.gB\x00"
+    assert re.search(EMAIL, chance.decode("latin-1"))
+    _exr(tmp_path / "a.exr", b"", chance)
+    riff = b"WEBP" + b"VP8 " + struct.pack("<I", len(chance)) + chance
+    (tmp_path / "a.webp").write_bytes(b"RIFF" + struct.pack("<I", len(riff)) + riff)
+    (tmp_path / "a.png").write_bytes(b"\x89PNG\r\n\x1a\n" + struct.pack(">I4s", len(chance), b"IDAT")
+                                     + chance + bytes(4))
+    assert scan([tmp_path / f"a.{kind}" for kind in ("exr", "webp", "png")], []) == []
+
+
+def test_an_unknown_binary_kind_raises(tmp_path):
+    (tmp_path / "a.bin").write_bytes(b"\xff\xfe\x00\x81")
+    with pytest.raises(UnicodeDecodeError):
+        scan([tmp_path / "a.bin"], [])

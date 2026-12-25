@@ -1,0 +1,172 @@
+{
+  "stage": 2,
+  "layout": "table",
+  "mode": "full",
+  "texels_per_m": 64,
+  "samples": 256,
+  "seed": 1,
+  "layers": [
+    "lamp",
+    "room"
+  ],
+  "live": [],
+  "piece_lights": {
+    "lamp.bulb": {
+      "layer": "lamp"
+    }
+  },
+  "lights": {
+    "room": {
+      "kind": "area",
+      "position": [
+        -0.8,
+        1.5,
+        1.2
+      ],
+      "direction": [
+        0.8,
+        -1.1,
+        -1.2
+      ],
+      "size": [
+        1.0,
+        1.0
+      ],
+      "layer": "room"
+    }
+  },
+  "looks": {
+    "evening": {
+      "lamp": {
+        "color": [
+          1.153,
+          0.98,
+          0.75
+        ],
+        "strength": 2.1,
+        "glow": 0.13
+      },
+      "room": {
+        "color": [
+          1.0,
+          0.9,
+          0.8
+        ],
+        "strength": 37.5
+      }
+    }
+  },
+  "cameras": {
+    "near": {
+      "position": [
+        0.0,
+        0.42,
+        0.704
+      ],
+      "target": [
+        0.0,
+        0.42,
+        0.0
+      ],
+      "fov_deg": 50,
+      "aspect": 1.0
+    },
+    "front_seated": {
+      "position": [
+        0.0,
+        0.4,
+        0.75
+      ],
+      "target": [
+        0.0,
+        0.375,
+        0.0
+      ],
+      "fov_deg": 75,
+      "aspect": 1.0
+    },
+    "left_seated": {
+      "position": [
+        -0.75,
+        0.4,
+        0.0
+      ],
+      "target": [
+        0.0,
+        0.375,
+        0.0
+      ],
+      "fov_deg": 75,
+      "aspect": 1.0
+    },
+    "right_seated": {
+      "position": [
+        0.75,
+        0.4,
+        0.0
+      ],
+      "target": [
+        0.0,
+        0.375,
+        0.0
+      ],
+      "fov_deg": 75,
+      "aspect": 1.0
+    },
+    "front_standing": {
+      "position": [
+        0.0,
+        1.0,
+        0.75
+      ],
+      "target": [
+        0.0,
+        0.375,
+        0.0
+      ],
+      "fov_deg": 75,
+      "aspect": 1.0
+    },
+    "left_standing": {
+      "position": [
+        -0.75,
+        1.0,
+        0.0
+      ],
+      "target": [
+        0.0,
+        0.375,
+        0.0
+      ],
+      "fov_deg": 75,
+      "aspect": 1.0
+    },
+    "right_standing": {
+      "position": [
+        0.75,
+        1.0,
+        0.0
+      ],
+      "target": [
+        0.0,
+        0.375,
+        0.0
+      ],
+      "fov_deg": 75,
+      "aspect": 1.0
+    }
+  },
+  "reflections": {
+    "neck": {
+      "position": [
+        0.0,
+        0.41,
+        0.06
+      ],
+      "why": "CHOICE: 60 mm in front of the brass neck (0.386 to 0.398 m) and the brass bud above it (to 0.450 m), at 0.41 m, in open air: under the shade's lower edge (0.450 m) and above the glass collar (0.386 m). The brass parts are the lamp's shiny metal, and a reflection picture is exact only at its point. The glass and the table take this point too, as the only point."
+    }
+  },
+  "placement_texels_per_m": {
+    "lamp": 256
+  }
+}

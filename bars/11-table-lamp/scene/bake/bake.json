@@ -1,0 +1,171 @@
+{
+ "bake": 1,
+ "layout": "table",
+ "mode": "full",
+ "full_layers": [],
+ "size": 992,
+ "uv_channel": {
+  "room/floor": 0,
+  "room/wall": 0,
+  "table/top": 0,
+  "lamp/bulb": 0,
+  "lamp/glass": 0,
+  "lamp/hem_low": 0,
+  "lamp/hem_top": 0,
+  "lamp/hub": 0,
+  "lamp/neck": 0,
+  "lamp/ring": 0,
+  "lamp/shade": 1,
+  "lamp/socket": 0,
+  "lamp/spoke_a": 0,
+  "lamp/spoke_b": 0,
+  "lamp/spoke_c": 0
+ },
+ "unseen": [],
+ "live": [],
+ "left_out": {
+  "lamp/glass": "Glass transmission 1",
+  "lamp/hub": "Steel metal 1",
+  "lamp/neck": "Brass metal 1",
+  "lamp/ring": "Steel metal 1",
+  "lamp/socket": "Brass metal 1",
+  "lamp/spoke_a": "Steel metal 1",
+  "lamp/spoke_b": "Steel metal 1",
+  "lamp/spoke_c": "Steel metal 1"
+ },
+ "format": "exr-half-zip",
+ "units": "irradiance/pi",
+ "samples": 256,
+ "seed": 1,
+ "blender": "5.2.2 LTS",
+ "layers": {
+  "lamp": {
+   "lights": [
+    "lamp.bulb"
+   ],
+   "picture": "lamp.exr",
+   "seed": 1,
+   "noise": {
+    "room": 0.0012005924945697188,
+    "table": 0.002483187010511756,
+    "lamp": 0.006758995354175568
+   },
+   "error": {
+    "room": 0.0010548654496143818,
+    "table": 0.0022618924508099217,
+    "lamp": 0.0062313618732258175
+   },
+   "baked_lights": {
+    "lamp.bulb": {
+     "kind": "point",
+     "color": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "strength": 1.0
+    }
+   }
+  },
+  "room": {
+   "lights": [
+    "room"
+   ],
+   "picture": "room.exr",
+   "seed": 3,
+   "noise": {
+    "room": 8.24187882244587e-05,
+    "table": 0.0002851040626410395,
+    "lamp": 0.0001419538166373968
+   },
+   "error": {
+    "room": 8.174183429238962e-05,
+    "table": 0.0003502577457430763,
+    "lamp": 0.00023061784343055334
+   },
+   "baked_lights": {
+    "room": {
+     "kind": "area",
+     "color": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "strength": 1.0
+    }
+   }
+  }
+ },
+ "lights": [
+  {
+   "id": "room",
+   "kind": "area",
+   "position": [
+    -0.8,
+    1.5,
+    1.2
+   ],
+   "direction": [
+    0.8,
+    -1.1,
+    -1.2
+   ],
+   "size": [
+    1.0,
+    1.0
+   ],
+   "cone_deg": null,
+   "blend": null,
+   "radius_m": null,
+   "sky_ground": null,
+   "layer": "room",
+   "glow": [],
+   "scale": 1.0,
+   "live": true
+  },
+  {
+   "id": "lamp.bulb",
+   "kind": "point",
+   "position": [
+    0.0,
+    0.514370858669281,
+    0.0
+   ],
+   "direction": null,
+   "size": null,
+   "cone_deg": null,
+   "blend": null,
+   "radius_m": 0.03,
+   "sky_ground": null,
+   "layer": "lamp",
+   "glow": [
+    "lamp/bulb",
+    "lamp/shade",
+    "lamp/hem_low",
+    "lamp/hem_top"
+   ],
+   "scale": 1.0,
+   "live": true
+  }
+ ],
+ "reflection_units": "radiance",
+ "reflections": {
+  "neck": {
+   "position": [
+    0.0,
+    0.41,
+    0.06
+   ],
+   "size": 512,
+   "placements": [
+    "room",
+    "table",
+    "lamp"
+   ],
+   "pictures": {
+    "lamp": "reflect-neck-lamp.exr",
+    "room": "reflect-neck-room.exr"
+   }
+  }
+ }
+}

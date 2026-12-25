@@ -18,7 +18,7 @@ import pytest
 
 from model_kit.core import gate
 from model_kit.core.checks import export_hygiene
-from model_kit.core.checks.export_hygiene import ExportHygiene
+from model_kit.core.checks.export_hygiene import CARRIED, PLACE, ExportHygiene
 from model_kit.core.errors import BlindCheck
 from model_kit.core.glb import GlbNode
 from model_kit.core.metagate import Unmeasured, run_gate
@@ -156,8 +156,9 @@ def test_a_piece_no_layout_places_and_no_clip_carries_is_unmeasured():
                   and "no layout places it" in line]
     assert sorted(line.rsplit(": ", 1)[1] for line in unmeasured) == [
         "kit:Lamp", "kit:Lead", "kit:Rack"]
-    # no root can be planted on either: the rule judges none of the pieces, so it has no unit
-    assert not any(u.item.endswith("root-offset") for u in ExportHygiene().plants(ctx))
+    # no root can be planted off its place either: the rule judges none of the pieces
+    (place,) = [u for u in ExportHygiene().plants(ctx) if PLACE in (u.rule, *u.rules)]
+    assert place.not_applicable and not place.candidates
     assert run_gate([ExportHygiene()], ctx, None).status == "partial"
 
 
@@ -171,7 +172,9 @@ def test_a_carried_piece_has_its_root_at_the_origin():
     assert items(ctx) == ["kit:Lamp root-offset"]  # the lamp is slot 1
     base = with_nodes(make_ctx(spacing=SPACING))
     off = shift(carrying(base, "Rack"), "Rack", CALIBRATION_FAIL * node_tol(base, "Rack"))
-    assert items(off) == ["kit:Rack root-offset"]
+    # two faults, each with its own finding: off the grid, and off the origin
+    assert [(f.item, f.rule) for f in findings(off)] == [
+        ("kit:Rack root-offset", PLACE), ("kit:Rack root-offset", CARRIED)]
 
 
 def test_a_carried_piece_in_a_pack_with_no_spacing_needs_no_layout_place():
@@ -232,13 +235,30 @@ def test_the_node_name_of_a_part_is_the_piece_slash_the_part():
 
 
 def test_each_rule_has_a_plant():
-    plants = ExportHygiene().plants(clean())
-    kinds = sorted(u.item.rsplit(" ", 1)[1] for u in plants)
-    assert kinds == ["duplicate-name", "no-node", "not-a-part", "root-offset"]
+    for ctx in (carrying(clean(), "Rack"), clean_with_idle_clip()):
+        planted = {u.rule for u in ExportHygiene().plants(ctx) if u.candidates}
+        assert planted == set(ExportHygiene.rules)
+
+
+def clean_with_idle_clip():
+    """The clean scene with a clip that carries nothing."""
+    ctx = carrying(clean(), "Rack")
+    idle = dataclasses.replace(ctx.clips["carry"], props={})
+    return dataclasses.replace(ctx, clips={"carry": idle})
+
+
+def test_a_clip_that_carries_nothing_is_given_a_piece_to_plant_on():
+    # no clip carries a piece: the copy's clip does, so the origin rule is tried all the same
+    ctx = clean_with_idle_clip()
+    (unit,) = [u for u in ExportHygiene().plants(ctx) if u.rule == CARRIED]
+    assert all(clip.props for plant in unit.candidates for clip in plant.ctx.clips.values())
+    (none,) = [u for u in ExportHygiene().plants(dataclasses.replace(ctx, clips={}))
+               if CARRIED in u.rules]
+    assert none.not_applicable == "no clip to carry a piece"
 
 
 def test_the_root_plant_offsets_a_root_twice_the_limit():
-    (unit,) = [u for u in ExportHygiene().plants(clean()) if u.item.endswith("root-offset")]
+    (unit,) = [u for u in ExportHygiene().plants(clean()) if u.rule == PLACE]
     assert len(unit.candidates) == 3  # x, then y, then z
     plant = unit.candidates[0]
     piece = plant.item.split()[0].split(":")[1]
@@ -251,7 +271,7 @@ def test_the_root_plant_offsets_a_root_twice_the_limit():
 
 def test_the_plants_never_call_the_core(monkeypatch):
     refuses_the_core(monkeypatch, export_hygiene, "_pack_findings", "_all_findings")
-    assert len(ExportHygiene().plants(clean())) == 4
+    assert len(ExportHygiene().plants(clean())) == len(ExportHygiene.rules)
 
 
 def test_a_unit_whose_item_already_fails_is_skipped_not_replanted():

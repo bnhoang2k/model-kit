@@ -22,7 +22,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from model_kit.blender.runner import run_blender
-from model_kit.core.scene import load_scene, stage_manifests, write_nodes
+from model_kit.core.scene import load_scene, stage_manifests, write_materials, write_nodes
 
 
 class BuildFailed(RuntimeError):
@@ -54,6 +54,7 @@ def install_bar(bar: Path, pack: str, *, tmp: Path, script: Path, style: Path,
     if add_to_scene is not None:
         add_to_scene(scene)
     write_nodes(scene, pack, out / f"{pack}.glb")
+    write_materials(scene, pack, out / f"{pack}.glb")
     (scene / "sources").mkdir()
     for source in sources:
         shutil.copyfile(source, scene / "sources" / source.name)

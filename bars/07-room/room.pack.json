@@ -1,0 +1,491 @@
+{
+  "pack": "room",
+  "units_per_metre": 0.747,
+  "spacing": 2.988,
+  "pieces": {
+    "Shell": {
+      "frame": {
+        "axes": "gltf",
+        "origin": "the floor's top face (y 0), at the centre of the room inside"
+      },
+      "recipe": {
+        "kind": "assembly",
+        "source": "bars/07-room/room_build.py, from https://www.minneapolismn.gov/media/-www-content-assets/documents/Attic-bedrooms-1-2-family-dwellings.pdf"
+      },
+      "listed": [
+        {
+          "id": "s01",
+          "text": "Floor, a slab under the room and its walls",
+          "source": "2015 Minnesota Residential Code, quoted in the Minneapolis attic bedroom guide, https://www.minneapolismn.gov/media/-www-content-assets/documents/Attic-bedrooms-1-2-family-dwellings.pdf: a habitable room is at least 70 sq ft and 7 ft in any horizontal dimension, so 7 ft by 10 ft inside. The slab's 0.10 m thickness is a modelling choice. min_thickness is the slab.",
+          "min_thickness": 0.1
+        },
+        {
+          "id": "s02",
+          "text": "Back wall, standing on the floor",
+          "source": "2015 Minnesota Residential Code, quoted in the Minneapolis attic bedroom guide, https://www.minneapolismn.gov/media/-www-content-assets/documents/Attic-bedrooms-1-2-family-dwellings.pdf: a ceiling height of at least 7 ft, so the wall is 7 ft high. The 0.114 m thickness is a modelling choice (a stud wall with plasterboard). It is built on the floor, so the row is bonded. min_thickness is the wall.",
+          "min_thickness": 0.114,
+          "held": "bonded"
+        },
+        {
+          "id": "s03",
+          "text": "Left wall, standing on the floor",
+          "source": "2015 Minnesota Residential Code, quoted in the Minneapolis attic bedroom guide, https://www.minneapolismn.gov/media/-www-content-assets/documents/Attic-bedrooms-1-2-family-dwellings.pdf: 7 ft high. The thickness is a modelling choice. Bonded, as the back wall. min_thickness is the wall.",
+          "min_thickness": 0.114,
+          "held": "bonded"
+        },
+        {
+          "id": "s04",
+          "text": "Right wall, standing on the floor",
+          "source": "2015 Minnesota Residential Code, quoted in the Minneapolis attic bedroom guide, https://www.minneapolismn.gov/media/-www-content-assets/documents/Attic-bedrooms-1-2-family-dwellings.pdf: 7 ft high. The thickness is a modelling choice. Bonded, as the back wall. min_thickness is the wall.",
+          "min_thickness": 0.114,
+          "held": "bonded"
+        }
+      ],
+      "parts": [
+        {
+          "name": "floor",
+          "listed": "s01",
+          "shape": "box",
+          "on": null,
+          "group": "s01",
+          "role": "solid"
+        },
+        {
+          "name": "wall_back",
+          "listed": "s02",
+          "shape": "box",
+          "on": "floor",
+          "group": "s02",
+          "role": "solid"
+        },
+        {
+          "name": "wall_left",
+          "listed": "s03",
+          "shape": "box",
+          "on": "floor",
+          "group": "s03",
+          "role": "solid"
+        },
+        {
+          "name": "wall_right",
+          "listed": "s04",
+          "shape": "box",
+          "on": "floor",
+          "group": "s04",
+          "role": "solid"
+        }
+      ],
+      "uses": [],
+      "holds": [],
+      "seats": [],
+      "mounts": [],
+      "done": "A small room, 3.05 m by 2.13 m inside, the least a habitable room may be: a floor and three walls 2.13 m high, open on the front side.",
+      "size_class": "piece",
+      "measured": {
+        "kind": "room",
+        "zones": [
+          "d"
+        ],
+        "snap": "free",
+        "foot": {
+          "w": 2.4472,
+          "d": 1.679
+        },
+        "bounds": {
+          "X0": -1.2236,
+          "X1": 1.2236,
+          "Z0": -0.8821,
+          "Z1": 0.7969
+        },
+        "heights": {
+          "top": 1.5938
+        },
+        "surfaces": [],
+        "slots": [
+          "Plaster",
+          "Wood"
+        ],
+        "tris": 48,
+        "export": {
+          "position_bits": null
+        },
+        "hosts": [
+          "floor"
+        ]
+      },
+      "view": {
+        "nearest_m": 0.5,
+        "why": "A room seen by a person standing or sitting in it. The nearest they look at a piece is about an arm's length, 0.5 m: reaching for the lamp's switch, pulling out the chair, standing at a wall or beside another person. This is an estimate from that use, not a measured study.",
+        "hidden": [
+          "bottom"
+        ],
+        "hidden_why": "the floor slab lies on the ground, so its underside is never seen",
+        "farthest_m": 4.05,
+        "farthest_why": "Everything in the room lies within its diagonal: a standing eye (1.6 m up) in one corner sees the far floor corner across the 3.048 by 2.134 m floor, 4.05 m away. The far camera stands outside the open side at that distance. This is an estimate from that use, to be confirmed."
+      }
+    },
+    "FloorLamp": {
+      "frame": {
+        "axes": "gltf",
+        "origin": "centre of the base underside, on the floor (y 0)"
+      },
+      "recipe": {
+        "kind": "assembly",
+        "source": "bars/07-room/room_build.py, from https://www.ikea.com/au/en/p/vindkast-floor-lamp-white-70539087/"
+      },
+      "listed": [
+        {
+          "id": "f01",
+          "text": "Round base, a weighted disc 36 cm across",
+          "source": "IKEA AU floor lamp product page, Measurements and text, https://www.ikea.com/au/en/p/vindkast-floor-lamp-white-70539087/: base diameter 36 cm. A disc stands for the page's open tube ring; the 25 mm height is a modelling choice. min_thickness is the height.",
+          "min_thickness": 0.025
+        },
+        {
+          "id": "f02",
+          "text": "Pole, a metal tube standing on the base and up into the shade",
+          "source": "IKEA AU floor lamp product page, Measurements and text, https://www.ikea.com/au/en/p/vindkast-floor-lamp-white-70539087/: total height 144 cm; a tube in the materials list. The 20 mm diameter is a modelling choice. It screws into the base, so the row is bonded. min_thickness is the diameter.",
+          "min_thickness": 0.02,
+          "held": "bonded"
+        },
+        {
+          "id": "f03",
+          "text": "Round cloth ball shade, 38 cm across, the pole entering it from below",
+          "source": "IKEA AU floor lamp product page, Measurements and text, https://www.ikea.com/au/en/p/vindkast-floor-lamp-white-70539087/: shade diameter 38 cm, a round sewn polyester shade, a shade ring and bracket in the materials list. It is drawn as a smooth ball (the ruffles are left out); the 2 mm cloth is a modelling choice. The shade ring holds it on the pole, so the row is bonded. min_thickness is the cloth.",
+          "min_thickness": 0.002,
+          "held": "bonded"
+        },
+        {
+          "id": "f04",
+          "text": "Socket, screwed onto a threaded nipple at the pole's top, inside the shade",
+          "source": "The socket's size is a modelling choice (40 mm across, 40 mm tall). The nipple is M10 x 1.0, 10 mm across (grandbrass.com metric threaded nipples; the M of a metric thread is its outer diameter, Wikipedia, ISO metric screw thread). It is screwed on, so the row is bonded. min_thickness is the nipple's diameter.",
+          "min_thickness": 0.01,
+          "held": "bonded"
+        },
+        {
+          "id": "f05",
+          "text": "Globe bulb, screwed into the socket",
+          "source": "IKEA AU floor lamp product page, Measurements and text, https://www.ikea.com/au/en/p/vindkast-floor-lamp-white-70539087/: the page recommends an E27 globe bulb; E27 names a 27 mm screw base, which is the neck. The 60 mm globe is a modelling choice. It is screwed in, so the row is bonded. min_thickness is the neck.",
+          "min_thickness": 0.027,
+          "held": "bonded"
+        }
+      ],
+      "parts": [
+        {
+          "name": "base",
+          "listed": "f01",
+          "shape": "lathe",
+          "on": null,
+          "group": "f01",
+          "role": "solid"
+        },
+        {
+          "name": "pole",
+          "listed": "f02",
+          "shape": "lathe",
+          "on": "base",
+          "group": "head",
+          "role": "solid"
+        },
+        {
+          "name": "shade",
+          "listed": "f03",
+          "shape": "lathe",
+          "on": "pole",
+          "group": "head",
+          "role": "solid"
+        },
+        {
+          "name": "socket",
+          "listed": "f04",
+          "shape": "lathe",
+          "on": "pole",
+          "group": "head",
+          "role": "solid"
+        },
+        {
+          "name": "bulb",
+          "listed": "f05",
+          "shape": "lathe",
+          "on": "socket",
+          "group": "head",
+          "role": "solid"
+        }
+      ],
+      "uses": [],
+      "holds": [],
+      "seats": [],
+      "mounts": [],
+      "done": "A floor lamp 1.44 m tall: a round base, a pole and a round cloth ball shade 0.38 m across, with a globe bulb on a socket at the pole's top inside it.",
+      "size_class": "prop",
+      "measured": {
+        "kind": "lamp",
+        "zones": [
+          "d"
+        ],
+        "snap": "free",
+        "foot": {
+          "w": 0.2839,
+          "d": 0.2838
+        },
+        "bounds": {
+          "X0": -0.1419,
+          "X1": 0.1419,
+          "Z0": -0.1419,
+          "Z1": 0.1419
+        },
+        "heights": {
+          "top": 1.0757
+        },
+        "surfaces": [],
+        "slots": [
+          "Cloth",
+          "Glass",
+          "Metal"
+        ],
+        "tris": 29064,
+        "export": {
+          "position_bits": null
+        },
+        "hosts": [
+          "base"
+        ]
+      },
+      "lights": [
+        {
+          "id": "bulb",
+          "kind": "point",
+          "point": [
+            0.0,
+            0.93375,
+            0.0
+          ],
+          "part": "bulb",
+          "glow": [
+            "bulb",
+            "shade"
+          ],
+          "why": "The light is at the centre of the bulb's globe, at the centre of the cloth ball shade that encloses it. It shines through the bulb's glass and through the cloth shade, so both are glow parts.",
+          "radius": 0.02241
+        }
+      ],
+      "view": {
+        "nearest_m": 0.5,
+        "why": "A room seen by a person standing or sitting in it. The nearest they look at a piece is about an arm's length, 0.5 m: reaching for the lamp's switch, pulling out the chair, standing at a wall or beside another person. This is an estimate from that use, not a measured study.",
+        "hidden": [
+          "bottom"
+        ],
+        "hidden_why": "the base stands on the floor, so its underside is never seen",
+        "farthest_m": 4.05,
+        "farthest_why": "Everything in the room lies within its diagonal: a standing eye (1.6 m up) in one corner sees the far floor corner across the 3.048 by 2.134 m floor, 4.05 m away. The far camera stands outside the open side at that distance. This is an estimate from that use, to be confirmed."
+      }
+    },
+    "Chair": {
+      "frame": {
+        "axes": "gltf",
+        "origin": "centre of the floor under the seat, back toward -z"
+      },
+      "recipe": {
+        "kind": "assembly",
+        "source": "bars/07-room/room_build.py, from https://www.ikea.com/us/en/p/teodores-chair-white-30486156/"
+      },
+      "listed": [
+        {
+          "id": "c01",
+          "text": "Four square legs, standing on the floor",
+          "source": "IKEA US chair product page, Measurements, https://www.ikea.com/us/en/p/teodores-chair-white-30486156/: seat height 17 3/4 in, the legs run up to the seat's underside. The 25 mm square section and the straight legs are modelling choices. min_thickness is the leg.",
+          "min_thickness": 0.025
+        },
+        {
+          "id": "c02",
+          "text": "Seat, resting across the four legs",
+          "source": "IKEA US chair product page, Measurements, https://www.ikea.com/us/en/p/teodores-chair-white-30486156/: seat width 15 3/4 in, seat depth 14 5/8 in, seat height 17 3/4 in. The 20 mm thickness is a modelling choice. min_thickness is the seat.",
+          "min_thickness": 0.02
+        },
+        {
+          "id": "c03",
+          "text": "Back, standing on the seat's rear edge",
+          "source": "IKEA US chair product page, Measurements, https://www.ikea.com/us/en/p/teodores-chair-white-30486156/: height 31 1/2 in overall. The 20 mm thickness is a modelling choice. It is fixed to the seat, so the row is bonded. min_thickness is the back.",
+          "min_thickness": 0.02,
+          "held": "bonded"
+        }
+      ],
+      "parts": [
+        {
+          "name": "leg_fl",
+          "listed": "c01",
+          "shape": "box",
+          "on": null,
+          "group": "c01",
+          "role": "solid"
+        },
+        {
+          "name": "leg_fr",
+          "listed": "c01",
+          "shape": "box",
+          "on": null,
+          "group": "c01",
+          "role": "solid"
+        },
+        {
+          "name": "leg_bl",
+          "listed": "c01",
+          "shape": "box",
+          "on": null,
+          "group": "c01",
+          "role": "solid"
+        },
+        {
+          "name": "leg_br",
+          "listed": "c01",
+          "shape": "box",
+          "on": null,
+          "group": "c01",
+          "role": "solid"
+        },
+        {
+          "name": "seat",
+          "listed": "c02",
+          "shape": "box",
+          "on": null,
+          "group": "c02",
+          "role": "solid",
+          "rests_on": [
+            "leg_fl",
+            "leg_fr",
+            "leg_bl",
+            "leg_br"
+          ]
+        },
+        {
+          "name": "back",
+          "listed": "c03",
+          "shape": "box",
+          "on": "seat",
+          "group": "c03",
+          "role": "solid"
+        }
+      ],
+      "uses": [],
+      "holds": [],
+      "seats": [],
+      "mounts": [],
+      "done": "A plain chair: four square legs, a seat at 0.45 m and a back up to 0.80 m.",
+      "size_class": "piece",
+      "measured": {
+        "kind": "chair",
+        "zones": [
+          "d"
+        ],
+        "snap": "free",
+        "foot": {
+          "w": 0.2988,
+          "d": 0.2775
+        },
+        "bounds": {
+          "X0": -0.1494,
+          "X1": 0.1494,
+          "Z0": -0.1387,
+          "Z1": 0.1387
+        },
+        "heights": {
+          "top": 0.5977
+        },
+        "surfaces": [],
+        "slots": [
+          "Plastic"
+        ],
+        "tris": 72,
+        "export": {
+          "position_bits": null
+        },
+        "hosts": [
+          "leg_fl",
+          "leg_fr",
+          "leg_bl",
+          "leg_br"
+        ]
+      },
+      "view": {
+        "nearest_m": 0.5,
+        "why": "A room seen by a person standing or sitting in it. The nearest they look at a piece is about an arm's length, 0.5 m: reaching for the lamp's switch, pulling out the chair, standing at a wall or beside another person. This is an estimate from that use, not a measured study.",
+        "farthest_m": 4.05,
+        "farthest_why": "Everything in the room lies within its diagonal: a standing eye (1.6 m up) in one corner sees the far floor corner across the 3.048 by 2.134 m floor, 4.05 m away. The far camera stands outside the open side at that distance. This is an estimate from that use, to be confirmed."
+      }
+    },
+    "Figure": {
+      "frame": {
+        "axes": "gltf",
+        "origin": "centre of the foot, on the floor (y 0)"
+      },
+      "recipe": {
+        "kind": "assembly",
+        "source": "bars/07-room/room_build.py, from https://www.cdc.gov/nchs/fastats/body-measurements.htm"
+      },
+      "listed": [
+        {
+          "id": "p01",
+          "text": "A column as tall as an average man, standing on the floor",
+          "source": "https://www.cdc.gov/nchs/fastats/body-measurements.htm: average height of men 20 and over, 68.9 in. The 0.36 m width is a modelling choice; the column stands in for a moving character and is not a body. min_thickness is the width.",
+          "min_thickness": 0.36
+        }
+      ],
+      "parts": [
+        {
+          "name": "body",
+          "listed": "p01",
+          "shape": "lathe",
+          "on": null,
+          "group": "p01",
+          "role": "solid"
+        }
+      ],
+      "uses": [],
+      "holds": [],
+      "seats": [],
+      "mounts": [],
+      "done": "A plain column 1.75 m tall, standing in for a person who moves through the room.",
+      "size_class": "piece",
+      "measured": {
+        "kind": "figure",
+        "zones": [
+          "d"
+        ],
+        "snap": "free",
+        "foot": {
+          "w": 0.2689,
+          "d": 0.2689
+        },
+        "bounds": {
+          "X0": -0.1345,
+          "X1": 0.1345,
+          "Z0": -0.1345,
+          "Z1": 0.1345
+        },
+        "heights": {
+          "top": 1.3073
+        },
+        "surfaces": [],
+        "slots": [
+          "Figure"
+        ],
+        "tris": 448,
+        "export": {
+          "position_bits": null
+        },
+        "hosts": [
+          "body"
+        ]
+      },
+      "view": {
+        "nearest_m": 0.5,
+        "why": "A room seen by a person standing or sitting in it. The nearest they look at a piece is about an arm's length, 0.5 m: reaching for the lamp's switch, pulling out the chair, standing at a wall or beside another person. This is an estimate from that use, not a measured study.",
+        "hidden": [
+          "bottom"
+        ],
+        "hidden_why": "the figure stands on the floor, so its underside is never seen",
+        "farthest_m": 4.05,
+        "farthest_why": "Everything in the room lies within its diagonal: a standing eye (1.6 m up) in one corner sees the far floor corner across the 3.048 by 2.134 m floor, 4.05 m away. The far camera stands outside the open side at that distance. This is an estimate from that use, to be confirmed."
+      }
+    }
+  }
+}

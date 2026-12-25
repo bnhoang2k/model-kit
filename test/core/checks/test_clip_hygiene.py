@@ -27,7 +27,9 @@ import pytest
 
 from model_kit.core import gate, sight
 from model_kit.core.allow import Allowlist
+from model_kit.core.checks import clip_hygiene
 from model_kit.core.checks.clip_hygiene import ClipHygiene
+from model_kit.core.errors import BlindCheck
 from model_kit.core.manifest import (
     Clip,
     ClipHold,
@@ -550,6 +552,21 @@ def test_lift_window_excuses_a_step():
     assert stand_items(right) == ["step stand foot.R"]
 
 
+def test_float_noise_on_a_flat_sole_is_not_a_slide():
+    # Every point of a flat sole is its lowest. Last-bit noise on their heights must not carry the
+    # followed point from the heel to the toe between two samples.
+    ctx = humanoid_scene()
+    samples = ctx.samples["step"]
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        groups = {g: np.asarray(p, dtype=float) + np.array([0.0, 1.0, 0.0])
+                  * rng.integers(-4, 5, (*np.shape(p)[:2], 1)) * 1e-17
+                  for g, p in samples.groups.items()}
+        noisy = dataclasses.replace(ctx, samples={
+            **ctx.samples, "step": dataclasses.replace(samples, groups=groups)})
+        assert ClipHygiene().run(noisy) == []
+
+
 def test_a_lift_excuses_only_its_own_support():
     ctx = make_ctx(lifts=[("foot.R", ((2.0, 4.0),))])
     assert stand_items(lift_support(ctx, "walk", "foot.R", 5 * BAND, 2)) == []  # frame 3, inside
@@ -877,6 +894,33 @@ def test_a_real_slide_pop_or_prop_fault_fails_the_run(make, item):
     assert verdict.lines[0].startswith(f"clip-hygiene | {item} | ")
 
 
+@pytest.mark.parametrize("make, item", [
+    (lambda: sink(make_ctx(), -0.2), "walk floor"),
+    (lambda: slide_foot(make_ctx(), 10 * SLIDE), "walk slide foot.R"),
+    (lambda: pop_last(make_ctx(loop=True), 10 * POP), "walk pop"),
+    (lambda: make_ctx(use=((2.0, 5.0),)), "walk prop rod"),
+])
+def test_an_allowed_fault_leaves_its_rule_tried_on_a_still_clip(make, item, tmp_path, monkeypatch):
+    path = tmp_path / "allow.txt"
+    path.write_text(f"clip-hygiene | {item} | the clip is meant to do this\n")
+    allow, ctx, rule = Allowlist.load(path), make(), item.split(" ")[1]
+    check = ClipHygiene()
+    (unit,) = [u for u in check.plants(ctx) if u.item == item]
+    assert [f.item for f in check.run(ctx)] == [item]
+    if rule != "prop":  # the still copy itself holds no fault: only the planted one shows
+        copy = unit.dummy.item.split(" ")[0]
+        clean = dataclasses.replace(unit.dummy.ctx, samples={
+            **unit.dummy.ctx.samples, copy: clip_hygiene._still(clip_hygiene._prepare(
+                ctx, ctx.clips["walk"], {})).samples})
+        assert check.run(clean, only=unit.dummy.scope) == []
+    assert run_gate([check], ctx, allow).status == "passed"
+    real = ClipHygiene.run
+    monkeypatch.setattr(ClipHygiene, "run", lambda self, ctx, only=None, samples=frozenset(): [
+        f for f in real(self, ctx, only, samples) if f.rule != rule or only is None])
+    with pytest.raises(BlindCheck, match=f"\\({rule} rule\\)"):
+        run_gate([ClipHygiene()], ctx, allow)
+
+
 def test_a_scoped_run_measures_only_the_named_items():
     ctx = pop_last(sink(make_ctx(loop=True), -0.2), 10 * POP)
     assert sorted(f.item for f in findings(ctx)) == ["walk floor", "walk pop"]
@@ -1014,7 +1058,7 @@ def test_a_loop_that_starts_at_its_last_sample_has_no_seam_to_judge():
     ctx = edit(whole, times=TIMES[:1], shells={k: v[:1] for k, v in data.shells.items()},
                groups={k: v[:1] for k, v in data.groups.items()},
                props={k: v[:1] for k, v in data.props.items()})
-    assert not any(u.item == "walk pop" for u in ClipHygiene().plants(ctx))
+    assert not any(u.item == "walk pop" and u.candidates for u in ClipHygiene().plants(ctx))
     (line,) = [x for x in ClipHygiene().coverage(ctx) if "walk pop" in x]
     assert "not applicable" in line and "last sample" in line and not isinstance(line, Unmeasured)
     assert run_gate([ClipHygiene()], ctx, None).status == "passed"

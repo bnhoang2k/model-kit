@@ -82,11 +82,33 @@ def gap_shares(p1, q1, r1a, r1b, p2, q2, r2a, r2b) -> tuple[np.ndarray, np.ndarr
 
 def point_gaps(pts: np.ndarray, radii: np.ndarray, other_pts: np.ndarray,
                other_radii: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """For each point of a limb (with its radius): (gap, thinner radius) to another limb's axis."""
+    """For each point of a limb (with its radius): (gap, thinner radius) to another limb's axis.
+
+    Worked one coordinate at a time on (points, segments) arrays, so no (points, segments, 3)
+    array exists. Each sum over x, y, z is added left to right, `(x + y) + z`, the order numpy
+    reduces a length-3 axis in, so the values are those of the 3-axis form to the last bit."""
     a, ab = other_pts[:-1], other_pts[1:] - other_pts[:-1]
     den = np.maximum((ab * ab).sum(axis=1), SEGMENT_EPS)
-    f = np.clip(((pts[:, None, :] - a[None]) * ab[None]).sum(axis=2) / den, 0.0, 1.0)
-    dist = np.sqrt(((a[None] + ab[None] * f[..., None] - pts[:, None, :]) ** 2).sum(axis=2))
+    ax, ay, az = a[:, 0], a[:, 1], a[:, 2]
+    bx, by, bz = ab[:, 0], ab[:, 1], ab[:, 2]
+    px, py, pz = pts[:, 0:1], pts[:, 1:2], pts[:, 2:3]
+    f = (px - ax) * bx
+    f += (py - ay) * by
+    f += (pz - az) * bz
+    f /= den
+    np.clip(f, 0.0, 1.0, out=f)
+    sq = ax + bx * f
+    sq -= px
+    sq *= sq
+    y = ay + by * f
+    y -= py
+    y *= y
+    sq += y
+    z = az + bz * f
+    z -= pz
+    z *= z
+    sq += z
+    dist = np.sqrt(sq, out=sq)
     k = np.argmin(dist, axis=1)
     rows = np.arange(len(pts))
     r_other = other_radii[k] + (other_radii[k + 1] - other_radii[k]) * f[rows, k]

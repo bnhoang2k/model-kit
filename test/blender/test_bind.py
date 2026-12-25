@@ -4,10 +4,10 @@ import json
 from pathlib import Path
 
 import pytest
+from run_limits import HANG
 
 from model_kit.blender.runner import run_blender
 
-TIMEOUT = 240
 FIX = Path(__file__).resolve().parents[1] / "core" / "fixtures"
 TOY = FIX / "toy.pack.json"
 STYLE = FIX / "shop.style.json"
@@ -57,7 +57,7 @@ def to_rig(armature, ob, co):
 def _run(tmp_path: Path, body: str):
     script = tmp_path / "script.py"
     script.write_text(PRELUDE + body)
-    result = run_blender(script, [str(TOY), str(STYLE)], timeout=TIMEOUT)
+    result = run_blender(script, [str(TOY), str(STYLE)], timeout=HANG)
     assert "Traceback" not in result.log, result.log
     assert result.ok, result.log
     return result

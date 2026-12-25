@@ -257,7 +257,7 @@ def test_montage_cells_must_share_a_size(tmp_path):
 def test_montage_without_pillow_says_how_to_get_it(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "PIL", None)
     monkeypatch.delitem(sys.modules, "PIL.Image", raising=False)
-    with pytest.raises(ManifestError, match=r"pip install 'model-kit\[sheet\]'"):
+    with pytest.raises(ManifestError, match="run `uv add pillow`"):  # the kit is not on PyPI
         sheet.montage([[tmp_path / "a.png"]], ["a"], ["x"], "t", tmp_path / "o.png")
 
 

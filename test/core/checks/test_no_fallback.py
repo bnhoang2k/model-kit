@@ -55,13 +55,15 @@ def test_the_listed_plant_faults_are_what_the_scan_finds_in_the_plant_script():
     assert sorted(found) == sorted(PLANT_FAULTS)
     units = NoFallback().plants(scene())
     assert [u.item for u in units] == [
-        *(f"plant_fallback.py {fault}" for fault in PLANT_FAULTS), "anchor missing-mount"]
+        *(f"plant_fallback.py {fault}" for fault in PLANT_FAULTS),
+        "anchor missing-mount", "anchor missing-mount"]
+    assert {u.rule for u in units} == set(NoFallback.rules)
 
 
 def test_the_plants_never_call_the_core(monkeypatch):
     refuses_the_core(monkeypatch, no_fallback, "_scan_source", "_source_findings",
                      "_anchor_findings")
-    assert len(NoFallback().plants(scene())) == len(PLANT_FAULTS) + 1
+    assert len(NoFallback().plants(scene())) == len(PLANT_FAULTS) + 2
 
 
 # --- the .get rule ----------------------------------------------------------------------------

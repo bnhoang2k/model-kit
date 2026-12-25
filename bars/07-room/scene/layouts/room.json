@@ -1,0 +1,70 @@
+{
+  "layout": "room",
+  "frame": "gltf",
+  "placements": {
+    "shell": {
+      "pack": "room",
+      "piece": "Shell",
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "quaternion": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    "lamp": {
+      "pack": "room",
+      "piece": "FloorLamp",
+      "position": [
+        -0.85905,
+        0.0,
+        -0.5228999999999999
+      ],
+      "quaternion": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rests_on": "shell"
+    },
+    "chair": {
+      "pack": "room",
+      "piece": "Chair",
+      "position": [
+        -0.41085000000000005,
+        0.0,
+        -0.33615
+      ],
+      "quaternion": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rests_on": "shell"
+    },
+    "figure": {
+      "pack": "room",
+      "piece": "Figure",
+      "position": [
+        0.48555000000000004,
+        0.0,
+        0.0747
+      ],
+      "quaternion": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rests_on": "shell"
+    }
+  },
+  "stands": {}
+}

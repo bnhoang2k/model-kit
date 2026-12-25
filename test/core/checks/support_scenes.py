@@ -114,6 +114,15 @@ def bench_ctx(parts=None, specs=None, hosts=None):
     return _with_view(make_ctx(meshes, _specs(defaults, specs), hosts=hosts))
 
 
+def frame_ctx():
+    """A rail butted between two posts (`kit:Thing`): it names both posts in `rests_on`, and both
+    contacts are side faces, as a seat rail between a chair's legs."""
+    meshes = {"post_l": box((-0.5, 0.0, -0.05), (-0.4, 0.6, 0.05)),
+              "post_r": box((0.4, 0.0, -0.05), (0.5, 0.6, 0.05)),
+              "rail": box((-0.4, 0.2, -0.05), (0.4, 0.28, 0.05))}
+    return _with_view(make_ctx(meshes, {"rail": {"rests_on": ["post_l", "post_r"]}}))
+
+
 BRIDGES = {"pallet": (pallet_ctx, pallet_parts), "bench": (bench_ctx, bench_parts)}
 
 SUPPORT_TOUCH = sight.contact_length(bench_ctx().packs["kit"].pieces["Thing"], 1.0)

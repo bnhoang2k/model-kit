@@ -31,6 +31,15 @@ angles to the axis, meet the host within the peg's own radius plus `locate`) and
 lie inside the host's solid. The host must be a closed solid to tell a void from material; the
 caller checks that in the host's own frame (a turn blurs the exact corners `geom.is_closed` matches)
 and leaves the joint `Unmeasured` when it is not.
+
+The answer also names the rule that failed (`JointResult.rule`), because every branch reports on one
+item: `off_host` is `POINT_OFF_GUEST`, `POINT_OFF_HOST`, `APART` or `BURIED` (the point lies in the
+host's material, further than `locate` from any face, so a bore has no mouth there; its distance
+from the host is 0, so only this rule sees it), and `no_bore` is `NO_HOLE` or `NO_RING`. A joint
+with no bore is judged by the first three (`REST_RULES`). A seat stops at its first failure, so a
+plant must pass the rules before its own. `moved` gives the moves of a real joint that show a rule,
+and `specimen` two meshes with the fault built in, for a joint whose shape cancels every move. Both
+read the point, the axis and `locate`, never `seat`.
 """
 
 from __future__ import annotations
@@ -41,11 +50,17 @@ import numpy as np
 
 from model_kit.core import geom
 from model_kit.core.checks import bearing
-from model_kit.core.checks.pieces import PartMesh
+from model_kit.core.checks._contact import place_corners
+from model_kit.core.checks.pieces import DUMMY_SIDE, PartMesh, box_mesh
 from model_kit.core.scene import SceneCtx
-from model_kit.core.tolerances import ENGAGE_SAMPLES, WELD_OF_PIECE_SIZE
+from model_kit.core.tolerances import CALIBRATION_FAIL, ENGAGE_SAMPLES, WELD_OF_PIECE_SIZE
 
 SEATED, NO_BORE, OFF_HOST = "seated", "no_bore", "off_host"
+# The rules of a seat, in the order `seat` asks them.
+POINT_OFF_GUEST, POINT_OFF_HOST, APART = "point off guest", "point off host", "no contact"
+BURIED, NO_HOLE, NO_RING = "point in material", "no hole", "no ring"
+REST_RULES = (POINT_OFF_GUEST, POINT_OFF_HOST, APART)
+BORE_RULES = (BURIED, NO_HOLE, NO_RING)
 PORT_KINDS = ("power", "signal")
 """The mount kinds that take a connector end, and so have a hole round the plug. A `rest` mount
 declares that it has none."""
@@ -66,6 +81,7 @@ SOURCE = (
 class JointResult:
     status: str  # SEATED, NO_BORE or OFF_HOST
     detail: str
+    rule: str = ""  # the rule that failed; empty when seated
 
     @property
     def seated(self) -> bool:
@@ -158,18 +174,19 @@ def seat(ctx: SceneCtx, *, guest: PartMesh, host: PartMesh, point, locate: float
     reach = _distance(guest.tris, point)
     if reach > locate:
         return JointResult(OFF_HOST, f"the joint point is {_mm(ctx, reach)} from {guest.name}, "
-                                     f"over the {_mm(ctx, locate)} it may be")
+                                     f"over the {_mm(ctx, locate)} it may be", POINT_OFF_GUEST)
     held = _distance(host.tris, point)
     if held > locate:
         return JointResult(OFF_HOST, f"the joint point is {_mm(ctx, held)} from the host part "
-                                     f"{host.name}, over the {_mm(ctx, locate)} it may be")
+                                     f"{host.name}, over the {_mm(ctx, locate)} it may be",
+                           POINT_OFF_HOST)
     on_guest, _ = bearing.contact_patch(guest.tris, host.tris, locate, locate)
     if not on_guest.any():
         gap = geom.surface_gap(guest.tris, host.tris, 4 * locate)
         far = (f"{_mm(ctx, gap)} from" if np.isfinite(gap) and gap > locate
                else "in no contact with")
         return JointResult(OFF_HOST, f"{guest.name} is {far} the host part {host.name} (within "
-                                     f"{_mm(ctx, locate)}): it does not rest on it")
+                                     f"{_mm(ctx, locate)}): it does not rest on it", APART)
     if bore_axis is None:
         return JointResult(SEATED, f"{guest.name} rests on {host.name}")
 
@@ -179,11 +196,11 @@ def seat(ctx: SceneCtx, *, guest: PartMesh, host: PartMesh, point, locate: float
     mouth = _mouth(host.tris, point, axis, locate)
     if mouth is None:
         return JointResult(OFF_HOST, f"the joint point lies inside the material of {host.name}, "
-                                     f"further than {_mm(ctx, locate)} from any face of it")
+                                     f"further than {_mm(ctx, locate)} from any face of it", BURIED)
     pegs = _pegs(guest.tris, axis, mouth, noise)
     if not pegs:
         return JointResult(NO_BORE, f"nothing of {guest.name} reaches past the mouth of the "
-                                    f"joint: it stands on the face of {host.name}, in no hole")
+                                    f"joint: it stands on the face of {host.name}, in no hole", NO_HOLE)
     worst = (1.0, 0, 0)
     for peg in pegs:
         ok, inside, total = _held(peg, host, axis, mouth, locate)
@@ -194,5 +211,55 @@ def seat(ctx: SceneCtx, *, guest: PartMesh, host: PartMesh, point, locate: float
         where = (f"{worst[1]} of {worst[2]} points of a peg lie in the material of {host.name}, "
                  "not in a hole" if worst[1] else
                  f"the wall of {host.name} does not ring a peg of {guest.name} all round")
-        return JointResult(NO_BORE, f"{guest.name} stands on a face with no bore round it: {where}")
+        return JointResult(NO_BORE, f"{guest.name} stands on a face with no bore round it: {where}",
+                           NO_RING)
     return JointResult(SEATED, f"{guest.name} stands in a bore of {host.name}")
+
+
+# --- plants -----------------------------------------------------------------------------------
+
+# CHOICE: how far a plant sets the guest and the host's face from the point, in `locate`s: each
+# within the 1 it may be, the two together over it, and the same share of slack on both sides.
+_NEAR = 0.75
+
+
+def moved(rule: str, host: np.ndarray, out, locate: float) -> list[tuple[np.ndarray, np.ndarray]]:
+    """The `(guest moved by, joint point moved by)` pairs that show `rule` on a real joint, the
+    host part standing still; empty for a rule that no such move shows. A joint that is seated has
+    its point on the guest, so a pair that moves both alike keeps it there."""
+    out = _unit(out)
+    if rule == POINT_OFF_HOST:  # just off the host's face, then clear of the whole part
+        clear = float(np.ptp(host.reshape(-1, 3) @ out)) + CALIBRATION_FAIL * locate
+        return [(out * by, out * by) for by in (CALIBRATION_FAIL * locate, clear)]
+    if rule == APART:
+        return [(out * 2 * _NEAR * locate, out * _NEAR * locate)]
+    if rule == BURIED:
+        return [(-out * _NEAR * locate, -out * 2 * _NEAR * locate)]
+    return []
+
+
+def specimen(rule: str, point, out, locate: float) -> tuple[np.ndarray, np.ndarray]:
+    """`(guest, host)` triangles that show `rule` alone by construction, in the frame of `point`:
+    boxes `DUMMY_SIDE` `locate`s wide, square to `out`, that pass every rule `seat` asks before
+    it. The guest is over the host along `out`."""
+    half, deep = 0.5 * DUMMY_SIDE * locate, DUMMY_SIDE * locate
+    near, off = _NEAR * locate, CALIBRATION_FAIL * locate
+    # the guest's foot and the host's face, along `out` from the point
+    foot, face = {POINT_OFF_GUEST: (off, 0.0), POINT_OFF_HOST: (0.0, -off), APART: (near, -near),
+                  BURIED: (near, 2 * near), NO_HOLE: (0.0, 0.0), NO_RING: (0.0, 0.0)}[rule]
+
+    def block(lo: float, hi: float, wide: float = half) -> np.ndarray:
+        return box_mesh(np.array([-wide, -wide, lo]), np.array([wide, wide, hi]))
+
+    guest, host = block(foot, foot + deep), block(face - deep, face)
+    if rule == NO_RING:  # a peg under the guest, sunk in solid material
+        guest = np.concatenate([guest, block(-half, 0.0, 0.5 * half)])
+    out = _unit(out)
+    side = _unit(np.cross(out, np.eye(3)[int(np.argmin(np.abs(out)))]))
+    turn = np.array([side, np.cross(out, side), out])
+
+    def placed(corners: np.ndarray) -> np.ndarray:
+        return corners @ turn + np.asarray(point, dtype=float)
+
+    return place_corners(guest, placed), place_corners(host, placed)
+

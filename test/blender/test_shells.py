@@ -4,10 +4,9 @@ import json
 
 import numpy as np
 import pytest
+from run_limits import HANG
 
 from model_kit.blender.runner import run_blender
-
-TIMEOUT = 240
 
 pytestmark = pytest.mark.blender
 
@@ -71,7 +70,7 @@ def toy(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("shells")
     script, out = tmp / "script.py", tmp / "out.json"
     script.write_text(SCRIPT)
-    result = run_blender(script, [str(out)], timeout=TIMEOUT)
+    result = run_blender(script, [str(out)], timeout=HANG)
     assert result.ok, result.log
     return json.loads(out.read_text())
 

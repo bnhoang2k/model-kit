@@ -2,9 +2,12 @@
 
 It reads one JSON argument (`BakePlan.spec()`):
 
-    layout, mode, placements, live, cameras, lights, layers, texels_per_m, samples, seed, out
+    layout, mode, placements, live, cameras, lights, layers, full_layers, texels_per_m,
+    samples, seed, out, reflections, placement_reflection
 
-and works in five steps, each a function below:
+and works in six steps, each a function (`cut` is in `bake_cut.py`). Before them, a reflection
+point that lies inside a still part stops the bake with a message naming both
+(`bake_reflect.inside`).
 
     place   import each placement's piece from its pack .glb, name its mesh objects
             `<placement>/<part>` (other objects, a rig's armature, `<placement>/<name>`), give
@@ -14,51 +17,129 @@ and works in five steps, each a function below:
     see     ray-cast every stage camera over a pixel grid (256 rays on the long side) and mark
             the polygons a ray hits first; then one ray at the centroid of each polygon the grid
             missed, from each camera that has the centroid in view.
+    cut     (`bake_cut.cut_and_see`, which runs `see`) cut a polygon a camera sees only in part,
+            along the outline of the piece that stands on it, so the hidden part is its own
+            unseen polygons; a cut that parts nothing a camera misses is undone, and a triangle
+            the cut would leave with no area beyond float noise is turned into its neighbour or
+            dropped. See that module's docstring.
+    ring    (`add_ring`, after the cut) mark seen every polygon that shares a mesh edge with a
+            seen polygon of its part, except one that lies against another still part. Rays are
+            samples: a polygon seen only in part, between rays, with its centroid hidden (the far
+            half of a quad beside a slot) reads unseen, and a collapsed polygon draws black. From
+            there it walks on to every polygon an aimed ray meets. The bake prints `SEE ring
+            added <n> polygons`. See `add_ring`.
     unwrap  give every still object with a seen polygon a lightmap UV, one smooth region at a
             time (faces joined where they share a position and a normal, so a hard edge bounds
             a region). A disk-like region is unwrapped whole; a tube (an annulus) gets one
-            lengthwise cut first, through faces no camera sees where it can, and unrolls into one
-            strip as wide as its circumference; any other region, or an unwrap that folds,
-            crosses itself or stretches more than Smart UV Project may, takes Smart UV Project of
-            its seen polygons. Each region's islands are scaled so its object gets its density,
-            each unseen polygon's UV collapsed to one point (so it takes no area, and no room:
-            the packer keeps clear of UVs it is not packing), then one Pack Islands over all
-            objects at twice the shipped size with a 4 pixel margin (2 shipped texels). The atlas
-            grows until the islands fit; the density never shrinks to fit.
-    bake    per layer, switch on only that layer's lights (white, strength 1; a hemisphere light
-            is the world, 1 in its half and 0 in the other; the world is black otherwise), bake
+            lengthwise cut first, where the stage's cameras see it least (`Shows`: each face's
+            picture share; `cut_tube`), and unrolls into one strip as wide as its circumference;
+            a torus (a closed ring, such as a piping cord) gets two cuts first, one round it and
+            one along it, each where the cameras see it least (`cut_torus`), and unrolls into one
+            strip as long as the ring and as wide as its circumference; any other region, or an
+            unwrap that folds, crosses itself or stretches more than Smart UV Project may, takes
+            Smart UV Project of its seen polygons; but first, when it holds a needle the solver
+            cannot hold, it is laid polygon by polygon and judged again (`laid_by_hand`). Each
+            region's islands are scaled so its object gets its density; a tube that is a turned
+            band (a lathe's cone or cylinder face) is then laid straight, each of its rings on one
+            texel row (`lay_rows`), and the bake prints a `ROWS` line
+            for each tube; then every thin island is laid as a straight strip
+            (`bake_strips.lay_strips`; see that module), so `seam-jump` can read its seams,
+            and the bake prints `STRIPS <placement>: <n> bands, <n> stretched, <n> widened`, a
+            `flat specks` line when a speck with no width beyond float noise was laid as one
+            point, and a `not laid` line for each island it could not lay; each unseen
+            polygon's UV is collapsed to one point (so it takes no area, and no room: the
+            packer keeps clear of UVs it is not packing), then one Pack Islands over all
+            objects at twice the shipped size with a 4 pixel margin (2 shipped texels), turning
+            islands by quarter turns only (`pack_at`). The atlas grows until the islands fit;
+            the density never shrinks to fit. Islands that still share a texel
+            stop the bake here, before any light (`refuse_overlaps`).
+    bake    per layer, switch on only that layer's lights (white, strength 1 times the light's
+            `scale`; a hemisphere light is the world, 1 in its half and 0 in the other; the
+            world is black otherwise), bake
             DIFFUSE twice at the doubled size with two seeds and half the samples each, shrink the
             mean by 2 counting only covered texels (`shrink_covered`), fill 2 rings of margin
             round every island at the shipped size (`dilate`), and write it as
             `<out>/<layer>.exr`, half-float, ZIP.
-            `indirect` mode drops the direct pass. Colour is off: it is light, not paint. The
+            A light's glow parts (the parts it shines through) take no part in its light: Cycles
+            light linking keeps each out of that light's light and shadows. Linking is per
+            object, so objects join by the set of lights they glow for, one joined object per
+            set, and all are baked in one operator call per seed.
+            `indirect` mode drops the direct pass, except on the layers in `full_layers`.
+            Colour is off: it is light, not paint. The
             spec may carry `light_values` ({light id: {color, strength}}), a hook for tests that
-            bake a layer at other values; a stage never produces it, and `bake.json` records the
-            values each light was baked at, with its kind (`baked_lights`).
-    export  write `<out>/<layout>.glb` and `<out>/bake.json`.
+            bake a layer at other values (the value is still multiplied by the light's `scale`);
+            a stage never produces it, and `bake.json` records the values each light was baked
+            at, with its kind (`baked_lights`).
+            Light is held on the mesh's own normal: for the bake, every link into a shader's
+            `Normal` or `Coat Normal` input is cut (`unlink_normals`) and put back afterwards,
+            also when the bake raises (`relink_normals`), because the light map is far too coarse
+            to hold a pattern's bumps. The spec may carry `skip`, a list of steps to leave out,
+            a hook for tests: `"normals"` keeps the links, `"contact_cut"` leaves out the cut
+            before the unwrap, `"strips"` leaves out the strip layout, `"shows"` weighs every
+            seen face of a tube or a torus as one in place of its picture share. A stage never
+            produces it.
+            After each layer's light bake, with its lights as the bake set them, each reflection
+            point gets one all-round picture, `<out>/reflect-<point>-<layer>.exr`
+            (`bake_reflect.render`; see that module), with the layer's lights visible to the
+            camera and the normal links put back for the render and cut again after it. The bake
+            prints `REFLECT <point> <layer>: mean radiance <x>, <w>x<h>, <n> bytes`: a line that
+            says where to look, never a pass.
+    export  write `<out>/<layout>.glb`, whose NORMAL data is the normals the unwrap compared
+            (`ship_file_normals`), and `<out>/bake.json`. With reflection points, bake.json
+            also holds `"reflection_units": "radiance"` and `reflections`: per point its
+            `position` as the stage gives it (the layout's units and axes), its `size`, its
+            `placements` (each still placement takes the point `placement_reflection` names, else
+            the point nearest the middle of its world box; a tie takes the point listed first)
+            and its `pictures`, {layer: file}.
 
 The lightmap goes after any UV set a part already has, so a part with one keeps it as set 0 and
 its lightmap is set 1; a part with none has its lightmap as set 0. `bake.json` records which.
 Polygons, not triangles, are marked: a quad is seen when a ray hits it, and its triangles are all
-seen.
+seen. "Seen" past the ring means "baked": a ring polygon gets its own light from Cycles, as any
+seen polygon does; no light is copied from a neighbour.
 """
 
+import collections
 import heapq
 import json
 import math
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Any
 
 import bmesh
 import bpy
 import numpy as np
 from io_scene_gltf2.io.com.constants import ROUNDING_DIGIT as GLTF_NORMAL_DIGITS
 from mathutils import Quaternion, Vector
+from mathutils.bvhtree import BVHTree
 
 from model_kit.blender import build, runner
-from model_kit.blender.stage_scene import camera_frame, make_light, to_blender
-from model_kit.core.bake_grid import phase_error, shrink_covered
-from model_kit.core.checks.seam_jump import NORMAL_DIGITS, WELD, normal_noise, same_normal
+from model_kit.blender.bake_cut import Surfaces, cut_and_see, part_geometry
+from model_kit.blender.bake_reflect import centre_of, inside, nearest_point, render
+from model_kit.blender.bake_strips import lay_strips
+from model_kit.blender.stage_scene import (
+    camera_frame,
+    glow_object,
+    link_glow,
+    make_light,
+    to_blender,
+)
+from model_kit.core.bake_data import BakeData, gltf_node_materials, hidden_reason
+from model_kit.core.bake_grid import judged_masks, layer_record, shrink_covered
+from model_kit.core.bake_record import MANIFEST, REFLECTION_UNITS, UNITS, VERSION, layer_file
+from model_kit.core.checks.lightmap_overlap import overlap_findings
+from model_kit.core.checks.seam_jump import (
+    F32_EPS,
+    NORMAL_DIGITS,
+    WELD,
+    normal_noise,
+    same_normal,
+)
 from model_kit.core.errors import ManifestError
+from model_kit.core.glb import glb_mesh_attributes, read_glb_json
+from model_kit.core.strips import strip_texels, unroll
+from model_kit.core.tolerances import UNWRAP_ANGLE_DEG
 
 if GLTF_NORMAL_DIGITS != NORMAL_DIGITS:  # the check's rule rests on the exporter's rounding
     raise RuntimeError(f"the glTF exporter rounds normals to {GLTF_NORMAL_DIGITS} decimals, but "
@@ -66,7 +147,19 @@ if GLTF_NORMAL_DIGITS != NORMAL_DIGITS:  # the check's rule rests on the exporte
 
 LIGHTMAP = "lightmap"
 STAGE = "@@"  # on a name while placements are imported
+FILE_NORMAL = "file_normal"  # the corner attribute `store_file_normals` writes
 RAYS_LONG_SIDE = 256
+# The points inside a triangle at which `Shows` casts its rays, barycentric: (2/3, 1/6, 1/6) and
+# its turns, each standing for a third of the triangle's area.
+SHOW_POINTS = ((2 / 3, 1 / 6, 1 / 6), (1 / 6, 2 / 3, 1 / 6), (1 / 6, 1 / 6, 2 / 3))
+# CHOICE: the points `add_ring` aims rays at past the first ring: the centres of the 36 small
+# triangles a 6-step grid makes of a triangle, so a seen part is missed only when it is narrower
+# than about a sixth of its triangle. More points cost time in proportion and lower the misses.
+AIM_STEPS = 6
+AIM_POINTS = tuple(
+    ((i + k / 3) / AIM_STEPS, (j + k / 3) / AIM_STEPS, 1 - (i + j + 2 * k / 3) / AIM_STEPS)
+    for i in range(AIM_STEPS) for j in range(AIM_STEPS - i) for k in (1, 2)
+    if i + j + k <= AIM_STEPS)
 # Pack Islands' margin at the doubled size. With `margin_method="ADD"` Blender pads EACH island by
 # the margin, so two islands sit at least 2 x 4 = 8 px apart (a bar-05 bake measured no gap under
 # 8 doubled px, none under 3 shipped texels). 4 px alone would not be enough: texel-centre coverage
@@ -74,12 +167,21 @@ RAYS_LONG_SIDE = 256
 # touches only the first texel outside it; with 3 or more shipped texels between two islands, each
 # island's first ring is its own, so a read never takes the other island's light.
 MARGIN_PX = 4
-SMART_ANGLE = math.radians(66.0)
-# The most Smart UV Project lets one object's faces differ in UV area per world area: a face at
-# its angle limit to the projection keeps cos(angle) of its area. A region's own unwrap is kept
-# only when it is no less even (`unfold_fault`).
+SMART_ANGLE = math.radians(UNWRAP_ANGLE_DEG)
+# The most Smart UV Project lets one object's faces differ in UV length per world length: a face
+# at its angle limit to the projection keeps cos(angle) of its length across the tilt and all of
+# it along the tilt's axis (and so cos(angle) of its area: the same number). A region's own unwrap
+# is kept only when it is no less even (`unfold_fault`).
 SMART_STRETCH = 1.0 / math.cos(SMART_ANGLE)
-DISK, TUBE, FALLBACK, UNSEEN = "disk", "tube", "fallback", "unseen"  # region shapes
+# Region shapes. A closed ring is a `torus`: `bake_strips` already calls a two-loop band a ring.
+DISK, TUBE, TORUS = "disk", "tube", "torus"
+FALLBACK, UNSEEN = "fallback", "unseen"
+OWN_UNWRAP = (DISK, TUBE, TORUS)  # the shapes unwrapped whole, each after its cut
+# The triangle angles Blender's unwrap can hold (radians). Before it solves, its
+# `uv_parametrizer.cc` turns an angle over 179 degrees into 179 and one under 0.001 into 0.001, so
+# a thinner triangle is laid fatter than it is and its neighbours stretch, fold or cross round it
+# (the stretch of a made sheet starts at these two angles, measured in Blender 5.2.2).
+SOLVER_ANGLES = (0.001, math.radians(179.0))
 FILL = 0.5  # the share of the first atlas guess the islands are expected to fill
 MAX_ATLAS = 16384
 FIT_TOL = 1e-6
@@ -93,7 +195,10 @@ BAKE_MARGIN_PX = 1
 # either side of its sample, so a sample anywhere on an island reads at most the first ring; the
 # second fills the rest of the 2-texel gap between islands, so no read meets black.
 DILATE_PX = 2
-THREADS = 4  # fixed, so two runs give the same pictures
+# Cycles' GPU backends, tried in this order; the first with a device of its own is used. Timed on
+# an M2 Max at test quality: the joined bake's light step took 3.3 s on Metal against 262 s for
+# the per-object bake on 12 CPU threads, with the same picture (mean ratio 1.0, RMS 0.06 %).
+GPU_BACKENDS = ("METAL", "OPTIX", "CUDA", "HIP", "ONEAPI")
 INSIDE_EPS = 1e-9  # a texel centre on a triangle's edge counts as inside
 
 
@@ -119,6 +224,7 @@ def place(spec: dict) -> dict[str, list]:
     at the end."""
     objects: dict[str, list] = {}
     live = set(spec["live"])
+    not_kept: list[tuple] = []  # (object, why) for each mesh that keeps no file normals
     for p in spec["placements"]:
         before = set(bpy.data.objects)
         bpy.ops.import_scene.gltf(filepath=p["glb"])
@@ -143,6 +249,9 @@ def place(spec: dict) -> dict[str, list]:
                                         f"{p['piece']!r} is not named {prefix}<part>")
                 if ob.data.users > 1:
                     ob.data = ob.data.copy()
+                reason = store_file_normals(ob, p["glb"])
+                if reason is not None:
+                    not_kept.append((ob, reason))
             ob.name = f"{STAGE}{p['id']}/{part if part is not None else ob.name}"
             if ob.type == "MESH":
                 ob.data.name = ob.name
@@ -162,8 +271,74 @@ def place(spec: dict) -> dict[str, list]:
             ob.name = ob.name[len(STAGE):]
             if ob.type == "MESH":
                 ob.data.name = ob.name
+    for ob, reason in not_kept:  # named as the REGIONS, CUT and STRIPS lines name it
+        runner.report(f"NORMALS {ob.name}: file normals not kept ({reason})")
     bpy.context.view_layer.update()
     return objects
+
+
+def store_file_normals(ob, glb: str) -> str | None:
+    """Keep the normal the pack's .glb stores at each corner of `ob`'s mesh as the corner
+    attribute `FILE_NORMAL` (Blender axes), for `smooth_corners`; return None. Blender holds an
+    imported normal as an encoded custom normal (a pair of 16-bit numbers per corner), and reading
+    it back (`corner_normals`) does not give the stored value: on the swatch bar's panels it moves
+    by up to 2.7e-4 on a flat cap triangle 0.28 mm high whose stored normal is exactly its face's,
+    and by up to 2.8e-4 on bar 05's lamp, while fat flat faces move by under 1e-7 (measured,
+    importing each pack's .glb; Blender's reason was not traced).
+
+    The stored normal reaches each loop by the importer's own order: it makes one triangle polygon
+    per glTF triangle, primitives in file order, so loop `3 t + c` is corner `c` of triangle `t`
+    (`io_scene_gltf2`, `blender/imp/mesh.py`). The order is checked, not assumed: every loop's
+    position, in glTF axes, must equal the file's corner bit for bit. The contact cut carries the
+    attribute as it carries every corner attribute: a new corner takes its polygon's
+    interpolation, so a flat polygon's stays its normal.
+
+    A mesh that cannot keep them keeps no attribute, `smooth_corners` reads its
+    `corner_normals`, and this returns why, for `place` to print: shape keys, no single node of its
+    name in the file, a Draco-compressed mesh, no stored NORMAL, a rigged mesh the importer moved
+    into its bind pose, loops that are not the file's corners, or the .glb reader's own refusal
+    (its message)."""
+    me = ob.data
+    if FILE_NORMAL in me.attributes:  # a copy of a mesh that already keeps them
+        return None
+    if me.shape_keys is not None:  # `ship_file_normals` could not ship them
+        return ("it has shape keys, and Blender's glTF exporter does not write a free normal for "
+                "such a mesh")
+    js = read_glb_json(Path(glb))
+    named = [n for n in js.get("nodes", []) if n.get("name") == ob.name]
+    if len(named) != 1 or "mesh" not in named[0]:
+        return (f"the file has {len(named)} mesh nodes named {ob.name!r}, not one: the import "
+                "shortened or changed the name")
+    prims = js["meshes"][named[0]["mesh"]].get("primitives", [])
+    if any("KHR_draco_mesh_compression" in pr.get("extensions", {}) for pr in prims):
+        return "the mesh is compressed with Draco, which the kit's .glb reader does not decode"
+    if any("NORMAL" not in pr.get("attributes", {}) for pr in prims):
+        return "the file stores no NORMAL for it"
+    try:
+        attrs = glb_mesh_attributes(Path(glb), ob.name)
+    except ManifestError as err:
+        return f"the .glb reader refused it: {err}"
+    corners = attrs["indices"]
+    if len(corners) != len(me.loops):
+        return f"the import made {len(me.loops)} corners where the file has {len(corners)}"
+    verts = np.empty(len(me.loops), dtype=np.int64)
+    me.loops.foreach_get("vertex_index", verts)
+    co = np.empty(len(me.vertices) * 3, dtype=np.float32)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)[verts]
+    moved = ~(np.stack([co[:, 0], co[:, 2], -co[:, 1]], axis=1)
+              == attrs["POSITION"][corners]).all(axis=1)
+    if moved.any():
+        if "skin" in named[0]:
+            return ("a rigged mesh: the import moved its corners into the bind pose, so its "
+                    "loops cannot be matched to the file's corners")
+        return (f"{int(moved.sum())} of {len(moved)} corners are not where the file puts them, "
+                "so its loops cannot be matched to the file's corners")
+    stored = attrs["NORMAL"][corners].astype(np.float32)
+    att = me.attributes.new(FILE_NORMAL, "FLOAT_VECTOR", "CORNER")
+    att.data.foreach_set("vector", np.stack([stored[:, 0], -stored[:, 2], stored[:, 1]],
+                                            axis=1).ravel())
+    return None
 
 
 # --- see ------------------------------------------------------------------------------------
@@ -226,9 +401,181 @@ def see(spec: dict, still: dict[str, list]) -> dict[str, np.ndarray]:
                     break
     total = sum(len(flags) for flags in seen.values())
     both = sum(int(flags.sum()) for flags in seen.values())
-    print(f"SEE grid-marked {grid}, centroid-marked {both - grid}, unseen {total - both} "
-          f"of {total} polygons", flush=True)
+    runner.report(f"SEE grid-marked {grid}, centroid-marked {both - grid}, unseen {total - both} "
+                  f"of {total} polygons")
     return seen
+
+
+def add_ring(spec: dict, still: dict[str, list], seen: dict[str, np.ndarray]
+             ) -> dict[str, np.ndarray]:
+    """The flags `see` gave, plus every unseen polygon that shares a mesh edge with a seen polygon
+    of its own object, except one that lies against another still part (`bake_cut.Surfaces.held`,
+    the contact cut's own enclosure test). Then it walks on: an unseen polygon beside one of
+    those is taken in when a ray from a stage camera, aimed at one of its `AIM_POINTS`, meets it
+    first (`Shows`), and so on from polygon to polygon until none is. Prints
+    `SEE ring added <n> polygons beside seen ones, <a> more by aimed rays, <k> held against another
+    part kept out; unseen <u> of <t> polygons`: counts, never a pass or a fail.
+
+    Why: `see` samples. A polygon a camera sees only in part, with its seen part between the
+    grid's rays and its centroid hidden, reads unseen; it is then collapsed, and a collapsed
+    polygon draws black. On a quad split into two triangles beside a slot, a ray hits the near
+    half and the far half's seen corner falls between rays: a row of black teeth along the slot.
+    More rays lower how often that happens and never end it, because a seen part can be narrower
+    than any spacing. A seen part between rays borders, in the picture, what the rays round it
+    hit; when that is a seen polygon across one of its edges, the ring takes it in. A ring
+    polygon is baked like any seen one: Cycles lights its own texels, and none is copied from a
+    neighbour. One the camera does not see at all costs only its room in the atlas. A gap that
+    runs on past the first ring (the foot of a slot between a chair's arm and its seat) shows
+    slivers two or more polygons from anything a grid ray hit; the walk follows it. Past the
+    first ring a polygon must be met by a ray, so the walk ends where the view does.
+
+    Kept out: a polygon lying against another part is hidden by contact (the cloth under a tape,
+    a table under a lamp's foot, whether the contact cut parted it off or the mesh already had an
+    edge there). Baked, its dark texels would join the seen side in one island, the loss the cut
+    is there to remove. The ring runs after the cut, so the cut's own passes of `see`, which
+    decide which cuts stay, see no ring.
+
+    Missed: a polygon seen in part past the first ring in a part narrower than the aimed points'
+    spacing; one none of whose mesh-edge neighbours is seen or in the ring (a sliver of
+    a surface seen through a gap no ray crossed there); one whose seen neighbour lies across a
+    hard edge or a split of the first UV set, where the mesh shares no edge; and one seen in part
+    that also lies in part against another part, which the ring takes whole, hidden part too."""
+    objs = [ob for obs in still.values() for ob in obs]
+    surfaces = None
+    shows = Shows(spec, still)
+    out = {}
+    added = aimed = kept_out = 0
+    for ob in objs:
+        me = ob.data
+        flags = seen[ob.name].copy()
+        edge = np.empty(len(me.loops), dtype=np.int64)
+        me.loops.foreach_get("edge_index", edge)
+        loop_poly = poly_loops(me)
+        asked = flags.copy()  # polygons seen, or already judged here
+        first = True
+        while True:
+            seen_edge = np.zeros(len(me.edges), dtype=bool)
+            seen_edge[edge[flags[loop_poly]]] = True
+            beside = np.zeros(len(flags), dtype=bool)
+            np.logical_or.at(beside, loop_poly, seen_edge[edge])
+            which = np.nonzero(beside & ~asked)[0]
+            if not len(which):
+                break
+            asked[which] = True
+            surfaces = surfaces or Surfaces(objs)
+            held = surfaces.held(ob.name, surfaces.geo[ob.name], which)
+            take = which[~held]
+            kept_out += int(held.sum())
+            if first:
+                added += len(take)
+            else:
+                take = take[shows(ob, take, AIM_POINTS) > 0]
+                aimed += len(take)
+            first = False
+            flags[take] = True
+        out[ob.name] = flags
+    total = sum(len(flags) for flags in out.values())
+    unseen = total - sum(int(flags.sum()) for flags in out.values())
+    runner.report(f"SEE ring added {added} polygons beside seen ones, {aimed} more by aimed rays, "
+                  f"{kept_out} held against another part kept out; unseen {unseen} of {total} polygons")
+    return out
+
+
+class Shows:
+    """How much each polygon shows to the stage's cameras: its picture share. Called with an
+    object and some of its polygon indices, it returns one number per polygon.
+
+    A polygon's picture share is, summed over the stage cameras, the area its visible part covers
+    in that camera's picture, over the picture's height squared, per square metre of the
+    polygon (so it is a density: a large polygon's edge costs no more than a small one's at the
+    same place). A small patch of area dA, normal n, at v from the camera (depth d along the
+    camera's axis), covers |n . v| / d^3 dA on the picture plane at focal length 1, exactly; the
+    picture is 2 tan(fov / 2) high. Seen from in front it is dA cos / distance^2 (the patch's
+    solid angle), divided by the off-axis cos^3 the plane adds and by the picture's size, so a
+    zoomed far camera counts as much as the picture a person sees through it.
+
+    Visible part: each loop triangle is sampled at `points` (`SHOW_POINTS`: three points inside
+    it, each standing for a third of its area); a point counts for a camera when it is in that camera's
+    view and the camera's ray to it meets this polygon first. So a polygon seen in part counts
+    in part, and one no ray from any camera reaches (a polygon only the ring took in, the hidden
+    back of a cord) shows nothing. A polygon the flags call unseen is not measured: it shows
+    nothing. The rays are cast against every still part in a BVH of their polygons, the scene the
+    cameras see, so the unwrap's stand-ins do not get in the way.
+
+    Cost: three rays a triangle a camera in whose view the point lies, cast only for the faces
+    a cut is sought on (tubes and tori). Each mesh is read once (`triangles`), however many of
+    its regions ask. Unlike the grid of `see`, the area and angle are exact,
+    so two thin faces side by side never rank by which one a grid ray happened to hit."""
+
+    def __init__(self, spec: dict, still: dict[str, list]):
+        self.cameras = spec["cameras"]
+        self.objs = [ob for obs in still.values() for ob in obs]
+        self.tree: BVHTree | None = None
+        self.first: dict[str, int] = {}  # each object's first polygon in the tree
+        self.read: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+
+    def triangles(self, ob) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """An object's triangles, read once: their world corners (n, 3, 3) in order of their
+        polygon, and each polygon's first triangle and triangle count."""
+        if ob.name not in self.read:
+            me = ob.data
+            me.calc_loop_triangles()
+            verts = np.empty(len(me.loop_triangles) * 3, dtype=np.int64)
+            me.loop_triangles.foreach_get("vertices", verts)
+            poly = np.empty(len(me.loop_triangles), dtype=np.int64)
+            me.loop_triangles.foreach_get("polygon_index", poly)
+            order = np.argsort(poly, kind="stable")
+            many = np.bincount(poly, minlength=len(me.polygons))
+            self.read[ob.name] = (part_geometry(ob)["w"][verts.reshape(-1, 3)[order]],
+                                  np.cumsum(many) - many, many)
+        return self.read[ob.name]
+
+    def build(self) -> BVHTree:
+        verts, polys = [], []
+        for ob in self.objs:
+            g = part_geometry(ob)
+            self.first[ob.name] = len(polys)
+            base = len(verts)
+            verts.extend(g["w"].tolist())
+            polys.extend((g["lv"][a:a + n] + base).tolist()
+                         for a, n in zip(g["ls"], g["lt"], strict=True))
+        return BVHTree.FromPolygons(verts, polys)
+
+    def __call__(self, ob, faces, points=SHOW_POINTS) -> np.ndarray:
+        faces = np.asarray(faces, dtype=np.int64)
+        out = np.zeros(len(faces))
+        if not len(faces) or not self.cameras:
+            return out
+        if self.tree is None:
+            self.tree = self.build()
+        corners, start, many = self.triangles(ob)
+        at = np.repeat(np.arange(len(faces)), many[faces])  # each triangle's place in `faces`
+        pick = np.concatenate([np.arange(start[f], start[f] + many[f]) for f in faces])
+        a, b, c = (corners[pick, i] for i in range(3))
+        cross = np.cross(b - a, c - a)
+        area = 0.5 * np.linalg.norm(cross, axis=1)
+        normal = cross / np.maximum(2 * area, np.finfo(float).tiny)[:, None]
+        face_area = np.bincount(at, area, minlength=len(faces))
+        first = self.first[ob.name]
+        for cam in self.cameras:
+            origin, forward, right, up, half = camera_frame(cam)
+            o, f, r, u = (np.array(x) for x in (origin, forward, right, up))
+            scale = 1.0 / (2.0 * half) ** 2
+            for bary in points:
+                p = bary[0] * a + bary[1] * b + bary[2] * c
+                v = p - o
+                depth = v @ f
+                ahead = depth > 0
+                safe = np.where(ahead, depth, 1.0)
+                inside = (ahead & (np.abs(v @ r) <= safe * half * cam["aspect"])
+                          & (np.abs(v @ u) <= safe * half))
+                for t in np.nonzero(inside)[0]:
+                    _loc, _nrm, index, _dist = self.tree.ray_cast(
+                        origin, Vector(v[t]).normalized())
+                    if index == first + int(faces[at[t]]):
+                        share = abs(float(normal[t] @ v[t])) / float(depth[t]) ** 3 * scale
+                        out[at[t]] += share * area[t] / len(points)
+        return out / np.maximum(face_area, np.finfo(float).tiny)
 
 
 # --- unwrap ---------------------------------------------------------------------------------
@@ -313,13 +660,20 @@ def collapse_unseen(ob, seen: np.ndarray, loop_poly: np.ndarray) -> None:
 def pack_at(objs: list, size2: int) -> None:
     """Pack every polygon of `objs` (their UVs written as pixels / `size2`) in one go. Pack
     Islands moves only selected polygons and does not keep clear of unselected UVs, so every
-    polygon is selected here, whatever an earlier step left selected."""
+    polygon is selected here, whatever an earlier step left selected.
+
+    Islands turn by quarter turns only (`CARDINAL`). A quarter turn maps texel rows onto texel
+    columns, so an edge laid along a row (a turned band's rings, `lay_rows`; a strip's sides,
+    `bake_strips`) stays on one row or one column. A free turn tilts it across the rows: a light
+    change sharper than a texel along such an edge (a contact shadow under a tape) then steps
+    from row to row, and the bilinear lookup draws it as a row of beads. On a table lamp's shade
+    a free turn of 13 degrees drew beads 9 mm apart; with the rings on rows the line is even."""
     enter_edit(objs)
     for ob in objs:
         select_polygons(ob, np.ones(len(ob.data.polygons), dtype=bool))
     bpy.context.tool_settings.use_uv_select_sync = True
-    bpy.ops.uv.pack_islands(rotate=True, scale=False, margin_method="ADD",
-                            margin=MARGIN_PX / size2)
+    bpy.ops.uv.pack_islands(rotate=True, rotate_method="CARDINAL", scale=False,
+                            margin_method="ADD", margin=MARGIN_PX / size2)
     bpy.ops.object.mode_set(mode="OBJECT")
 
 
@@ -351,18 +705,42 @@ def polygon_noise(me, co: np.ndarray, verts: np.ndarray) -> np.ndarray:
     return out
 
 
+def compared_normals(me) -> np.ndarray:
+    """(n_loops, 3) float32: each corner's normal as the glTF exporter writes it (rounded to its
+    `ROUNDING_DIGIT` decimals, then normalised), Blender axes: the kept file normal
+    (`FILE_NORMAL`), or Blender's own for a mesh that keeps none."""
+    nrm = np.empty(len(me.loops) * 3, dtype=np.float32)
+    if FILE_NORMAL in me.attributes:
+        me.attributes[FILE_NORMAL].data.foreach_get("vector", nrm)
+    else:
+        me.corner_normals.foreach_get("vector", nrm)
+    nrm = np.round(nrm.reshape(-1, 3), GLTF_NORMAL_DIGITS)
+    length = np.linalg.norm(nrm, axis=1, keepdims=True)
+    np.divide(nrm, length, out=nrm, where=length != 0)
+    return nrm
+
+
 def smooth_corners(ob) -> np.ndarray:
     """For each loop, the id of its smooth corner: the seam-jump check's own rule for a smooth
     edge, applied to the mesh the export will write. Corners at one place (world positions in
     float32, rounded to `WELD` of the extent) are one place. An edge two polygons share is smooth
-    when, at both its ends, the two polygons' corner normals (as the glTF exporter writes them:
-    float32, rounded to its `ROUNDING_DIGIT` decimals, normalised) are one surface within the
+    when, at both its ends, the two polygons' corner normals (as the glTF exporter writes them,
+    `compared_normals`) are one surface within the
     file's own precision (`seam_jump.same_normal`, the check's rule: the exporter's rounding plus
     how far each polygon's float32 corners can tilt its normal, `seam_jump.normal_noise`); then the
     two corners at each end are one smooth corner. Joined corner by corner through smooth edges,
-    faces form smooth regions. A bend the .glb's normals show, beyond that precision, parts them;
-    a split that only the first UV set made does not, nor a near-flat edge whose normals differ
-    only by rounding or float32 noise."""
+    faces form smooth regions. A bend the normals show, beyond that precision, parts them; a
+    split that only the first UV set made does not, nor a near-flat edge whose normals differ
+    only by rounding or float32 noise.
+
+    The normals compared are the ones the pack's .glb stores (`FILE_NORMAL`, kept by
+    `store_file_normals` and carried through the contact cut), so the regions follow the pack
+    file's normals. They are not Blender's `corner_normals`, which come back from the import
+    moved by up to about 3e-4, more than the precision the rule allows: a flat sliver read through
+    them was parted from its own face and made an island of its own. The bake's output .glb, which
+    the seam-jump check reads, carries these same numbers (`ship_file_normals`). A mesh that keeps
+    no stored normals (`store_file_normals` says why, and `place` prints it) reads
+    `corner_normals`, which are then also what the export writes."""
     me = ob.data
     n = len(me.loops)
     verts = np.empty(n, dtype=np.int64)
@@ -372,13 +750,7 @@ def smooth_corners(ob) -> np.ndarray:
     noise = polygon_noise(me, co.reshape(-1, 3), verts)[poly_loops(me)]  # per loop
     m = np.array(ob.matrix_world, dtype=np.float64)
     world = co.reshape(-1, 3).astype(np.float64) @ m[:3, :3].T + m[:3, 3]
-    # the normals as the glTF exporter writes them: float32, rounded, then normalised
-    nrm = np.empty(n * 3, dtype=np.float32)
-    me.corner_normals.foreach_get("vector", nrm)
-    nrm = np.round(nrm.reshape(-1, 3), GLTF_NORMAL_DIGITS)
-    length = np.linalg.norm(nrm, axis=1, keepdims=True)
-    np.divide(nrm, length, out=nrm, where=length != 0)
-    nrm = nrm.astype(np.float64)
+    nrm = compared_normals(me).astype(np.float64)
     extent = float(np.ptp(world, axis=0).max()) if len(world) else 0.0
     keys = np.round(world[verts] / (WELD * extent if extent > 0.0 else 1.0)).astype(np.int64)
     _, place = np.unique(keys, axis=0, return_inverse=True)
@@ -467,32 +839,68 @@ def border_loops(border: list) -> list[set[int]]:
     return list(loops.values())
 
 
-def cut_tube(edges: set, border: set, ends: list[set[int]], seen: np.ndarray) -> list[int] | None:
+def vertex_shows(faces: list, shows: np.ndarray) -> dict[int, float]:
+    """The picture share of each vertex of one region (`faces`, all its faces), by vertex index:
+    the area-weighted mean of `shows` (`Shows`, per face of the mesh) over the faces round it, so
+    the share runs on between faces as the surface does. It reads the region alone, so a mesh of
+    many cords costs its size once, not once a cord."""
+    weight: dict[int, float] = {}
+    total: dict[int, float] = {}
+    for f in faces:
+        area = f.calc_area()
+        for v in f.verts:
+            weight[v.index] = weight.get(v.index, 0.0) + area
+            total[v.index] = total.get(v.index, 0.0) + area * float(shows[f.index])
+    return {v: total[v] / w if w > 0.0 else 0.0 for v, w in weight.items()}
+
+
+def edge_cost(e, at: dict[int, float]) -> tuple[float, float]:
+    """What a cut along edge `e` shows, then its length: the picture share along the edge (`at`,
+    per vertex, `vertex_shows`), taken as running straight between its ends, times its length. A
+    long edge in view shows more than a short one. Both parts are non-negative and add along a
+    path, so a path's cost is the sum of its edges' costs, compared part by part: of the paths
+    that show least, the shortest. An edge among faces no camera sees costs its length alone.
+
+    Per vertex, not per face beside the edge: weighed by the faces either side, an edge inside the
+    one band of faces that shows least costs less than an edge on the band's border, so the cut
+    zigzags across that band (a diagonal, then a short edge back) and leaves the island a row of
+    teeth too thin for the light map. Along the vertices, a zigzag between two lines costs at least
+    the mean of the two lines over a longer way, never less than the straight run along the line
+    that shows less."""
+    length = e.calc_length()
+    return length * (at[e.verts[0].index] + at[e.verts[1].index]) / 2, length
+
+
+def cut_tube(edges: set, border: set, ends: list[set[int]], at: dict[int, float]
+             ) -> list[int] | None:
     """The edges of one cut along a tube, from border loop `ends[0]` to `ends[1]` through the
-    tube's inner edges: of the paths that border the fewest seen faces, the shortest. A cut
-    through faces no camera sees makes a seam no one sees. None when no path joins the loops."""
+    tube's inner edges: the path that shows least to the cameras (`edge_cost`, with `at` each
+    vertex's picture share, `vertex_shows`), the shortest of those. A cut through faces no camera
+    sees makes a seam no one sees; one that must cross seen faces keeps to those a person sees
+    least (Sheffer and Hart, "Seamster: Inconspicuous Low-Distortion Texture Seam Layout", IEEE
+    Visualization 2002: seams go where they are least visible). None when no path joins the loops."""
     start, goal = ends
     by_vert: dict[int, list] = {}
     for e in edges:
         if e not in border:
             for v in e.verts:
                 by_vert.setdefault(v.index, []).append(e)
-    dist = {v: (0, 0.0) for v in start}
+    dist = {v: (0.0, 0.0) for v in start}
     back: dict[int, tuple[int, int]] = {}
-    heap = [(0, 0.0, v) for v in start]
+    heap = [(0.0, 0.0, v) for v in start]
     heapq.heapify(heap)
     end = None
     while heap:
-        n_seen, length, v = heapq.heappop(heap)
-        if (n_seen, length) > dist[v]:
+        shown, length, v = heapq.heappop(heap)
+        if (shown, length) > dist[v]:
             continue
         if v in goal:
             end = v
             break
         for e in by_vert.get(v, ()):
             w = e.verts[0].index if e.verts[1].index == v else e.verts[1].index
-            step = (n_seen + sum(bool(seen[f.index]) for f in e.link_faces),
-                    length + e.calc_length())
+            add = edge_cost(e, at)
+            step = (shown + add[0], length + add[1])
             if w not in dist or step < dist[w]:
                 dist[w] = step
                 back[w] = (v, e.index)
@@ -506,15 +914,102 @@ def cut_tube(edges: set, border: set, ends: list[set[int]], seen: np.ndarray) ->
     return path
 
 
-def smooth_regions(bm, seen: np.ndarray) -> tuple[np.ndarray, list[str], list[list[int]]]:
+def cut_torus(edges: set, at: dict[int, float]) -> list[int] | None:
+    """The edges of two loops from one vertex that cut a torus (`edges`, every one shared by two
+    faces) open into one disk: the loop round the cord and the loop along it that show least to
+    the cameras (`edge_cost`, with `at` each vertex's picture share), the shortest of those. None
+    when the faces do not close into a torus.
+
+    The greedy loop rule (Erickson and Whittlesey, "Greedy Optimal Homotopy and Homology
+    Generators", SODA 2005): a tree of shortest paths from the start vertex; a spanning tree of
+    the faces over the edges the first tree leaves, taking the edges whose loops are longest
+    first; the two edges left over each close one loop through the first tree. The paper proves
+    the pair the shortest pair of loops from that vertex whose cut leaves one disk (its greedy
+    system of loops): on a cord, one loop round it and one along it. The proof needs only edge
+    weights that are non-negative and add along a path; a path's cost here is what its edges show,
+    then its length (`edge_cost`, compared part by part), and both parts are. A cord's loop round
+    it must cross its front somewhere, as any cut that opens it does; the loop along it, the long
+    one, runs where the cord shows least, on a cord against a cushion along the crease. The start
+    vertex is the one that shows least (the lowest index of those). A tree path the
+    two loops share and no loop needs is a slit: it is pruned, so the cut is the two loops alone."""
+    by_vert: dict[int, list] = {}
+    for e in edges:
+        for v in e.verts:
+            by_vert.setdefault(v.index, []).append(e)
+    around = {v.index: at[v.index] for v in {v for e in edges for v in e.verts}}
+    cost = {e: edge_cost(e, at) for e in edges}
+    start = min(around, key=lambda v: (around[v], v))
+    dist = {start: (0.0, 0.0)}
+    back: dict[int, tuple[int, Any]] = {}
+    heap = [(0.0, 0.0, start)]
+    while heap:
+        shown, length, v = heapq.heappop(heap)
+        if (shown, length) > dist[v]:
+            continue
+        for e in by_vert[v]:
+            w = e.verts[0].index if e.verts[1].index == v else e.verts[1].index
+            step = (shown + cost[e][0], length + cost[e][1])
+            if w not in dist or step < dist[w]:
+                dist[w] = step
+                back[w] = (v, e)
+                heapq.heappush(heap, (*step, w))
+    tree = {e for _, e in back.values()}
+
+    def loop_cost(e) -> tuple[float, float]:
+        a, b = (dist[v.index] for v in e.verts)
+        return a[0] + cost[e][0] + b[0], a[1] + cost[e][1] + b[1]
+
+    parent: dict[int, int] = {}
+
+    def find(f: int) -> int:
+        while parent.setdefault(f, f) != f:
+            parent[f] = parent[parent[f]]
+            f = parent[f]
+        return f
+
+    left = []
+    for e in sorted(edges - tree, key=lambda e: (loop_cost(e), e.index), reverse=True):
+        f, g = (find(x.index) for x in e.link_faces)
+        if f == g:
+            left.append(e)
+        else:
+            parent[f] = g
+    if len(left) != 2:
+        return None
+    cut = set(left)
+    for e in left:
+        for v in e.verts:
+            at = v.index
+            while at in back:
+                at, step = back[at]
+                cut.add(step)
+    degree = collections.Counter(v.index for e in cut for v in e.verts)
+    ends = [v for v, n in degree.items() if n == 1]
+    while ends:  # prune the slits: tree paths that end at a vertex no loop passes on through
+        v = ends.pop()
+        for e in by_vert[v]:
+            if e in cut:
+                cut.discard(e)
+                for w in e.verts:
+                    degree[w.index] -= 1
+                    if degree[w.index] == 1:
+                        ends.append(w.index)
+    return sorted(e.index for e in cut)
+
+
+def smooth_regions(bm, seen: np.ndarray, weigh) -> tuple[np.ndarray, list[str], list[list[int]]]:
     """Split a smooth stand-in's faces into regions (faces joined through shared edges) and name
     each region's shape from its topology: a disk (one border loop, Euler characteristic 1), a
-    tube (two border loops, Euler characteristic 0: an annulus), `UNSEEN` (no seen face), or a
-    fallback whose reason says why (a closed surface, more holes or handles). A region with an
-    edge of three faces or more, or a vertex where two sheets touch, falls back. Returns each
-    face's region, each region's shape, and each tube's cut (edge indices)."""
+    tube (two border loops, Euler characteristic 0: an annulus), a torus (no border loop, Euler
+    characteristic 0: a closed ring, such as a piping cord), `UNSEEN` (no seen face), or a
+    fallback whose reason says why (a closed ball, more holes or handles). A region with an edge
+    of three faces or more, or a vertex where two sheets touch, falls back. Returns each face's
+    region, each region's shape, and each tube's or torus's cut (edge indices). `weigh(faces)`
+    gives the picture share (`Shows`) of the given face indices; it is asked only for the seen
+    faces of a tube or a torus, and every other face shows nothing."""
     bm.faces.ensure_lookup_table()
     region = np.full(len(bm.faces), -1, dtype=np.int64)
+    shows = np.zeros(len(bm.faces))
     shapes: list[str] = []
     cuts: list[list[int]] = []
     for first in bm.faces:
@@ -550,11 +1045,18 @@ def smooth_regions(bm, seen: np.ndarray) -> tuple[np.ndarray, list[str], list[li
             continue
         loops = border_loops(list(border))
         euler = len(verts) - len(edges) + len(faces)
+        if euler == 0 and len(loops) in (0, 2):
+            lit = np.array([f.index for f in faces if seen[f.index]], dtype=np.int64)
+            shows[lit] = weigh(lit)
         if euler == 1 and len(loops) == 1:
             shapes.append(DISK)
         elif euler == 0 and len(loops) == 2:
-            cut = cut_tube(edges, border, loops, seen)
+            cut = cut_tube(edges, border, loops, vertex_shows(faces, shows))
             shapes.append(TUBE if cut else FALLBACK + ": no path joins the tube's ends")
+            cuts[-1] = cut or []
+        elif euler == 0 and not loops:
+            cut = cut_torus(edges, vertex_shows(faces, shows))
+            shapes.append(TORUS if cut else FALLBACK + ": the torus's faces do not close")
             cuts[-1] = cut or []
         else:
             shapes.append(f"{FALLBACK}: {len(loops)} border loops, Euler characteristic {euler}")
@@ -595,29 +1097,116 @@ def signed_uv_areas(uv: np.ndarray, nxt: np.ndarray, loop_poly: np.ndarray) -> n
     return np.bincount(loop_poly, weights=cross, minlength=int(loop_poly.max()) + 1) / 2
 
 
+def stretch_scales(co: np.ndarray, uv: np.ndarray, verts: np.ndarray, tris: np.ndarray,
+                   tri_poly: np.ndarray, n_polygons: int, texels_per_unit: float) -> np.ndarray:
+    """(n_polygons, 2): for each polygon, the least its largest UV length per world length can
+    be, then the most its smallest can be, over its loop triangles (`tris`, (n, 3) loop indices,
+    and `tri_poly`, each one's polygon). `co` holds the vertex positions as stored (float32, the
+    mesh's own frame; the object's scale is uniform, so it scales every length alike and leaves
+    a ratio as it is), `uv` each loop's UV, and `texels_per_unit` the shipped texels in one unit
+    of the mesh's own frame.
+
+    Every triangle counts its three edges' ratios, so a polygon of more than three corners counts
+    its diagonals. A triangle at least one shipped texel wide at its least height (twice its
+    area over its longest edge) also counts its largest and smallest ratio in any direction: the
+    singular values of its map from its plane to UV. A thinner one counts by its edges only: the
+    light map cannot show a stretch across a width under one texel, and Blender's solver can map
+    such a sliver with a large stretch across its width while its edges stay true. So a squeeze
+    between the edge directions of triangles under a texel wide stays unseen, or is read too low.
+    On a dense mesh such a squeeze can run across many sub-texel triangles, a span the light map
+    does show, and it is still missed.
+
+    Float32 cannot decide. Each corner is within `e_co = sqrt(3) / 2 x F32_EPS x m` of its true
+    place and each UV within `e_uv = sqrt(2) / 2 x F32_EPS x m` (`m` the largest coordinate
+    magnitude, as in `seam_jump.normal_noise`). An edge's world length `w` is then within `dw`,
+    the sum of its ends' `e_co`, and its UV length `u` within `du`, so it gives
+    `(u - du) / (w + dw)` and `(u + du) / (w - dw)`, the least and the most its ratio can be; an
+    edge no longer than `dw`, which float32 cannot place, gives neither (-inf and inf). A
+    triangle's map `A = pinv(P) U`, `P` its corners centred in its plane and `U` its UVs
+    centred, moves to first order by at most `d = sqrt(3) x (e_uv + e_co x s1) / p2` (`s1` its
+    largest singular value, `p2` the smaller singular value of `P`), and each singular value by
+    no more than `d` (Weyl), so it gives `s1 - d` and `s2 + d`."""
+    ends = np.stack([tris, np.roll(tris, -1, axis=1)], axis=-1).reshape(-1, 2)  # loop pairs
+    pos = co[verts[ends]].astype(np.float64)  # (n_edges, 2, 3)
+    flat = uv[ends]  # (n_edges, 2, 2)
+    w = np.linalg.norm(pos[:, 1] - pos[:, 0], axis=1)
+    u = np.linalg.norm(flat[:, 1] - flat[:, 0], axis=1)
+    dw = math.sqrt(3.0) / 2.0 * F32_EPS * np.abs(pos).max(axis=2).sum(axis=1)
+    du = math.sqrt(2.0) / 2.0 * F32_EPS * np.abs(flat).max(axis=2).sum(axis=1)
+    placed = w > dw
+    low = np.full(len(w), -np.inf)
+    high = np.full(len(w), np.inf)
+    low[placed] = (u[placed] - du[placed]) / (w[placed] + dw[placed])
+    high[placed] = (u[placed] + du[placed]) / (w[placed] - dw[placed])
+    low, high = low.reshape(-1, 3).max(axis=1), high.reshape(-1, 3).min(axis=1)  # per triangle
+
+    corners = co[verts[tris]].astype(np.float64)  # (n_tris, 3, 3)
+    double_area = np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0],
+                                          corners[:, 2] - corners[:, 0]), axis=1)
+    longest = w.reshape(-1, 3).max(axis=1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        wide = np.nonzero(double_area / np.where(longest > 0.0, longest, np.inf)
+                          * texels_per_unit >= 1.0)[0]
+    if len(wide):
+        c, t = corners[wide], uv[tris[wide]]
+        centred = c - c.mean(axis=1, keepdims=True)
+        _, width, frame = np.linalg.svd(centred, full_matrices=False)
+        plane = centred @ frame[:, :2].transpose(0, 2, 1)  # (n, 3, 2) in the triangle's plane
+        s = np.linalg.svd(np.linalg.pinv(plane) @ (t - t.mean(axis=1, keepdims=True)),
+                          compute_uv=False)  # (n, 2), largest first
+        e_co = math.sqrt(3.0) / 2.0 * F32_EPS * np.abs(c).max(axis=(1, 2))
+        e_uv = math.sqrt(2.0) / 2.0 * F32_EPS * np.abs(t).max(axis=(1, 2))
+        d = math.sqrt(3.0) * (e_uv + e_co * s[:, 0]) / width[:, 1]  # wide, so width > 0
+        low[wide] = np.maximum(low[wide], s[:, 0] - d)
+        high[wide] = np.minimum(high[wide], s[:, 1] + d)
+
+    out = np.empty((n_polygons, 2))
+    out[:, 0], out[:, 1] = -np.inf, np.inf
+    np.maximum.at(out[:, 0], tri_poly, low)
+    np.minimum.at(out[:, 1], tri_poly, high)
+    return out
+
+
+def needle_polygons(co: np.ndarray, verts: np.ndarray, tris: np.ndarray, tri_poly: np.ndarray,
+                    n_polygons: int) -> np.ndarray:
+    """(n_polygons,): whether each polygon holds a loop triangle (`tris`, (n, 3) loop indices,
+    and `tri_poly`, each one's polygon) with an angle outside `SOLVER_ANGLES`."""
+    corners = co[verts[tris]].astype(np.float64)
+    a, b = np.roll(corners, -1, axis=1) - corners, np.roll(corners, 1, axis=1) - corners
+    angle = np.arctan2(np.linalg.norm(np.cross(a, b), axis=2), (a * b).sum(axis=2))
+    low, high = SOLVER_ANGLES
+    out = np.zeros(n_polygons, dtype=bool)
+    out[tri_poly[((angle < low) | (angle > high)).any(axis=1)]] = True
+    return out
+
+
 def unfold_fault(uv: np.ndarray, verts: np.ndarray, nxt: np.ndarray, signed: np.ndarray,
                  faces: np.ndarray, loops: np.ndarray, seen: np.ndarray, areas: np.ndarray,
-                 cut: set[tuple[int, int]]) -> str | None:
+                 scales: np.ndarray, cut: set[tuple[int, int]]) -> str | None:
     """Why the unwrap of one region (its polygons `faces` and their `loops`, as indices) is not
-    fit for a lightmap, or None. `verts`, `nxt` and `signed` describe the whole mesh and are read
-    once per mesh by the caller, so this costs only the region's own size. Three tests, none with
-    a chosen limit:
+    fit for a lightmap, or None. `verts`, `nxt`, `signed` and `scales` (`stretch_scales`) describe
+    the whole mesh and are read once per mesh by the caller, so this costs only the region's own
+    size. Three tests, none with a chosen limit:
 
     - a fold: a polygon whose UV winds against the region's (it lies over its neighbours), or a
       seen polygon with no UV area (its light has nowhere to go);
     - a crossing: two edges of the region's UV outline cross. With no fold and an outline that
       does not cross itself, the map is one to one, so no two points share a texel;
-    - stretch: among its seen polygons, the largest UV area per world area over the smallest
-      exceeds `SMART_STRETCH`, the most Smart UV Project allows. The region's own unwrap is kept
-      only when it is no less even than the fallback.
+    - stretch: over its seen polygons, the largest UV length per world length over the
+      smallest (`stretch_scales`: each loop triangle's edges, and every direction inside a
+      triangle at least one shipped texel wide) exceeds `SMART_STRETCH`, the most Smart UV
+      Project allows. A texel grid is fine enough or not along a direction, so evenness is a
+      matter of length, not area. The region's own unwrap is kept only when it is no less even
+      than the fallback. An angle-keeping unwrap scales both directions of a polygon alike, so
+      its area spread is the square of its length spread: judged by area, it would be held to
+      the square root of the limit.
     """
     mine = signed[faces]
     wind = np.sign(mine.sum())
     lit = faces[seen[faces] & (areas[faces] > 0)]
     if wind == 0 or (mine * wind < 0).any() or (signed[lit] == 0).any():
         return "a fold"
-    ratio = np.abs(signed[lit]) / areas[lit]
-    if ratio.max() > SMART_STRETCH * ratio.min():
+    if scales[lit, 0].max() > SMART_STRETCH * scales[lit, 1].min():
         return "stretch"
     a, b = verts[loops], verts[nxt[loops]]
     keys = np.stack([np.minimum(a, b), np.maximum(a, b)], axis=1)
@@ -630,22 +1219,54 @@ def unfold_fault(uv: np.ndarray, verts: np.ndarray, nxt: np.ndarray, signed: np.
     return None
 
 
-def unwrap_regions(targets: list) -> dict[str, tuple[bpy.types.Object, np.ndarray]]:
+def laid_by_hand(co: np.ndarray, verts: np.ndarray, tris: np.ndarray, seen: np.ndarray,
+                 areas: np.ndarray, texels_per_unit: float, cut: set[tuple[int, int]]
+                 ) -> np.ndarray | None:
+    """One region laid polygon by polygon (`strips.unroll`) and judged by `unfold_fault`: each
+    loop's UV, or None when it cannot be laid or is not fit for a lightmap either. Every array is
+    the region's own, so the cost follows the region and not the mesh: `verts` holds each of its
+    loops' vertex, polygon by polygon; `tris` its polygons' loop triangles, one (n, 3) array of
+    places in `verts` for each; `seen` and `areas` are per polygon, and `co` the mesh's vertices
+    (only those `verts` names are read)."""
+    per_poly = np.array([len(t) for t in tris])
+    ends = np.cumsum(per_poly + 2)  # a polygon of k corners has k - 2 loop triangles
+    starts = ends - per_poly - 2
+    uv = unroll(co, verts, [np.arange(a, b) for a, b in zip(starts, ends, strict=True)], cut)
+    if uv is None:
+        return None
+    loops, polygons = np.arange(len(verts)), np.arange(len(tris))
+    nxt = loops + 1
+    nxt[ends - 1] = starts
+    scales = stretch_scales(co, uv, verts, np.concatenate(tris),
+                            np.repeat(polygons, per_poly), len(tris), texels_per_unit)
+    signed = signed_uv_areas(uv, nxt, np.repeat(polygons, per_poly + 2))
+    fault = unfold_fault(uv, verts, nxt, signed, polygons, loops, seen, areas, scales, cut)
+    return None if fault else uv
+
+
+def unwrap_regions(targets: list, shows: Callable[[Any, np.ndarray], np.ndarray]
+                   ) -> dict[str, tuple[bpy.types.Object, np.ndarray]]:
     """Unwrap each target's smooth stand-in (`smooth_proxy`) region by region. Returns, per
-    object name, its stand-in (lightmap UV written) and its polygons' regions. The stand-ins stay
+    object name, its stand-in (lightmap UV written), its polygons' regions and each region's
+    shape. The stand-ins stay
     for the packing: Pack Islands finds islands through shared vertices, and only the stand-in
     shares a vertex across a split the first UV set or the import made inside a smooth region.
-    `smooth_regions` names its regions' shapes. Disks are unwrapped whole, angle based. A tube
+    `smooth_regions` names its regions' shapes, with `shows(object, faces)` (a `Shows`) weighing
+    each face of a tube or a torus. Disks are unwrapped whole, angle based. A tube
     first gets its one lengthwise cut marked as a seam, so it unrolls into one strip as wide as
-    its circumference, as a label peels off a can. A region of another shape, and an unwrap
-    `unfold_fault` refuses, falls back to Smart UV Project of its seen polygons, as every object
-    had before. Regions no camera sees are left for `collapse_unseen`."""
-    work = []  # (object, seen, proxy, region, shapes, cut edges as vertex pairs)
-    for ob, flags, _ in targets:
+    its circumference, as a label peels off a can. A torus first gets its two cuts, round it and
+    along it, marked as seams: cut round, it is a tube, and cut along, that tube unrolls. A region
+    whose unwrap `unfold_fault` refuses and that holds a needle (`needle_polygons`), which
+    Blender's solver cannot hold, is laid polygon by polygon instead (`strips.unroll`) and judged
+    by the same test (`laid_by_hand`). A region of another shape, and an unwrap refused still,
+    falls back to Smart UV Project of its seen polygons, as every object had before. Regions no
+    camera sees are left for `collapse_unseen`."""
+    work = []  # (object, seen, proxy, region, shapes, cut edges as vertex pairs, px per unit)
+    for ob, flags, ppu in targets:
         proxy = smooth_proxy(ob)
         bm = bmesh.new()
         bm.from_mesh(proxy.data)
-        region, shapes, cuts = smooth_regions(bm, flags)
+        region, shapes, cuts = smooth_regions(bm, flags, lambda faces, ob=ob: shows(ob, faces))
         bm.edges.ensure_lookup_table()
         seam = np.zeros(len(proxy.data.edges), dtype=bool)
         pairs = set()
@@ -656,7 +1277,7 @@ def unwrap_regions(targets: list) -> dict[str, tuple[bpy.types.Object, np.ndarra
                 pairs.add((min(a, b), max(a, b)))
         bm.free()
         proxy.data.edges.foreach_set("use_seam", seam)
-        work.append((ob, flags, proxy, region, shapes, pairs))
+        work.append((ob, flags, proxy, region, shapes, pairs, ppu))
     proxies = [w[2] for w in work]
 
     def unwrap_selected(select: list[np.ndarray], op) -> None:
@@ -672,10 +1293,10 @@ def unwrap_regions(targets: list) -> dict[str, tuple[bpy.types.Object, np.ndarra
     def having(region: np.ndarray, shapes: list[str], keep) -> np.ndarray:
         return np.isin(region, [r for r, s in enumerate(shapes) if keep(s)])
 
-    unwrap_selected([having(w[3], w[4], lambda s: s in (DISK, TUBE)) for w in work],
+    unwrap_selected([having(w[3], w[4], lambda s: s in OWN_UNWRAP) for w in work],
                     lambda: bpy.ops.uv.unwrap(method="ANGLE_BASED", fill_holes=True,
                                               correct_aspect=True, margin=0.0))
-    for _ob, flags, proxy, region, shapes, pairs in work:
+    for _ob, flags, proxy, region, shapes, pairs, ppu in work:
         uv = read_uv(proxy)
         areas = world_areas(proxy)
         me = proxy.data
@@ -684,26 +1305,274 @@ def unwrap_regions(targets: list) -> dict[str, tuple[bpy.types.Object, np.ndarra
         me.loops.foreach_get("vertex_index", verts)
         nxt = next_loops(me)
         signed = signed_uv_areas(uv, nxt, loop_poly)
+        co = np.empty(len(me.vertices) * 3, dtype=np.float32)
+        me.vertices.foreach_get("co", co)
+        tris = np.empty(len(me.loop_triangles) * 3, dtype=np.int64)
+        me.loop_triangles.foreach_get("loops", tris)
+        tri_poly = np.empty(len(me.loop_triangles), dtype=np.int64)
+        me.loop_triangles.foreach_get("polygon_index", tri_poly)
+        # `ppu` is pixels a project unit at the doubled size: half that is shipped texels
+        texels = ppu / 2.0 * proxy.matrix_world.to_scale()[0]
+        scales = stretch_scales(co.reshape(-1, 3), uv, verts, tris.reshape(-1, 3), tri_poly,
+                                len(me.polygons), texels)
         faces_of, loops_of = members(region), members(region[loop_poly])
+        needles = needle_polygons(co.reshape(-1, 3), verts, tris.reshape(-1, 3), tri_poly,
+                                  len(me.polygons))
+        tris_of = members(tri_poly)  # each polygon's loop triangles
+        relaid = False
         for r, shape in enumerate(shapes):
-            if shape in (DISK, TUBE):
+            if shape in OWN_UNWRAP:
                 fault = unfold_fault(uv, verts, nxt, signed, faces_of[r], loops_of[r], flags,
-                                     areas, pairs)
+                                     areas, scales, pairs)
+                if fault and needles[faces_of[r]].any():
+                    faces, loops = faces_of[r], loops_of[r]  # ascending: polygon by polygon
+                    # each polygon's loop triangles, its corners as places in `loops`
+                    own = [np.searchsorted(loops, tris.reshape(-1, 3)[tris_of[f]]) for f in faces]
+                    laid = laid_by_hand(co.reshape(-1, 3), verts[loops], own, flags[faces],
+                                        areas[faces], texels, pairs)
+                    if laid is not None:
+                        uv[loops] = laid
+                        fault, relaid = None, True
                 if fault:
                     shapes[r] = f"{FALLBACK}: the {shape} unwrap has {fault}"
+        if relaid:
+            write_uv(proxy, uv)
     unwrap_selected([w[1] & having(w[3], w[4], lambda s: s.startswith(FALLBACK)) for w in work],
                     lambda: bpy.ops.uv.smart_project(
                         angle_limit=SMART_ANGLE, island_margin=0.0, area_weight=0.0,
                         correct_aspect=True, scale_to_bounds=False))
     out = {}
-    for ob, _flags, proxy, region, shapes, _ in work:
-        out[ob.name] = (proxy, region)
+    for ob, _flags, proxy, region, shapes, _, _ in work:
+        out[ob.name] = (proxy, region, shapes)
         counts: dict[str, int] = {}
         for shape in shapes:
             counts[shape] = counts.get(shape, 0) + 1
-        print(f"REGIONS {ob.name}: " + "; ".join(f"{s} {n}" for s, n in sorted(counts.items())),
-              flush=True)
+        runner.report(f"REGIONS {ob.name}: "
+                      + "; ".join(f"{s} {n}" for s, n in sorted(counts.items())))
     return out
+
+
+# A ring's points lie within this many pixels (at the doubled size) of one circle for its tube to
+# count as a turned band. Half a pixel: putting each point on its ring's row then moves it by less
+# than half the spacing of the pixels the bake renders, so the light map cannot tell the band from
+# the one laid before. A faceted lathe's own rings pass with room to spare: a facet's chord falls
+# inside its circle by r (1 - cos(pi / n)), 46 um on a 0.14 m shade of 120 facets, 0.02 px at
+# 512 px a metre.
+ROW_PX = 0.5
+
+
+def region_rings(points: np.ndarray, border: list[np.ndarray], reach: float):
+    """A tube region's axis and rings, from its two border loops (`border`, vertex indices into
+    `points`, world positions). The axis is normal to both loops' planes, through their centres.
+    Returns (centre, axis, each point's height along the axis, its distance from the axis, its
+    ring) or a reason it is no turned band. Two points are on one ring when their heights differ
+    by less than what float32 storage can move two points `reach` from the origin, each coordinate
+    by half a unit in its last place: `F32_EPS x reach x sqrt(3)`."""
+    if len(border) != 2 or min(len(b) for b in border) < 3:
+        return "its border is not two loops"
+    normals, centres = [], []
+    for loop in border:
+        q = points[loop]
+        mid = q.mean(axis=0)
+        _, _, vt = np.linalg.svd(q - mid)
+        n = vt[2]
+        e1 = vt[0]
+        e2 = np.cross(n, e1)
+        x, y = (q - mid) @ e1, (q - mid) @ e2
+        a = np.c_[2 * x, 2 * y, np.ones(len(q))]
+        cx, cy, _ = np.linalg.lstsq(a, x * x + y * y, rcond=None)[0]
+        normals.append(n)
+        centres.append(mid + cx * e1 + cy * e2)
+    if normals[0] @ normals[1] < 0:
+        normals[1] = -normals[1]
+    axis = normals[0] + normals[1]
+    axis /= np.linalg.norm(axis)
+    centre = centres[0]
+    rel = points - centre
+    height = rel @ axis
+    radius = np.linalg.norm(rel - np.outer(height, axis), axis=1)
+    tol = F32_EPS * reach * math.sqrt(3.0)
+    order = np.argsort(height)
+    ring = np.empty(len(points), dtype=np.int64)
+    ring[order] = np.concatenate([[0], np.cumsum(np.diff(height[order]) > tol)])
+    for loop in border:
+        if len(np.unique(ring[loop])) != 1:
+            return "a border loop does not lie square to one axis"
+    if ring[border[0][0]] == ring[border[1][0]]:
+        return "its two border loops lie at one height (a flat ring)"
+    return centre, axis, height, radius, ring
+
+
+def lay_rows(name: str, proxy, region: np.ndarray, shapes: list[str], px: np.ndarray,
+             ppu: float, seen: np.ndarray) -> None:
+    """Lay each tube region of `proxy` that is a turned band straight, in place in `px` (each
+    loop's pixel UV): a ring round the axis becomes one texel row. Prints, per tube, `ROWS
+    <object> region <r>: laid straight, <n> rings, area x<a>, inner ring x<g>` or `ROWS <object>
+    region <r>: left as unrolled: <reason>`.
+
+    Why: the angle-based unwrap unrolls a cone's face into an annular sector, so a ring (a level
+    edge, such as the line where a tape sits on a lampshade) is an arc that crosses the texel rows
+    at every slant but one. A light change sharper than a texel along that line (a contact shadow)
+    then steps from row to row, and the bilinear lookup draws it as a row of beads. Laid straight,
+    the ring lies on one row and the line is even.
+
+    A turned band: a tube whose two border loops lie square to one axis, and whose every ring
+    (points at one height along that axis, `region_rings`) lies within `ROW_PX` of one circle
+    round it. Laid straight: v is the length along the profile (ring to ring, in order of
+    height), so lengths along the profile keep their density; u is the angle round the axis
+    times the radius of the largest ring a `seen` polygon touches, so no seen ring gets fewer
+    texels than its density asks, and a smaller one gets more, by the radii's ratio (`inner ring
+    x`). A larger ring no camera sees does not count: its polygons take no room, and it would
+    widen the seen ones for nothing. Both printed numbers are of the seen polygons. A plain cone
+    that runs close to its apex grows toward twice the sector's area; a band with a narrow neck
+    can grow more. `SMART_STRETCH` does not bound this: that limit keeps a texel grid from being
+    too coarse along one direction, and here every seen direction has at least the density asked.
+    A cylinder's face is a rectangle either way, and only the packer's turn can change it. The angle is counted from the tube's lengthwise cut
+    without crossing it (polygons are walked through edges that are not seams), so the strip
+    opens where the unwrap opened it. The old layout is kept when any polygon would flip.
+
+    Left as the unwrap made it: a band whose rings are too far from round (a contact edge that
+    cuts across the flat facets of a coarse lathe lies on their chords, not on the circle), which
+    prints its reason; and a band open along its length (half a cylinder), whose region is a disk
+    and not a tube, which prints nothing."""
+    me = proxy.data
+    mw = np.array(proxy.matrix_world)
+    co = np.empty(len(me.vertices) * 3, dtype=np.float64)
+    me.vertices.foreach_get("co", co)
+    world = co.reshape(-1, 3) @ mw[:3, :3].T + mw[:3, 3]
+    loop_vert = np.empty(len(me.loops), dtype=np.int64)
+    me.loops.foreach_get("vertex_index", loop_vert)
+    loop_edge = np.empty(len(me.loops), dtype=np.int64)
+    me.loops.foreach_get("edge_index", loop_edge)
+    loop_poly = poly_loops(me)
+    nxt = next_loops(me)
+    seam = np.empty(len(me.edges), dtype=bool)
+    me.edges.foreach_get("use_seam", seam)
+    edge_verts = np.empty(len(me.edges) * 2, dtype=np.int64)
+    me.edges.foreach_get("vertices", edge_verts)
+    edge_verts = edge_verts.reshape(-1, 2)
+    for r, shape in enumerate(shapes):
+        if shape != TUBE:
+            continue
+        polys = np.nonzero(region == r)[0]
+        loops = np.nonzero(region[loop_poly] == r)[0]
+        verts = np.unique(loop_vert[loops])
+        # the region's border: edges one of its polygons uses (a seam edge is used twice)
+        uses = np.bincount(loop_edge[loops], minlength=len(me.edges))
+        border_edges = np.nonzero(uses == 1)[0]
+        border = []
+        links: dict[int, list[int]] = {}
+        for a, b in edge_verts[border_edges]:
+            links.setdefault(int(a), []).append(int(b))
+            links.setdefault(int(b), []).append(int(a))
+        left = set(links)
+        while left:
+            start = left.pop()
+            chain, stack = [start], [start]
+            while stack:
+                for nb in links[stack.pop()]:
+                    if nb in left:
+                        left.discard(nb)
+                        chain.append(nb)
+                        stack.append(nb)
+            border.append(np.array(chain))
+        reach = float(np.abs(world[verts]).max())
+        found = region_rings(world, border, reach)
+        if isinstance(found, str):
+            runner.report(f"ROWS {name} region {r}: left as unrolled: {found}")
+            continue
+        centre, axis, height, radius, ring = found
+        rings = np.unique(ring[verts])
+        spread = max(float(np.ptp(radius[verts][ring[verts] == k])) for k in rings) * ppu
+        if spread > ROW_PX:
+            runner.report(f"ROWS {name} region {r}: left as unrolled: a ring lies {spread:.2f} px off "
+                          f"one circle (over {ROW_PX})")
+            continue
+        # angle round the axis, walked from polygon to polygon through edges that are not seams
+        e1 = np.cross(axis, [1.0, 0.0, 0.0])
+        if np.linalg.norm(e1) < 0.5:
+            e1 = np.cross(axis, [0.0, 1.0, 0.0])
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(axis, e1)
+        rel = world - centre
+        angle = np.arctan2(rel @ e2, rel @ e1)
+        total = np.zeros((len(me.polygons), 3))
+        np.add.at(total, loop_poly[loops], world[loop_vert[loops]])
+        count = np.bincount(loop_poly[loops], minlength=len(me.polygons))
+        c_rel = total[polys] / count[polys][:, None] - centre
+        c_angle = dict(zip(polys.tolist(), np.arctan2(c_rel @ e2, c_rel @ e1).tolist(),
+                           strict=True))
+        by_edge: dict[int, list[int]] = {}
+        for lp in loops:
+            if not seam[loop_edge[lp]]:
+                by_edge.setdefault(int(loop_edge[lp]), []).append(int(loop_poly[lp]))
+        nbrs: dict[int, list[int]] = {}
+        for pair in by_edge.values():
+            for p in pair:
+                nbrs.setdefault(p, []).extend(q for q in pair if q != p)
+        walked = {int(polys[0]): c_angle[int(polys[0])]}
+        stack = [int(polys[0])]
+        while stack:
+            p = stack.pop()
+            for q in nbrs.get(p, []):
+                if q not in walked:
+                    walked[q] = c_angle[q] + 2 * math.pi * round((walked[p] - c_angle[q])
+                                                                 / (2 * math.pi))
+                    stack.append(q)
+        if len(walked) != len(polys):
+            runner.report(f"ROWS {name} region {r}: left as unrolled: its polygons do not join "
+                          "without crossing its cut")
+            continue
+        own = np.array([walked[int(p)] for p in loop_poly[loops]])
+        theta = angle[loop_vert[loops]]
+        theta = theta + 2 * math.pi * np.round((own - theta) / (2 * math.pi))
+        # length along the profile, ring to ring in order of height
+        profile = np.array([[radius[verts][ring[verts] == k].mean(),
+                             height[verts][ring[verts] == k].mean()] for k in rings])
+        along = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(profile, axis=0),
+                                                                axis=1))])
+        at = dict(zip(rings.tolist(), along.tolist(), strict=True))
+        v = np.array([at[int(k)] for k in ring[loop_vert[loops]]])
+        lit = np.isin(rings, ring[loop_vert[loops[seen[loop_poly[loops]]]]])
+        big, small = float(profile[lit, 0].max()), float(profile[lit, 0].min())
+        old = px[loops].copy()
+        before = signed_uv_areas(px, nxt, loop_poly)[polys]
+        laid = None
+        for sign in (1.0, -1.0):
+            px[loops] = np.c_[sign * theta * big, v] * ppu
+            after = signed_uv_areas(px, nxt, loop_poly)[polys]
+            if (np.sign(after) == np.sign(before)).all():
+                laid = after
+                break
+        if laid is None:
+            px[loops] = old
+            runner.report(f"ROWS {name} region {r}: left as unrolled: a polygon would flip")
+            continue
+        grow = np.abs(laid[seen[polys]]).sum() / np.abs(before[seen[polys]]).sum()
+        runner.report(f"ROWS {name} region {r}: laid straight, {len(rings)} rings, area x{grow:.3f}, "
+                      f"inner ring x{big / max(small, 1e-12):.3f}")
+
+
+def print_strips(report: dict[str, dict]) -> None:
+    """Print what the strip layout did, per placement: `STRIPS <placement>: <n> bands, <n>
+    stretched, <n> widened`; `STRIPS <placement>: <n> flat specks laid as one point (...)` when it
+    laid any (`bake_strips.stretch_island`); then one `STRIPS <placement>: not laid: <what>` for
+    each island it could not lay."""
+    total: dict[str, collections.Counter] = {}
+    for name, one in report.items():
+        placement = name.rsplit("/", 1)[0]
+        count = total.setdefault(placement, collections.Counter())
+        for kind in ("bands", "stretched", "widened", "flat"):
+            count[kind] += one[kind]
+    for placement, count in total.items():
+        runner.report(f"STRIPS {placement}: {count['bands']} bands, "
+                      f"{count['stretched']} stretched, {count['widened']} widened")
+        if count["flat"]:
+            runner.report(f"STRIPS {placement}: {count['flat']} flat specks laid as one point (no "
+                          "width beyond float noise; no light)")
+    for name, one in report.items():
+        for what in one["not_laid"]:
+            runner.report(f"STRIPS {name.rsplit('/', 1)[0]}: not laid: {what}")
 
 
 def unwrap(spec: dict, still: dict[str, list], seen: dict[str, np.ndarray]) -> tuple[int, dict]:
@@ -724,9 +1593,12 @@ def unwrap(spec: dict, still: dict[str, list], seen: dict[str, np.ndarray]) -> t
         # polygons keep that until the last step collapses them.
         layer = ob.data.uv_layers.new(name=LIGHTMAP, do_init=True)
         ob.data.uv_layers.active = layer
-    work = unwrap_regions(targets)
-    stand = {name: proxy for name, (proxy, _) in work.items()}
-    regions = {name: region for name, (_, region) in work.items()}
+    if "shows" in spec.get("skip", []):  # a test hook: every seen face shows one, as flags
+        work = unwrap_regions(targets, lambda ob, faces: np.ones(len(faces)))
+    else:
+        work = unwrap_regions(targets, Shows(spec, still))
+    stand = {name: proxy for name, (proxy, _, _) in work.items()}
+    regions = {name: region for name, (_, region, _) in work.items()}
     proxies = list(stand.values())
 
     # Scale each smooth region's islands to its object's density, in pixels at the doubled size.
@@ -749,6 +1621,11 @@ def unwrap(spec: dict, still: dict[str, list], seen: dict[str, np.ndarray]) -> t
         factor[lit] = ppu * np.sqrt(world[lit] / raw[lit])
         pixels[ob.name] = uv * factor[region][:, None]
         loop_polys[ob.name] = loop_poly
+    for ob, flags, ppu in targets:
+        _, region, shapes = work[ob.name]
+        lay_rows(ob.name, stand[ob.name], region, shapes, pixels[ob.name], ppu, flags)
+    if "strips" not in spec.get("skip", []):
+        print_strips(lay_strips(targets, stand, pixels, loop_polys, strip_texels()))
     wanted = sum(uv_area(pixels[ob.name], loop_polys[ob.name], flags) for ob, flags, _ in targets)
     for ob, flags, _ in targets:
         collapse_unseen(stand[ob.name], flags, loop_polys[ob.name])
@@ -770,7 +1647,14 @@ def unwrap(spec: dict, still: dict[str, list], seen: dict[str, np.ndarray]) -> t
             uv = read_uv(stand[ob.name])
             sel = flags[loop_polys[ob.name]]
             packed_area += uv_area(uv, loop_polys[ob.name], flags) * size2 ** 2
-            if sel.any() and (uv[sel].min() < -FIT_TOL or uv[sel].max() > 1 + FIT_TOL):
+            # `phase_error` refuses a covered texel in the doubled picture's first or last row or
+            # column, and a texel is covered when its centre lies in a seen triangle. Those
+            # texels' centres are half a pixel in from the edge (at 0.5 / size2 and 1 - 0.5 / size2
+            # of the side, in doubled pixels), so every seen UV must keep clear of them, by
+            # `FIT_TOL`. The packer's margin is not relied on: it is between islands, and an island
+            # that fills the atlas (a long strip) ends flush with the far edge.
+            edge = 0.5 / size2
+            if sel.any() and (uv[sel].min() < edge + FIT_TOL or uv[sel].max() > 1 - edge - FIT_TOL):
                 fits = False
         if abs(packed_area - wanted) > DENSITY_TOL * wanted:
             raise ManifestError(f"packing changed the islands' area from {wanted:.1f} to "
@@ -787,6 +1671,30 @@ def unwrap(spec: dict, still: dict[str, list], seen: dict[str, np.ndarray]) -> t
     print(f"UNWRAP atlas {size} px square, packed at {size2} px; {len(targets)} objects, "
           f"{wanted:.0f} px squared of islands", flush=True)
     return size, channel
+
+
+def refuse_overlaps(channel: dict, seen: dict[str, np.ndarray], size: int) -> None:
+    """Stop the bake before any light when the packed islands share a texel of the shipped
+    picture, by the gate's own check (`lightmap_overlap`), which would fail the finished bake."""
+    uv, positions, normals = {}, {}, {}
+    for name in channel:
+        me = bpy.data.objects[name].data
+        me.calc_loop_triangles()
+        tris = np.array([t.loops for t in me.loop_triangles if seen[name][t.polygon_index]])
+        verts = np.empty(len(me.loops), dtype=np.int64)
+        me.loops.foreach_get("vertex_index", verts)
+        co = np.empty(len(me.vertices) * 3, dtype=np.float32)
+        me.vertices.foreach_get("co", co)
+        at = read_uv(bpy.data.objects[name])
+        uv[name] = np.stack([at[:, 0], 1.0 - at[:, 1]], axis=1)[tris]  # v from the top, as shipped
+        positions[name] = co.reshape(-1, 3).astype(np.float64)[verts[tris]]
+        normals[name] = compared_normals(me)[tris].astype(np.float64)
+    packed = BakeData(mode="", layers={}, uv=uv, positions=positions, normals=normals, size=size,
+                      unseen=frozenset(), files=frozenset())
+    found = overlap_findings(packed)
+    if found:
+        raise ManifestError("the unwrap laid lightmap islands over each other, so no light was "
+                            "baked: " + "; ".join(f"{f.item}: {f.detail}" for f in found))
 
 
 # --- bake -----------------------------------------------------------------------------------
@@ -814,15 +1722,15 @@ def set_world(halves: set) -> None:
 
 
 def texel_masks(still: dict[str, list], seen: dict[str, np.ndarray], size2: int) -> dict:
-    """For each placement, a (size2, size2) bool array (row 0 at the bottom, as Blender's
-    pixels): the texels whose centre lies in a seen lightmap triangle of that placement. The
-    collapsed unseen triangles and the empty atlas are outside it."""
+    """For each seen part (`<placement>/<part>`), a (size2, size2) bool array (row 0 at the
+    bottom, as Blender's pixels): the texels whose centre lies in a seen lightmap triangle of that
+    part. The collapsed unseen triangles and the empty atlas are outside it."""
     masks = {}
-    for pid, obs in still.items():
-        mask = np.zeros((size2, size2), dtype=bool)
+    for obs in still.values():
         for ob in obs:
             if LIGHTMAP not in ob.data.uv_layers or not seen[ob.name].any():
                 continue
+            mask = np.zeros((size2, size2), dtype=bool)
             me = ob.data
             me.calc_loop_triangles()
             uv = read_uv(ob) * size2
@@ -841,8 +1749,31 @@ def texel_masks(still: dict[str, list], seen: dict[str, np.ndarray], size2: int)
                 w1 = ((c[1] - a[1]) * (gx - c[0]) + (a[0] - c[0]) * (gy - c[1])) / det
                 inside = (w0 >= -INSIDE_EPS) & (w1 >= -INSIDE_EPS) & (1 - w0 - w1 >= -INSIDE_EPS)
                 mask[y0:y1 + 1, x0:x1 + 1] |= inside
-        masks[pid] = mask
+            masks[ob.name] = mask
     return masks
+
+
+def left_out_parts(spec: dict, still: dict[str, list], seen: dict[str, np.ndarray]) -> dict:
+    """{part: why} for each seen still part on which no pixel shows its light map: the checks'
+    own rule (`bake_data.hidden_reason`), fed the materials of the part's node in the pack .glb
+    the piece was imported from (`<piece>/<part>`), as glTF JSON. Their texels are left out of
+    their placement's `noise` and `error` (`bake_grid.judged_masks`)."""
+    packs: dict[str, dict] = {}
+    out = {}
+    for p in spec["placements"]:
+        if p["id"] not in still:
+            continue
+        if p["glb"] not in packs:
+            packs[p["glb"]] = gltf_node_materials(read_glb_json(Path(p["glb"])))
+        nodes = packs[p["glb"]]
+        for ob in still[p["id"]]:
+            if not seen[ob.name].any():
+                continue
+            part = ob.name[len(p["id"]) + 1:]
+            why = hidden_reason(nodes.get(f"{p['piece']}/{part}"))
+            if why is not None:
+                out[ob.name] = why
+    return out
 
 
 def prepare_materials(objs: list, image) -> tuple[list, list]:
@@ -875,11 +1806,141 @@ def restore_materials(nodes: list, temps: list) -> None:
         bpy.data.materials.remove(mat)
 
 
+NORMAL_INPUTS = ("Normal", "Coat Normal")  # a shader's inputs that take the surface normal
+
+
+def unlink_normals(objs: list) -> list[tuple]:
+    """Cut every link into a shader node's `Normal` and `Coat Normal` input, on each material of
+    `objs` once, so the bake holds light on the mesh's own normal: the light map is far too
+    coarse to hold a pattern's bumps. Returns `(node_tree, from_socket, to_socket)` for each cut
+    link, for `relink_normals`."""
+    cut, done = [], set()
+    for ob in objs:
+        for slot in ob.material_slots:
+            mat = slot.material
+            if mat is None or mat.name in done or not mat.use_nodes:
+                continue
+            done.add(mat.name)
+            tree = mat.node_tree
+            for link in list(tree.links):
+                if link.to_socket.name in NORMAL_INPUTS and link.to_node.type not in (
+                        "NORMAL_MAP", "BUMP"):
+                    cut.append((tree, link.from_socket, link.to_socket))
+                    tree.links.remove(link)
+    return cut
+
+
+def relink_normals(cut: list) -> None:
+    """Put back the links `unlink_normals` cut."""
+    for tree, source, target in cut:
+        tree.links.new(source, target)
+
+
 def select_only(objs: list) -> None:
     bpy.ops.object.select_all(action="DESELECT")
     for ob in objs:
         ob.select_set(True)
     bpy.context.view_layer.objects.active = objs[0]
+
+
+def use_device(want: str) -> str:
+    """Point Cycles at `want`, "GPU" or "CPU". "GPU" enables every device of the first backend in
+    `GPU_BACKENDS` that Blender finds; with none, the bake runs on the CPU. The CPU uses all its
+    cores: the thread count does not change the picture (4 and 12 threads gave the same pixels).
+    Returns what is used: a backend's name or "CPU"."""
+    scene = bpy.context.scene
+    scene.cycles.device = "CPU"
+    scene.render.threads_mode = "AUTO"
+    if want != "GPU":
+        return "CPU"
+    prefs = bpy.context.preferences.addons["cycles"].preferences
+    for backend in GPU_BACKENDS:
+        try:
+            prefs.compute_device_type = backend
+        except TypeError:  # this Blender was built without the backend
+            continue
+        prefs.get_devices()
+        if any(d.type == backend for d in prefs.devices):
+            for d in prefs.devices:
+                d.use = d.type == backend
+            scene.cycles.device = "GPU"
+            return backend
+    prefs.compute_device_type = "NONE"
+    return "CPU"
+
+
+def glow_groups(lights: list[dict]) -> dict[str, frozenset[str]]:
+    """Each object name some light lists in `glow`, to the ids of those lights."""
+    groups: dict[str, set[str]] = {}
+    for li in lights:
+        for name in li["glow"]:
+            groups.setdefault(name, set()).add(li["id"])
+    return {name: frozenset(ids) for name, ids in groups.items()}
+
+
+def join_targets(objs: list, groups: Mapping[str, frozenset[str]]
+                 ) -> tuple[dict[frozenset[str], Any], dict[str, bool]]:
+    """One joined object per distinct set of light ids (an object no light names is in the
+    empty set), each a new mesh object holding copies of its `objs`, in world space, with their
+    evaluated meshes, materials and `LIGHTMAP` UV; the originals are hidden from render. Returns
+    the joined objects by set and the originals' `hide_render`, for `drop_joined`.
+
+    Blender's bake operator calls Cycles once per selected object, and each call syncs the whole
+    scene and works over every pixel of the image, the other objects' pixels too. Baking one
+    joined object makes that one call. Timed at test quality (729 objects, a 1672 px image, 32
+    samples, Metal): 783 s per object, 3.3 s joined, with the same picture. Each further joined
+    object costs one more call per seed, so objects join apart only where they must: Cycles light
+    linking is per object, and a glow part has to be linked out of its own light alone, so it
+    cannot share an object with a part that light must shadow."""
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    copies: dict[frozenset[str], list] = {}
+    for ob in objs:
+        me = bpy.data.meshes.new_from_object(ob.evaluated_get(depsgraph),
+                                             preserve_all_data_layers=True, depsgraph=depsgraph)
+        me.materials.clear()  # the materials the object shows, object-linked ones included
+        for slot in ob.material_slots:
+            me.materials.append(slot.material)
+        copy = bpy.data.objects.new(f"{ob.name}.bake", me)
+        copy.matrix_world = ob.matrix_world
+        bpy.context.scene.collection.objects.link(copy)
+        copies.setdefault(groups.get(ob.name, frozenset()), []).append(copy)
+    hidden = {ob.name: ob.hide_render for ob in objs}
+    for ob in objs:
+        ob.hide_render = True
+    joined = {}
+    for ids, group in copies.items():
+        select_only(group)
+        meshes = [copy.data for copy in group]
+        if len(group) > 1:
+            bpy.ops.object.join()
+        one = bpy.context.view_layer.objects.active
+        for me in meshes:  # the join keeps one; the others no longer belong to any object
+            if me.users == 0:
+                bpy.data.meshes.remove(me)
+        one.data.uv_layers.active = one.data.uv_layers[LIGHTMAP]
+        joined[ids] = one
+    return joined, hidden
+
+
+def drop_joined(joined: Mapping[frozenset[str], Any], hidden: dict) -> None:
+    for ob in joined.values():
+        me = ob.data
+        bpy.data.objects.remove(ob, do_unlink=True)
+        bpy.data.meshes.remove(me)
+    for name, value in hidden.items():
+        bpy.data.objects[name].hide_render = value
+
+
+def glow_targets(light: dict, joined: Mapping[frozenset[str], Any]) -> list:
+    """The objects a light shines through: each joined object whose set holds the light's id,
+    and each object named in its `glow` that still renders (no camera saw it, so it was not
+    joined). A name that is no object raises `ManifestError`."""
+    targets = [ob for ids, ob in joined.items() if light["id"] in ids]
+    for name in light["glow"]:
+        ob = glow_object(light, name)
+        if not ob.hide_render:
+            targets.append(ob)
+    return targets
 
 
 def bake_once(image, seed: int, samples: int) -> np.ndarray:
@@ -933,14 +1994,14 @@ def write_exr(path: Path, pic: np.ndarray) -> int:
     return path.stat().st_size
 
 
-def rms(values: np.ndarray, mask: np.ndarray) -> float:
-    return float(np.sqrt(np.mean(values[mask] ** 2))) if mask.any() else 0.0
-
-
 def bake_layers(spec: dict, still: dict[str, list], seen: dict[str, np.ndarray],
-                size: int) -> dict:
-    """Bake every layer and write its picture. Returns the `layers` record for bake.json.
-    `noise` is the RMS of (A - B) / 2 over a placement's seen (covered) texels, `error` the RMS
+                size: int, left_out: dict | None = None) -> tuple[dict, dict]:
+    """Bake every layer and write its picture; after each layer's bake, while its lights stand as
+    the bake set them, render each reflection point's picture (`bake_reflect.render`) with the
+    normal links put back, then cut them again. Returns the `layers` record for bake.json and
+    each point's pictures, {point: {layer: file}} (empty with no `reflections` in the spec).
+    `noise` is the RMS of (A - B) / 2 over a placement's seen (covered) texels, less those of the
+    parts in `left_out` (they show no pixel of their light map), `error` the RMS
     over the same texels and over the 4 phases of the 2 x 2 block grid of the picture shrunk at
     that phase and grown back by 2, minus the mean of A and B (`core.bake_grid.phase_error`);
     both at the doubled size. The shrink is covered-only, so `error` measures the picture's
@@ -951,92 +2012,201 @@ def bake_layers(spec: dict, still: dict[str, list], seen: dict[str, np.ndarray],
     out.mkdir(parents=True, exist_ok=True)
     size2 = 2 * size
     objs = [ob for obs in still.values() for ob in obs if seen[ob.name].any()]
-    masks = texel_masks(still, seen, size2)
-    covered = np.logical_or.reduce(list(masks.values()))  # every seen texel of the atlas
+    parts = texel_masks(still, seen, size2)
+    covered = np.logical_or.reduce(list(parts.values()))  # every seen texel of the atlas
+    # noise and error leave out the texels of a part that shows no light map; the picture is
+    # shrunk over `covered`, so its bytes do not change
+    masks = judged_masks(parts, left_out or {})
     values = spec.get("light_values", {})
     half = max(1, spec["samples"] // 2)
     if 2 * half != spec["samples"]:
-        print(f"BAKE samples: {2 * half} baked (two bakes of {half}); the stage asked for "
-              f"{spec['samples']}", flush=True)
+        runner.report(f"BAKE samples: {2 * half} baked (two bakes of {half}); the stage asked "
+                      f"for {spec['samples']}")
 
     scene.render.engine = "CYCLES"
-    scene.cycles.device = "CPU"
+    device = use_device(spec["device"])
+    runner.report(f"BAKE device {device}")
     scene.cycles.use_denoising = False
     scene.cycles.sample_clamp_direct = 0.0  # no clamp: a clamp would make light non-linear
     scene.cycles.sample_clamp_indirect = 0.0
     scene.cycles.use_adaptive_sampling = False
     scene.cycles.use_animated_seed = False
-    scene.render.threads_mode = "FIXED"
-    scene.render.threads = THREADS
     bake = scene.render.bake
     bake.use_selected_to_active = False
     bake.use_clear = True
     bake.margin_type = "EXTEND"
     bake.margin = BAKE_MARGIN_PX
     bake.use_pass_color = False  # light, not paint
-    bake.use_pass_direct = spec["mode"] == "full"
     bake.use_pass_indirect = True
 
     image = bpy.data.images.new("bake", size2, size2, float_buffer=True, alpha=False)
     image.colorspace_settings.name = "Non-Color"
     nodes, temps = prepare_materials(objs, image)
-    select_only(objs)
-    record = {}
-    for i, layer in enumerate(spec["layers"]):
-        lights = [li for li in spec["lights"] if li["layer"] == layer]
-        made = {li["id"]: make_light(li, values) for li in lights if li["kind"] != "hemisphere"}
-        set_world({li["sky_ground"] for li in lights if li["kind"] == "hemisphere"})
-        kind = {li["id"]: li["kind"] for li in lights}
-        used = {lid: {"kind": kind[lid], "color": [round(float(c), 6) for c in ob.data.color],
-                      "strength": float(ob.data.energy)} for lid, ob in made.items()}
-        bg = scene.world.node_tree.nodes["Background"]
-        for li in lights:
-            if li["kind"] == "hemisphere":  # the world, at full value in its own half
-                used[li["id"]] = {
-                    "kind": li["kind"],
-                    "color": [round(float(c), 6) for c in bg.inputs["Color"].default_value[:3]],
-                    "strength": float(bg.inputs["Strength"].default_value),
-                    "half": li["sky_ground"]}
-        seeds = [spec["seed"] + 2 * i, spec["seed"] + 2 * i + 1]
-        a = bake_once(image, seeds[0], half)
-        b = bake_once(image, seeds[1], half)
-        mean = (a + b) / 2
-        small, filled = shrink_covered(mean, covered)
-        shipped = dilate(small, filled, DILATE_PX).astype(np.float16).astype(np.float32)
-        noise = {pid: rms((a - b) / 2, mask) for pid, mask in masks.items() if mask.any()}
-        error = phase_error(mean, covered, masks)  # the 4 grid phases' RMS (core/bake_grid.py)
-        nbytes = write_exr(out / f"{layer}.exr", shipped)
-        print(f"PICTURE {layer}.exr {nbytes} bytes ({size} px square)", flush=True)
-        record[layer] = {"lights": [li["id"] for li in lights], "picture": f"{layer}.exr",
-                         "seed": seeds[0], "noise": noise, "error": error,
-                         "baked_lights": used}
-        for ob in made.values():
-            data = ob.data
-            bpy.data.objects.remove(ob)
-            bpy.data.lights.remove(data)
-        bpy.data.worlds.remove(scene.world)
-        scene.world = None
+    cutting = "normals" not in spec.get("skip", [])
+    cut = unlink_normals(objs) if cutting else []
+    points = spec.get("reflections", [])
+    pictures: dict[str, dict[str, str]] = {p["id"]: {} for p in points}
+    try:
+        joined, hidden = join_targets(objs, glow_groups(spec["lights"]))
+        select_only(list(joined.values()))
+        record = {}
+        for i, layer in enumerate(spec["layers"]):
+            # the direct pass: every layer of a `full` stage, and an `indirect` stage's `full_layers`
+            bake.use_pass_direct = spec["mode"] == "full" or layer in spec["full_layers"]
+            lights = [li for li in spec["lights"] if li["layer"] == layer]
+            made = {li["id"]: make_light(li, values) for li in lights if li["kind"] != "hemisphere"}
+            linked = []
+            for li in lights:
+                if li["id"] in made:
+                    linked += link_glow(made[li["id"]], glow_targets(li, joined))
+            set_world({li["sky_ground"] for li in lights if li["kind"] == "hemisphere"})
+            kind = {li["id"]: li["kind"] for li in lights}
+            used = {lid: {"kind": kind[lid], "color": [round(float(c), 6) for c in ob.data.color],
+                          "strength": float(ob.data.energy)} for lid, ob in made.items()}
+            bg = scene.world.node_tree.nodes["Background"]
+            for li in lights:
+                if li["kind"] == "hemisphere":  # the world, at full value in its own half
+                    used[li["id"]] = {
+                        "kind": li["kind"],
+                        "color": [round(float(c), 6) for c in bg.inputs["Color"].default_value[:3]],
+                        "strength": float(bg.inputs["Strength"].default_value),
+                        "half": li["sky_ground"]}
+            seeds = [spec["seed"] + 2 * i, spec["seed"] + 2 * i + 1]
+            a = bake_once(image, seeds[0], half)
+            b = bake_once(image, seeds[1], half)
+            mean = (a + b) / 2
+            small, filled = shrink_covered(mean, covered)
+            shipped = dilate(small, filled, DILATE_PX).astype(np.float16).astype(np.float32)
+            # the 4 grid phases' RMS over each placement's judged texels (core/bake_grid.py)
+            noise, error = layer_record(a, b, covered, masks)
+            picture = layer_file(layer)
+            nbytes = write_exr(out / picture, shipped)
+            runner.report(f"PICTURE {picture} {nbytes} bytes ({size} px square)")
+            record[layer] = {"lights": [li["id"] for li in lights], "picture": picture,
+                             "seed": seeds[0], "noise": noise, "error": error,
+                             "baked_lights": used}
+            for point in points:  # the picture shows the pattern's bumps: links back, then cut
+                relink_normals(cut)
+                cut = []
+                try:
+                    shot = render(point, layer, list(made.values()), out)
+                finally:
+                    if cutting:
+                        cut = unlink_normals(objs)
+                pictures[point["id"]][layer] = shot["file"]
+                h = point["size"] // 2
+                runner.report(f"REFLECT {point['id']} {layer}: mean radiance {shot['mean']:.6g}, "
+                              f"{point['size']}x{h}, {shot['bytes']} bytes")
+            for ob in made.values():
+                data = ob.data
+                bpy.data.objects.remove(ob)
+                bpy.data.lights.remove(data)
+            for collection in linked:
+                bpy.data.collections.remove(collection)
+            bpy.data.worlds.remove(scene.world)
+            scene.world = None
+        drop_joined(joined, hidden)
+    finally:
+        relink_normals(cut)
     restore_materials(nodes, temps)
     bpy.data.images.remove(image)
-    return record
+    return record, pictures
 
 
 # --- export ---------------------------------------------------------------------------------
 
 
-def export(spec: dict, size: int, channel: dict, unseen: list, layers: dict) -> None:
+def ship_file_normals(ob) -> None:
+    """Make the normals `smooth_corners` compared (`FILE_NORMAL`) the mesh's own, so the exported
+    .glb carries the numbers the unwrap decided on and the seam-jump check reads the same ones.
+    A `custom_normal` attribute of plain vectors, one per corner, is a free normal in Blender: it
+    reads back as stored, with no encoding, and the exporter then rounds and normalises it as
+    `smooth_corners` does. Only for the export: joining objects does not turn free normals with
+    them, and the bake joins its targets (`join_targets`). A mesh that keeps no file normals is
+    left as it is."""
+    me = ob.data
+    if FILE_NORMAL not in me.attributes:
+        return
+    kept = np.empty(len(me.loops) * 3, dtype=np.float32)
+    me.attributes[FILE_NORMAL].data.foreach_get("vector", kept)
+    if "custom_normal" in me.attributes:
+        me.attributes.remove(me.attributes["custom_normal"])
+    me.attributes.new("custom_normal", "FLOAT_VECTOR", "CORNER").data.foreach_set("vector", kept)
+    me.update()
+    held = np.empty(len(me.loops) * 3, dtype=np.float32)
+    me.corner_normals.foreach_get("vector", held)
+    if not np.array_equal(held, kept):
+        raise RuntimeError(f"{ob.name}: Blender does not hold the pack file's normals as given, so "
+                           "the baked .glb would not carry the normals the unwrap compared")
+
+
+def point_placements(spec: dict, still: dict[str, list]) -> dict[str, list[str]]:
+    """Each reflection point's still placements: the point `placement_reflection` names, else
+    the point nearest the placement's centre (the middle of the box round its meshes in the world,
+    as placed; a piece's origin is often its floor, not its middle). Empty with no points."""
+    points = spec.get("reflections", [])
+    out: dict[str, list[str]] = {p["id"]: [] for p in points}
+    if not points:
+        return out
+    chosen = spec.get("placement_reflection", {})
+    for pid, obs in still.items():
+        if pid in chosen:
+            out[chosen[pid]].append(pid)
+        elif obs:
+            out[nearest_point(points, centre_of(obs))].append(pid)
+    return out
+
+
+def refuse_buried_points(spec: dict, still: dict[str, list]) -> None:
+    """Stop the bake when a reflection point lies inside a still part (`bake_reflect.inside`):
+    its picture would show the part's inside faces, not the scene."""
+    objs = [ob for obs in still.values() for ob in obs]
+    for point in spec.get("reflections", []):
+        part = inside(point["position"], objs)
+        if part is not None:
+            raise ManifestError(f"reflection point {point['id']!r} at {point['position']} lies "
+                                f"inside still part {part!r}; move the point into open space")
+
+
+def reflections_record(spec: dict, pictures: dict, placements: dict) -> dict:
+    """The record's reflection keys: none when the stage has no points."""
+    points = spec.get("reflections", [])
+    if not points:
+        return {}
+    return {
+        # a pixel is the radiance Cycles renders at the point, each light at strength 1 times its
+        # `scale`; the mixer uses it as it is (no UNITS factor)
+        "reflection_units": REFLECTION_UNITS,
+        "reflections": {p["id"]: {"position": list(p["position"]), "size": p["size"],
+                                  "placements": placements[p["id"]],
+                                  "pictures": pictures[p["id"]]} for p in points},
+    }
+
+
+def export(spec: dict, size: int, channel: dict, unseen: list, layers: dict,
+           reflections: dict | None = None, left_out: dict | None = None) -> None:
     out = Path(spec["out"])
     out.mkdir(parents=True, exist_ok=True)
     for ob in bpy.data.objects:  # hidden objects still ship; hide_render stays set
         ob.hide_set(False)
+        if ob.type == "MESH":
+            ship_file_normals(ob)
     build.export_glb(out / f"{spec['layout']}.glb")
-    (out / "bake.json").write_text(json.dumps({
-        "bake": 1, "layout": spec["layout"], "mode": spec["mode"], "size": size,
+    (out / MANIFEST).write_text(json.dumps({
+        "bake": VERSION, "layout": spec["layout"], "mode": spec["mode"],
+        "full_layers": spec["full_layers"], "size": size,
         "uv_channel": channel, "unseen": unseen, "live": spec["live"],
-        # a texel is its layer's irradiance at strength 1, over pi (the mixer's UNITS undoes it)
-        "format": "exr-half-zip", "units": "irradiance/pi",
+        # the parts whose texels the layers' noise and error leave out, with why
+        "left_out": dict(sorted((left_out or {}).items())),
+        # a texel is its layer's irradiance at strength 1 times the light's `scale`, over pi (the
+        # mixer's UNITS undoes the pi); a sun and a hemisphere take no factor
+        "format": "exr-half-zip", "units": UNITS,
         "samples": 2 * max(1, spec["samples"] // 2),
         "seed": spec["seed"], "blender": bpy.app.version_string, "layers": layers,
+        # the lights as placed (a piece light at its placement, a work area as its spot), so a
+        # page builds its live lights from the bake: the mixer's `liveLights` reads this list
+        "lights": spec["lights"],
+        **(reflections or {}),
     }, indent=1))
 
 
@@ -1047,11 +2217,17 @@ def main() -> None:
     objects = place(spec)
     live = set(spec["live"])
     still = {pid: obs for pid, obs in objects.items() if pid not in live}
-    seen = see(spec, still)
+    refuse_buried_points(spec, still)
+    placements = point_placements(spec, still)
+    seen, _cuts = cut_and_see(spec, still, see)
+    seen = add_ring(spec, still, seen)
     size, channel = unwrap(spec, still, seen)
+    refuse_overlaps(channel, seen, size)
     unseen = sorted(name for name, flags in seen.items() if not flags.any())
-    layers = bake_layers(spec, still, seen, size)
-    export(spec, size, channel, unseen, layers)
+    left_out = left_out_parts(spec, still, seen)
+    layers, pictures = bake_layers(spec, still, seen, size, left_out)
+    export(spec, size, channel, unseen, layers, reflections_record(spec, pictures, placements),
+           left_out)
     runner.done()
 
 

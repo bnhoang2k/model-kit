@@ -1,10 +1,19 @@
 import os
+import signal
 import stat
 from pathlib import Path
 
 import pytest
 
-from model_kit.blender.runner import DONE_LINE, _ok, blender_path, frozen_copy, run_blender
+from model_kit.blender.runner import (
+    DONE_LINE,
+    _ok,
+    blender_path,
+    frozen_copy,
+    report,
+    reported,
+    run_blender,
+)
 from model_kit.core.errors import ManifestError
 
 
@@ -81,6 +90,30 @@ def test_timeout_fails(tmp_path):
     assert "timed out after 5 s" in result.log
 
 
+@pytest.mark.blender
+def test_a_cpu_limit_stops_a_run_that_keeps_computing(tmp_path):
+    script = _script(tmp_path, f"while True:\n    pass\nprint({DONE_LINE!r})\n")
+    result = run_blender(script, [], timeout=120, cpu_timeout=3)
+    assert result.ok is False
+    assert result.code == -signal.SIGXCPU
+    assert "timed out after 3 s of CPU time" in result.log
+
+
+@pytest.mark.blender
+def test_a_cpu_limit_leaves_the_clock_limit_for_a_run_that_waits(tmp_path):
+    script = _script(tmp_path, f"import time\ntime.sleep(60)\nprint({DONE_LINE!r})\n")
+    result = run_blender(script, [], timeout=5, cpu_timeout=30)
+    assert result.ok is False
+    assert result.code == -1
+    assert "timed out after 5 s" in result.log
+
+
+@pytest.mark.blender
+def test_a_run_under_its_cpu_limit_is_ok(tmp_path):
+    script = _script(tmp_path, f"print({DONE_LINE!r})\n")
+    assert run_blender(script, [], timeout=120, cpu_timeout=30).ok
+
+
 @pytest.mark.parametrize("code, log, ok", [
     (0, f"start\n{DONE_LINE}\n", True),
     (0, f"start\n  {DONE_LINE}  \n", True),
@@ -91,6 +124,17 @@ def test_timeout_fails(tmp_path):
 ])
 def test_ok_needs_code_0_no_traceback_and_the_done_line(code, log, ok):
     assert _ok(code, log) is ok
+
+
+def test_every_reported_line_comes_back_unmarked_and_a_plain_print_does_not(capsys):
+    """Whatever word a report starts with, `reported` gives it back; a print that only quotes one
+    stays private. A report of two lines is two marked lines."""
+    print("noise")
+    report("CUT slab: 2 polygons cut")
+    print("BAKE device CPU")
+    report("NEVER-SEEN-BEFORE first\nsecond")
+    log = capsys.readouterr().out
+    assert reported(log) == ["CUT slab: 2 polygons cut", "NEVER-SEEN-BEFORE first", "second"]
 
 
 def test_blender_path_unset_raises(monkeypatch):

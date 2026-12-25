@@ -1,0 +1,84 @@
+{
+  "materials": {
+    "MustardVelvet": {
+      "base": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "metal": 0.0,
+      "roughness": 1.0,
+      "sheen": {
+        "color": [
+          0.9,
+          0.54,
+          0.008
+        ],
+        "roughness": 0.5
+      },
+      "why": "read from the owner's picture (the mid-tone velvet for the base, the brightest velvet's hue for the sheen) and chosen by the owner beside two other versions on the armchair; the heavy panel takes the same record value for value, so chair and curtain are one cloth. The base is carried by the pattern, a brushed_pile. light and dark: 1.26 and 0.74 times that base, so the tile's mean is the colour picked. The spread, the 0.08 m patches and the nap's share are look choices, judged beside the owner's picture on the armchair against a stronger and a weaker version: a fine nap with patches one just notices. The tile is a look choice, six patches a side. px_per_m: 2000, four pixels to the 2 mm nap, the pattern's finest feature.",
+      "pattern": {
+        "name": "brushed_pile",
+        "tile_m": [
+          0.5,
+          0.5
+        ],
+        "px_per_m": 2000,
+        "params": {
+          "light": [
+            0.693,
+            0.3276,
+            0.00416
+          ],
+          "dark": [
+            0.407,
+            0.1924,
+            0.00244
+          ],
+          "patch_m": 0.08
+        }
+      }
+    },
+    "Sheer": {
+      "base": [
+        0.9,
+        0.9,
+        0.88
+      ],
+      "metal": 0.0,
+      "roughness": 0.5,
+      "transmission": 0.8,
+      "why": "the values of bar 08's Sheer, a look choice judged in that bar's swatch picture and kept here so the one pale cloth reads the same in both bars"
+    },
+    "PaintedMetal": {
+      "base": [
+        0.045,
+        0.03,
+        0.025
+      ],
+      "metal": 0.0,
+      "roughness": 0.4,
+      "why": "a look choice: a dark bronze paint on steel (metal 0, as bar 08's DarkMetal reads), read from the owner's reference pictures, judged in this bar's pictures"
+    },
+    "RoomWall": {
+      "base": [
+        0.42,
+        0.33,
+        0.26
+      ],
+      "metal": 0.0,
+      "roughness": 0.9,
+      "why": "a look choice: a warm tan matt paint, lighter than the heavy cloth, read from the owner's reference pictures, judged in this bar's pictures"
+    },
+    "RoomFloor": {
+      "base": [
+        0.09,
+        0.04,
+        0.02
+      ],
+      "metal": 0.0,
+      "roughness": 0.6,
+      "why": "a look choice: a dark brown wooden floor, a plain colour with no grain, read from the owner's reference pictures, judged in this bar's pictures"
+    }
+  }
+}

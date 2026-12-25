@@ -209,7 +209,8 @@ def test_a_piece_whose_limbs_take_no_placement_stops_the_gate():
 
 def test_a_skeleton_match_with_no_vertex_standing_clear_still_gets_a_plant(monkeypatch):
     """The tolerance is so wide that every vertex has neighbours within the clearance: a plant
-    that is None there would let a blind check pass. The unit moves a vertex far past the part."""
+    that is None there would let a blind check pass. Of the units that move one, two units move a vertex far past the part, and
+    the two that look for a hole move the whole part."""
     ctx = grown_ctx(make_skeleton(small_limbs(), small_leaves(small_limbs())))
     pack = ctx.packs[PACK]
     piece = pack.pieces[PIECE]
@@ -218,8 +219,8 @@ def test_a_skeleton_match_with_no_vertex_standing_clear_still_gets_a_plant(monke
     pack = dataclasses.replace(pack, pieces={**pack.pieces, PIECE: wide})
     ctx = dataclasses.replace(ctx, packs={PACK: pack})
     check = SkeletonMatch()
-    unit, = check.plants(ctx)
-    assert [p.label.split(":")[0] for p in unit.candidates] == ["vertex far"]
+    assert [[p.label.split(":")[0] for p in u.candidates] for u in check.plants(ctx)[:4]] == [
+        ["vertex far"], ["vertex far"], ["part far"], ["part far"]]
     run_gate([check], ctx, None)
     patched(skeleton_match, "_part_findings", nothing)(monkeypatch)
     with pytest.raises(BlindCheck, match="skeleton-match"):

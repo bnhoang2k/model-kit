@@ -5,8 +5,8 @@
   "default": true,
   "piece": "lamp:Lamp",
   "reads": "A black desk lamp standing on a round, shallow cone base, 0.31 m tall in one reading pose: a lower arm leaning back, an upper arm reaching forward, and a bell shade tilted down over the desk. A thin cable leaves the back of the base, bends once across the desk, rises, and ends in a small plug whose two brass blades stand in one outlet of a light gray six-outlet power strip lying flat on the desk (the second piece, lamp:Strip, with a red switch and a printed logo oval on its outlet face). Both rest on a plain slab, lamp:Desk.",
-  "fits": "A comparison bar for hard-surface assemblies with a joint between two pieces: a cable and plug into a socket with real bores, pieces that rest on another, a printed label on a flat face, and pieces seen from a desk's distance.",
-  "wrong_for": "Rigged characters, branching plants, and soft or organic forms. The bar has no bulb, no lamp switch, no cord or switch housing on the strip and no real desk (a plain slab), and it is one pose of the lamp, not its range of motion.",
+  "fits": "A comparison bar for hard-surface assemblies with a joint between two pieces: a cable and plug into a socket with real bores, pieces that rest on another, a printed label on a flat face, pieces seen from a desk's distance, and a piece that declares its own light.",
+  "wrong_for": "Rigged characters, branching plants, and soft or organic forms. The bar has no bulb part (the bulb is a light the lamp piece declares in `lights`), no lamp switch, no cord or switch housing on the strip and no real desk (a plain slab), and it is one pose of the lamp, not its range of motion.",
   "references": [
     {
       "key": "A",
@@ -34,7 +34,6 @@
     "pack": "lamp.pack.json",
     "glb": "lamp.glb",
     "scene": "scene",
-    "sheet": "sheet.png",
-    "allow": "lamp.allow"
+    "sheet": "sheet.png"
   }
 }

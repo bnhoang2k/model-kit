@@ -619,6 +619,12 @@ def main() -> None:
                      snap="free", hosts=["top"], view=VIEW_DESK)
     builder.mount(lamp, "cord_exit", kind="power", point=tuple(exit_point), axis=(0, 0, -1),
                   takes="cable", part="base")
+    shade_axis = pose()
+    bulb = shade_axis["p2"] + shade_axis["a3"] * (SHADE_HEIGHT / 2)
+    builder.light(lamp, "bulb", kind="point", point=tuple(bulb), part="shade", glow=(),
+                  radius=0.012,
+                  why="The bulb sits on the shade's axis at the middle of its length. The metal "
+                      "shade is opaque, so no part glows.")
     for i, x in enumerate(SOCKET_X):
         builder.mount(strip, f"socket_{i}", kind="power", point=(x, 0.0, STRIP_H), axis=(0, 0, 1),
                       takes="plug", part="body")

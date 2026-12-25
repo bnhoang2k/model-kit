@@ -1,22 +1,11 @@
+import re
+
 import pytest
 
+from model_kit.core import gate
 from model_kit.core.allow import Allowlist
-from model_kit.core.checks.bake_files import BakeFiles
-from model_kit.core.checks.bearing import Bearing
-from model_kit.core.checks.bend_quality import BendQuality
 from model_kit.core.checks.clearance import Clearance
 from model_kit.core.checks.crossings import Crossings
-from model_kit.core.checks.detail import Detail
-from model_kit.core.checks.inset_seat import InsetSeat
-from model_kit.core.checks.lightmap_density import LightmapDensity
-from model_kit.core.checks.lightmap_overlap import LightmapOverlap
-from model_kit.core.checks.markings import Markings
-from model_kit.core.checks.markings_flush import MarkingsFlush
-from model_kit.core.checks.mirror_exact import MirrorExact
-from model_kit.core.checks.near_crease import NearCrease
-from model_kit.core.checks.seam_jump import SeamJump
-from model_kit.core.checks.seat_fit import SeatFit
-from model_kit.core.checks.stress_poses import StressPoses
 from model_kit.core.errors import AnchorMissing, BlindCheck, ManifestError
 from model_kit.core.metagate import (
     Finding,
@@ -34,25 +23,14 @@ from model_kit.core.tolerances import CALIBRATION_FAIL
 
 from .checks.piece_scenes import CROSS, two_pieces
 
-# The checks that must cite a principle, as classes. Each new check adds its class here.
-CITED_CHECKS = (
-    StressPoses,
-    MirrorExact,
-    SeatFit,
-    Clearance,
-    Markings,
-    NearCrease,
-    BendQuality,
-    InsetSeat,
-    Bearing,
-    Detail,
-    MarkingsFlush,
-    Crossings,
-    BakeFiles,
-    LightmapOverlap,
-    LightmapDensity,
-    SeamJump,
-)
+# The checks written before a check had to cite a principle. The list only shrinks: a check named
+# here that gains a principle, or that no longer registers, fails the test below, and a check not
+# named here must cite one.
+NO_PRINCIPLE = frozenset({
+    "must-touch", "reach", "trace", "floaters", "topology", "frames", "sides", "mirror-pair",
+    "done", "no-fallback", "overlap", "solver-error", "clip-hygiene", "limb-seat",
+    "floor-organic", "crossing-organic", "near-miss-organic", "skeleton-match", "reference-range",
+    "taper", "leaf-angle", "keep-off", "export-hygiene", "coverage"})
 
 
 def unit(label, item, ctx, **kw):
@@ -296,16 +274,34 @@ def test_a_plant_names_its_samples_apart_from_its_items():
     assert check.sampled == [frozenset(), frozenset({4})]  # the real run, then the plant's run
 
 
-def test_the_newer_checks_cite_a_principle():
-    """A newer check states the fact it stands on in one sentence, and where the fact is from."""
-    for cls in CITED_CHECKS:
-        check, name = cls(), cls.name
-        assert check.principle.strip(), f"{name} has no principle"
-        assert check.principle.endswith(".") and ". " not in check.principle, \
-            f"{name}: not one sentence"
-        assert check.source.strip(), f"{name} has no source"
-        assert "http" in check.source or "et al." in check.source, \
-            f"{name}: the source cites nothing"
+def citation_faults(checks: dict, exempt: frozenset[str]) -> list[str]:
+    """What is wrong with how the checks cite the fact each stands on: a check outside `exempt`
+    states it in one sentence and says where it is from; a check in `exempt` cites nothing."""
+    faults = [f"{name}: exempt, but no such check" for name in sorted(exempt - set(checks))]
+    for name, check in checks.items():
+        principle, source = getattr(check, "principle", ""), getattr(check, "source", "")
+        if name in exempt:
+            if principle or source:
+                faults.append(f"{name}: cites a principle, so take it off the exempt list")
+        elif not principle.strip():
+            faults.append(f"{name}: no principle")
+        elif not principle.endswith(".") or ". " in principle:
+            faults.append(f"{name}: the principle is not one sentence")
+        elif not re.search(r"https?://|et al\.|\b(19|20)\d\d\b", source):  # a link or a dated work
+            faults.append(f"{name}: the source cites nothing")
+    return faults
+
+
+def test_every_check_cites_a_principle():
+    assert citation_faults(gate.CHECKS, NO_PRINCIPLE) == []
+
+
+def test_a_new_check_with_no_principle_fails():
+    """`Sees` stands in for a check that was registered with neither attribute."""
+    assert citation_faults({**gate.CHECKS, "sees": Sees}, NO_PRINCIPLE) == ["sees: no principle"]
+    assert citation_faults(gate.CHECKS, NO_PRINCIPLE | {"bearing", "gone"}) == [
+        "gone: exempt, but no such check",
+        "bearing: cites a principle, so take it off the exempt list"]
 
 
 def test_principle_and_source_are_optional_on_a_check():
@@ -365,6 +361,52 @@ def test_unit_whose_item_already_fails_is_skipped():
     verdict = run_gate([check], {"a": True}, None)  # `a` fails in the real run
     assert verdict.status == "failed" and verdict.failed == 1
     assert len(check.measured) == 1  # the real run only; the plant never ran
+
+
+def _allowing(tmp_path, *items):
+    path = tmp_path / "a.allow"
+    path.write_text("".join(f"units | {item} | a known outlier\n" for item in items))
+    return Allowlist.load(path)
+
+
+def _blind_unit(item, dummy=None):
+    """A unit whose one candidate shows no fault: the check would be blind if it were tried."""
+    return PlantUnit(item, (_plant("blind", item, False),), dummy=dummy)
+
+
+def test_a_check_never_tried_behind_an_allowed_finding_is_not_a_pass(tmp_path):
+    """The one unit is skipped, as its item fails, and the finding is allowed: nothing fails the
+    run and no plant was tried, so the run must not read as proven."""
+    verdict = run_gate([Units([_blind_unit("a")])], {"a": True}, _allowing(tmp_path, "a"))
+    assert verdict.status == "partial" and verdict.failed == 0
+    (line,) = verdict.coverage
+    assert isinstance(line, Unmeasured)
+    assert line == ("units: self-test not run (every part it could plant on already has an allowed "
+                    "finding): a")
+
+
+def test_one_tried_unit_keeps_a_pass_a_pass(tmp_path):
+    units = [_blind_unit("a"), PlantUnit("b", (_plant("caught", "b", True),))]
+    verdict = run_gate([Units(units)], {"a": True, "b": False}, _allowing(tmp_path, "a"))
+    assert (verdict.status, verdict.coverage) == ("passed", [])
+
+
+def test_a_skipped_unit_whose_finding_fails_the_run_adds_no_line(tmp_path):
+    units = [_blind_unit("a"), _blind_unit("b")]
+    verdict = run_gate([Units(units)], {"a": True, "b": True}, _allowing(tmp_path, "a"))
+    assert (verdict.status, verdict.failed, verdict.coverage) == ("failed", 1, [])
+
+
+def test_a_check_never_tried_is_proved_on_a_dummy_when_it_has_one(tmp_path):
+    seen = _blind_unit("a", Plant("dummy", "d", {"d": True}))
+    verdict = run_gate([Units([seen])], {"a": True}, _allowing(tmp_path, "a"))
+    assert verdict.status == "passed"
+    (line,) = verdict.coverage
+    assert line == ("units: self-test proved on a dummy, not on this part (it already has an "
+                    "allowed finding): a")
+    missed = _blind_unit("a", Plant("dummy", "d", {"d": False}))
+    with pytest.raises(BlindCheck, match="units: a$"):
+        run_gate([Units([missed])], {"a": True}, _allowing(tmp_path, "a"))
 
 
 def test_not_applicable_unit_prints_one_coverage_line():

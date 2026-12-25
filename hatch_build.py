@@ -1,5 +1,5 @@
 """Build hook: ship bars/ inside the wheel as model_kit/_bars, by the one rule in _shipped.py, and
-AGENTS.md as model_kit/AGENTS.md, which `model-kit guide` prints."""
+AGENTS.md and REFERENCE.md as model_kit/<name>, which `model-kit guide` prints or points to."""
 
 import importlib.util
 from pathlib import Path
@@ -28,7 +28,8 @@ class BarsBuildHook(BuildHookInterface):
                 "Build from a tree that holds bars/, or run `model-kit bars` to write INDEX.md.")
         for rel in _shipped().shipped_files(root):
             build_data["force_include"][str(root / rel)] = f"model_kit/_bars/{rel.as_posix()}"
-        guide = Path(self.root) / "AGENTS.md"
-        if not guide.is_file():
-            raise FileNotFoundError(f"{guide} is missing: `model-kit guide` would have nothing to print.")
-        build_data["force_include"][str(guide)] = "model_kit/AGENTS.md"
+        for name in ("AGENTS.md", "REFERENCE.md"):
+            doc = Path(self.root) / name
+            if not doc.is_file():
+                raise FileNotFoundError(f"{doc} is missing: `model-kit guide` sends agents to it.")
+            build_data["force_include"][str(doc)] = f"model_kit/{name}"

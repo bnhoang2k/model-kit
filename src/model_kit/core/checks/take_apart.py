@@ -12,12 +12,21 @@ that cuts, it is tried along each of the 26 ways of `geom.DEPTH_WAYS` (the 13 di
 `geom.DEPTH_DIRECTIONS`, both signs; crossings and bearing read the same set), the ways
 nearest its pull first. A group at the piece's centre has no pull and goes straight to the 26
 ways. Along each way it moves out through `TAKE_APART_STEPS` shares of the piece size from 0 to
-1. At each share its parts and theirs are measured by `crossings.measure`, which gives the depth
+1. At each share its parts and theirs are measured by `_contact.measure`, which gives the depth
 of the space the two parts share and the limit there: `CROSS_OF_PART_THICKNESS` times the thinner
-part's thickness, the same rule `crossings` applies. A way is clear when no pair cuts along it.
+part's thickness, the same rule `crossings` applies. That rule includes its facet band, read at
+the style's crease angle: a sleeve that meets its pole on one curve is contact, at rest and
+while it slides, and with no crease angle nothing is excused. A way is clear when no pair cuts
+along it.
 The group comes away when any way is clear, and then it has no finding. So the check is never
 stricter than the pull alone, for a group that has one. When every way cuts, the finding names
 the way that cuts least deep, as a unit vector, and reports the group pairs that cut along it.
+
+The ways are read side by side, one reading at a time, and the way that cuts least so far is read
+on (`_leaves`): only the least deep way is read to its end. Along a way the group pairs are tried
+cheapest first (`_cheapest_first`), so a losing way is mostly left before a large thin part, the
+dearest to measure, is read at all. A way that is left is not read further, so a pair whose
+thickness could not be read later on it has no line.
 
 A part that bends (`Part.bends`, a cable) neither moves nor blocks: a cable can be pushed aside,
 so only its rigid plugs are tried and the cable never blocks them or any other group. It is left
@@ -25,7 +34,13 @@ out of the piece's centre and size too, and says so in a `not applicable` line. 
 a surface (role `eyes` or `decal`) are left out, and so is a part that cannot be measured (open,
 or with no thickness at its centre): an `Unmeasured` line, as in `crossings`, except on a piece
 with fewer than two groups, which has nothing to take apart and says so in one `not applicable`
-line. A group pair whose parts' thickness cannot be read where they overlap
+line. A part whose whole surface would pass the kit's sample cap (a hung cloth) is not left out:
+as in `crossings` it is sampled for each pair alone, at each share, on its triangles (moved there)
+that meet the other part's box (`_contact.Solid.samples_in`). A part pair whose samples there
+still pass the cap is not measured at that share: only that part pair, never its group, has an
+`Unmeasured` line naming it and where it was met ("at rest", or the share and the way). A way
+along which a pair was not measured is not clear: with no cut found on it, its group gets no
+finding, only that line. A group pair whose parts' thickness cannot be read where they overlap
 (`geom.thinner_thickness` raises `Unmeasurable`) along a way is not judged along it, and a group
 whose every way is cut or unreadable and has an unreadable one gets no finding, only an
 `Unmeasured` line, and the run goes on.
@@ -42,21 +57,26 @@ alone (never from the sweep). It takes the group with the least estimated sample
 `Solid.sample_estimate` over its parts), because its sweeps hold the fewest points, and boxes it
 in: six slabs around the box of its parts, a gap clear of it, each as thick as the piece is
 large, in a group of its own that is built first and so comes off last. No way out is free, so the
-check must flag the pair.
+check must flag the pair. The group is the least one whose parts the check can measure against
+every slab in every move of the sweep without passing the cap (`_contact.measurable`, read from
+the triangles alone); when no group can, there is no plant and an `Unmeasured` line says so.
 """
 
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Collection
+import heapq
+from collections.abc import Collection, Generator
 from dataclasses import dataclass
 
 import numpy as np
 
+from model_kit.core import memo
 from model_kit.core.checks import pieces
-from model_kit.core.checks.crossings import Solid, made_of, measure
+from model_kit.core.checks._contact import Solid, made_of, measurable, measure, solid_of
+from model_kit.core.checks._piece_key import view_identity
 from model_kit.core.checks.pieces import NO_GROUP, PartMesh, PieceView, item_of
-from model_kit.core.errors import Unmeasurable
+from model_kit.core.errors import TooManySamples, Unmeasurable
 from model_kit.core.geom import DEPTH_WAYS, NO_DIRECTION
 from model_kit.core.manifest import Piece
 from model_kit.core.metagate import Finding, Plant, PlantUnit, Unmeasured
@@ -108,11 +128,20 @@ class _Layout:
     stage: np.ndarray  # each part's place in `order`
     lo: np.ndarray  # (N, 3) each part's box
     hi: np.ndarray
+    samples: np.ndarray  # each part's estimated sample count (`Solid.sample_estimate`)
 
 
-def _layout(view: PieceView) -> _Layout | None:
-    """None when fewer than two groups are swept."""
-    made = made_of(_rigid(view))
+def _layout(view: PieceView, crease: float | None) -> _Layout | None:
+    """None when fewer than two groups are swept. `crease` is the style's crease angle, which
+    `_contact.made_of` reads for each face's sagitta. Laid out once per gate run for the same
+    view inputs (`view_identity`)."""
+    key, hold = view_identity(view)
+    return memo.cached("take_apart.layout", (key, crease), lambda: _lay_out(view, crease),
+                       hold=hold)
+
+
+def _lay_out(view: PieceView, crease: float | None) -> _Layout | None:
+    made = made_of(_rigid(view), crease, False)
     parts = [p for p in made.parts if p.group != NO_GROUP]
     order = [g for g in reversed(group_order(view.piece)) if any(p.group == g for p in parts)]
     if len(order) < 2:
@@ -126,9 +155,11 @@ def _layout(view: PieceView) -> _Layout | None:
         length = float(np.linalg.norm(away))
         toward[group] = away / length if length >= NO_DIRECTION else np.zeros(3)
     size = float(np.linalg.norm(every.max(axis=0) - every.min(axis=0)))
-    return _Layout(parts, [made.solids[p.name] for p in parts], order, toward, size,
+    solids = [made.solids[p.name] for p in parts]
+    return _Layout(parts, solids, order, toward, size,
                    np.array([order.index(p.group) for p in parts]),
-                   np.array([p.lo for p in parts]), np.array([p.hi for p in parts]))
+                   np.array([p.lo for p in parts]), np.array([p.hi for p in parts]),
+                   np.array([s.sample_estimate for s in solids]))
 
 
 def _vector(way: np.ndarray) -> str:
@@ -150,22 +181,16 @@ class _Way:
     direction: np.ndarray
     cuts: dict[str, tuple[float, float, float]]  # item -> (deepest, limit, first share that cuts)
     lost: dict[str, str]  # item -> why its thickness could not be read
-
-    @property
-    def deepest(self) -> float:
-        return max(depth for depth, _, _ in self.cuts.values())
+    unsampled: dict[str, str]  # part pair item -> why its samples could not be made
 
 
-def _along(view: PieceView, lay: _Layout, stage: int, way: np.ndarray, at_rest,
-           beat: float = np.inf) -> _Way | None:
-    """The group at `stage` moved out along `way`, through the shares of the piece size, against
-    the groups that come off after it. None when it cuts as deep as `beat` already: that way
-    cannot be the least deep, so the rest of its sweep is not run."""
+def _meetings(view: PieceView, lay: _Layout, stage: int, way: np.ndarray
+              ) -> dict[str, list[tuple[int, int, int]]]:
+    """Each group pair's part pairs whose boxes meet while the group at `stage` moves out along
+    `way`, as `(step, part, other part)`, in the order of the sweep."""
     mover = np.flatnonzero(lay.stage == stage)
     others = np.flatnonzero(lay.stage > stage)
-    cuts: dict[str, tuple[float, float, float]] = {}
-    lost: dict[str, str] = {}
-    moved: dict[tuple[int, int], Solid] = {}
+    met: dict[str, list[tuple[int, int, int]]] = {}
     for n, share in enumerate(shares()):
         off = way * share * lay.size
         near = ((lay.lo[mover] + off)[:, None, :] <= lay.hi[others][None, :, :]) & (
@@ -173,60 +198,115 @@ def _along(view: PieceView, lay: _Layout, stage: int, way: np.ndarray, at_rest,
         for a, b in np.argwhere(near.all(axis=2)):
             i, j = int(mover[a]), int(others[b])
             item = item_of(view, lay.parts[i].group, lay.parts[j].group)
-            if item in lost:
-                continue
-            if (i, n) not in moved:
-                moved[i, n] = lay.solids[i].moved(off)
+            met.setdefault(item, []).append((n, i, j))
+    return met
+
+
+def _along(view: PieceView, lay: _Layout, stage: int, way: np.ndarray, at_rest
+           ) -> Generator[float, None, _Way]:
+    """The group at `stage` moved out along `way`, through the shares of the piece size, against
+    the groups that come off after it. It stops after each reading and yields how deep the way cuts
+    so far, so `_leaves` can leave a way that is losing; the finished way is what it returns.
+
+    A group pair with a reading that fails is lost, and what it cut before is dropped."""
+    met = _meetings(view, lay, stage, way)
+    cuts: dict[str, tuple[float, float, float]] = {}
+    lost: dict[str, str] = {}
+    unsampled: dict[str, str] = {}
+    for item in _cheapest_first(lay, met):
+        step, moved = None, {}  # the parts at one share: a way left half read holds no more
+        for n, i, j in met[item]:
+            share = shares()[n]
+            if n != step:
+                step, moved = n, {}
+            if i not in moved:
+                moved[i] = lay.solids[i].moved(way * share * lay.size)
+            where = "at rest"
             try:
                 rest = at_rest(i, j)  # 0 for a pair that is clean at rest
-                cross = measure(moved[i, n], lay.solids[j])
-            except Unmeasurable as err:
-                lost[item] = str(err)
+                where = f"at share {share:.2f} of the piece size along {_vector(way)}"
+                cross = measure(moved[i], lay.solids[j])
+            except TooManySamples as err:  # this part pair there, not the group pair
+                unsampled.setdefault(item_of(view, lay.parts[i].name, lay.parts[j].name),
+                                     f"{err}, {where}")
                 continue
+            except Unmeasurable as err:  # the whole group pair: the rest of it is not measured
+                lost[item] = str(err)
+                cuts.pop(item, None)
+                break
             if cross.beyond(rest):
                 deepest, limit, first = cuts.get(item, (0.0, 0.0, float(share)))
                 if cross.depth > deepest:
                     deepest, limit = cross.depth, cross.limit
                 cuts[item] = (deepest, limit, first)
-                if deepest >= beat and item not in lost:
-                    return None
-    return _Way(way, {item: cut for item, cut in cuts.items() if item not in lost}, lost)
+            yield max((depth for depth, _, _ in cuts.values()), default=0.0)
+    return _Way(way, cuts, lost, unsampled)
+
+
+def _cheapest_first(lay: _Layout, met: dict[str, list[tuple[int, int, int]]]) -> list[str]:
+    """The group pairs in the order to try them: by how many samples their readings may take. A
+    large thin part costs hundreds of times what a small one does, and on most ways a small one
+    shows that the way has lost."""
+    return sorted(met, key=lambda item: float(sum(lay.samples[i] + lay.samples[j]
+                                                  for _, i, j in met[item])))
 
 
 def _leaves(view: PieceView, lay: _Layout, stage: int, at_rest
             ) -> tuple[list[tuple[str, float, float, str, float, np.ndarray]], dict[str, str]]:
-    """`(hits, lost)` for the group at `stage`: nothing when some way is clear. When none is, and
-    each has a cut, the pairs that cut along the least deep way. When one way is only unreadable,
-    no hit, only what could not be read."""
+    """`(hits, lost)` for the group at `stage`: nothing when some way is clear (no cut, nothing
+    lost, nothing in `unsampled`). When none is, and each has a cut, the pairs that cut along the
+    least deep way. When a way has no cut but a pair on it was lost or `unsampled` (a part pair
+    over the cap), no hit, only what could not be read: such a way is never read as clear. `lost`
+    (a group pair) and `unsampled` (a part pair, at a share) are returned together.
+
+    The way that cuts least so far is always the one read on, and of equal ways the first. So the
+    first way read to its end with a cut is the least deep of all: every other one cuts as deep
+    already. Ways with no cut yet are read before any that cuts."""
     mover = lay.order[stage]
-    best = unread = None
-    for way in _ways(lay.toward[mover]):
-        got = _along(view, lay, stage, way, at_rest, best.deepest if best else np.inf)
-        if got is None:
-            continue
-        if not got.cuts and not got.lost:
-            return [], {}
-        if not got.cuts:
+    ways = [_along(view, lay, stage, way, at_rest) for way in _ways(lay.toward[mover])]
+    running = [(0.0, k) for k in range(len(ways))]  # a heap: how deep each way cuts so far
+    unread = None
+    while running:
+        deepest, k = running[0]
+        if unread is not None and deepest > 0:  # every way left has a cut, so none is clear
+            break
+        try:
+            heapq.heapreplace(running, (next(ways[k]), k))
+        except StopIteration as end:
+            heapq.heappop(running)
+            got = end.value
+            if got.cuts:
+                return ([(item, depth, limit, mover, first, got.direction)
+                         for item, (depth, limit, first) in got.cuts.items()],
+                        got.lost | got.unsampled)
+            if not got.lost and not got.unsampled:
+                return [], {}
             unread = unread or got
-        elif best is None or got.deepest < best.deepest:
-            best = got
     if unread is not None:
-        return [], unread.lost
-    if best is None:  # no way to try
-        return [], {}
-    return ([(item, depth, limit, mover, first, best.direction)
-             for item, (depth, limit, first) in best.cuts.items()], best.lost)
+        return [], unread.lost | unread.unsampled
+    return [], {}  # no way to try
 
 
-def _sweep(view: PieceView, only: Collection[str] | None
+def _sweep(view: PieceView, only: Collection[str] | None, crease: float | None
            ) -> tuple[list[tuple[str, float, float, str, float, np.ndarray]], list[tuple[str, str]]]:
     """`([(item, deepest, limit, mover, first share, way)], [(item, why)])`: each group pair that
     cuts along the least deep way of a group that has no clear way, and each group pair whose
-    thickness cannot be read where a part pair overlaps (`crossings.measure` raises
-    `Unmeasurable`). Such a pair gets no hit, only the `Unmeasured` item: a verdict on part of
-    its pairs would hide the rest. With `only`, just the groups whose items are named are swept,
-    whole (a group's way out depends on every group left on the piece)."""
-    lay = _layout(view)
+    thickness cannot be read where a part pair overlaps (`_contact.measure` raises
+    `Unmeasurable`), or whose part pair at some share passes the sample cap (`_Way.unsampled`).
+    Such a pair gets no hit, only the `Unmeasured` item: a verdict on part of its pairs would
+    hide the rest. With `only`, just the groups whose items are named are swept,
+    whole (a group's way out depends on every group left on the piece). The whole sweep is
+    made once per gate run for the same view inputs (`view_identity`)."""
+    if only is None:
+        key, hold = view_identity(view)
+        return memo.cached("take_apart.sweep", (key, crease),
+                           lambda: _swept(view, None, crease), hold=hold)
+    return _swept(view, only, crease)
+
+
+def _swept(view: PieceView, only: Collection[str] | None, crease: float | None
+           ) -> tuple[list[tuple[str, float, float, str, float, np.ndarray]], list[tuple[str, str]]]:
+    lay = _layout(view, crease)
     if lay is None:
         return [], []
     rest_depth: dict[tuple[int, int], float | Unmeasurable] = {}
@@ -277,17 +357,42 @@ def _group_centre(lay: _Layout, group: str) -> np.ndarray:
     return pieces.centroid(np.concatenate([p.tris for p in lay.parts if p.group == group]))
 
 
-def _unit(ctx: SceneCtx, view: PieceView, lay: _Layout) -> PlantUnit:
-    """The piece's plant unit: the group with the least estimated sample count (its sweeps hold
-    the fewest points, and a boxed group is swept in all 27 ways), boxed in by a cage. The cage
+def _caged(lay: _Layout, mover: str) -> bool:
+    """True when every part of the group is sure to be measured against every slab of its cage
+    without passing the kit's sample cap (`_contact.measurable`, a sufficient test), at every
+    share along the pull and each of the 26 ways, the piece size being the caged piece's, as in
+    the plant's own sweep. The cage moves the piece's centre a little, so the plant's pull may
+    differ from the one tried here. A part and slabs whose whole surfaces are under the cap always
+    are measured."""
+    cage = _cage(lay, mover)
+    slabs = [solid_of(pieces.box_mesh(lo, hi), capped=False) for lo, hi in cage]
+    corners = np.vstack([lay.lo, lay.hi, *(np.stack(box) for box in cage)])
+    size = float(np.linalg.norm(corners.max(axis=0) - corners.min(axis=0)))
+    pull = lay.toward[mover]
+    ways = np.vstack([DEPTH_WAYS, pull]) if pull.any() else DEPTH_WAYS
+    offsets = (ways[:, None, :] * (shares() * size)[None, :, None]).reshape(-1, 3)
+    return all(measurable(lay.solids[k].moved(off), slab)
+               for k, p in enumerate(lay.parts) if p.group == mover
+               and not (lay.solids[k].whole and all(slab.whole for slab in slabs))
+               for slab in slabs for off in offsets)
+
+
+def _plant_group(lay: _Layout) -> str | None:
+    """The group the plant boxes in: the one with the least estimated sample count (its sweeps
+    hold the fewest points, and a boxed group is swept in all 27 ways) that `_caged` can be
+    measured against its cage. None when no group can. Read from the layout alone."""
+    def samples(group: str) -> float:
+        return sum(lay.samples[k] for k, p in enumerate(lay.parts) if p.group == group)
+
+    return next((g for g in sorted(lay.order, key=lambda g: (samples(g), lay.order.index(g)))
+                 if _caged(lay, g)), None)
+
+
+def _unit(ctx: SceneCtx, view: PieceView, lay: _Layout, mover: str) -> PlantUnit:
+    """The piece's plant unit: the group `mover` (`_plant_group`) boxed in by a cage. The cage
     is a group of its own, built first, so it is the last to come off and stays on the piece for
     every group. Its item is new, so no real pair of the piece (one that fails already, or cannot
     be read) stands in for it. Read from the layout alone; `_sweep` is never called."""
-    def samples(group: str) -> float:
-        return sum(lay.solids[k].sample_estimate
-                   for k, p in enumerate(lay.parts) if p.group == group)
-
-    mover = min(lay.order, key=lambda g: (samples(g), lay.order.index(g)))
     donor = next(p for p in lay.parts if p.group == mover)
     record = next(r for r in view.piece.parts if r.name == donor.name)
     taken = [p.name for p in view.parts]
@@ -321,16 +426,17 @@ class TakeApart:
         """Every piece's full sweep, kept for the scene it was made for, so the run and the
         coverage lines sweep each piece once."""
         if self._seen is None or self._seen[0] is not ctx:
-            self._seen = (ctx, {v.key: _sweep(v, None)
+            self._seen = (ctx, {v.key: _sweep(v, None, ctx.style.crease_deg)
                                 for v in pieces.measured_pieces(ctx, self.kinds)})
         return self._seen[1]
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
         units = []
         for view in pieces.measured_pieces(ctx, self.kinds):
-            lay = _layout(view)
-            if lay is not None:
-                units.append(_unit(ctx, view, lay))
+            lay = _layout(view, ctx.style.crease_deg)
+            mover = None if lay is None else _plant_group(lay)
+            if mover is not None:
+                units.append(_unit(ctx, view, lay, mover))
         return units
 
     def measured(self, ctx: SceneCtx) -> set[str]:
@@ -338,7 +444,7 @@ class TakeApart:
         groups. A piece in one group has nothing to take apart."""
         out: set[str] = set()
         for view in pieces.measured_pieces(ctx, self.kinds):
-            lay = _layout(view)
+            lay = _layout(view, ctx.style.crease_deg)
             if lay is not None:
                 out |= {item_of(view, p.name) for p in lay.parts}
         return out
@@ -348,7 +454,8 @@ class TakeApart:
         # No per-sample work here: `samples` is accepted and ignored.
         found = []
         for view in pieces.measured_pieces(ctx, self.kinds, only):
-            hits = self._all(ctx)[view.key][0] if only is None else _sweep(view, only)[0]
+            hits = self._all(ctx)[view.key][0] if only is None else _sweep(
+                view, only, ctx.style.crease_deg)[0]
             found += [(depth, Finding(
                 NAME, item, f"groups cut through each other while {mover} moves out along "
                             f"{_vector(way)}, the least deep way of those tried, from share "
@@ -365,11 +472,17 @@ class TakeApart:
                   f"{v.key} {p.name}" for v in views for p in v.parts if p.solid and p.bends]
         unmeasurable = [Unmeasured(f"{NAME}: skipped ({why}): {v.key} {name}")
                         for v in views if not _one_group(v)
-                        for name, why in made_of(_rigid(v)).skipped.items()]
+                        for name, why in made_of(_rigid(v), ctx.style.crease_deg,
+                                                 False).skipped.items()]
         lost = [Unmeasured(f"{NAME}: skipped ({why}): {item}")
                 for v in views for item, why in sorted(self._all(ctx)[v.key][1])]
-        needs = {v.key for v in views if _layout(v) is not None}
+        lays = {v.key: _layout(v, ctx.style.crease_deg) for v in views}
+        needs = {key for key, lay in lays.items() if lay is not None}
         lone = [f"{NAME}: not applicable (fewer than two swept groups): {v.key}"
                 for v in views if v.key not in needs]
+        unplanted = [Unmeasured(f"{NAME}: skipped (no plant can be measured: every group's parts "
+                                f"would pass the kit's sample cap where they meet its cage in a "
+                                f"move the sweep makes): {v.key}")
+                     for v in views if v.key in needs and _plant_group(lays[v.key]) is None]
         return (pieces.coverage(ctx, NAME, self.kinds, printed=True) + ungrouped + cables
-                + unmeasurable + lost + lone)
+                + unmeasurable + lost + lone + unplanted)

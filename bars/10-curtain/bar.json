@@ -1,0 +1,59 @@
+{
+  "slug": "10-curtain",
+  "title": "Curtain on a rod over a wall, baked",
+  "class": "assembly",
+  "default": false,
+  "piece": "curtain:Curtain",
+  "reads": "A tan wall 3.05 m wide and 2.74 m high on a dark brown floor 2.25 m deep (2.13 m clear of the wall). A dark bronze rod 2.11 m long and 0.04 m across lies in three brackets on the wall, with a round end piece on each end, its axis 2.55 m up. Fifteen rings hang on it, each carrying a small clip that pinches the top edge of a floor-length panel: on the right a heavy mustard velvet panel in six open folds, on the left a pale sheer panel in seven folds, light coming through it. Each panel is 2.49 m long and its hem stands 1 cm above the floor. One wide soft light in front of and above the wall is baked, so each panel's shadow falls on the wall and floor behind it.",
+  "fits": "A comparison bar for hung cloth held by real hardware (rings on a rod, clips that pinch the cloth, brackets fixed to a wall), baked in `full` mode under one soft area light: a heavy cloth with a sheen and a transmitting sheer cloth on one wall, the light each lets through to the wall and floor behind it, a piece placed `on` a rest mount of a wall (`receiver`), and a row of small parts hanging from a rod (15 rings, 15 clips).",
+  "wrong_for": "Cloth that drapes, bunches, billows or lies on something: the maker gives a folded sheet only, with straight folds, no pleated heading, no puddle at the floor and no knots. A window: the wall has no opening. A lined curtain. A hard light. Judging how closely the browser matches Blender for the sheer cloth: the browser's sheer cloth gets lighter with distance.",
+  "references": [
+    {
+      "key": "M",
+      "url": "https://www.ikea.com/us/en/p/majgull-room-darkening-curtains-1-pair-beige-yellow-with-heading-tape-40586023/",
+      "gives": "IKEA US MAJGULL page (the heavy cloth): a panel is 98 in long, 100 % polyester, 16 gliders and hooks a panel. The drop is 98 in = 2.489 m."
+    },
+    {
+      "key": "T",
+      "url": "https://www.ikea.com/us/en/p/teresia-sheer-curtains-1-pair-white-with-rod-pocket-90232331/",
+      "gives": "IKEA US TERESIA page (the sheer cloth): a panel is 98 in long; 'Good to know': multiply the rod width by 1.5 for a full look, or 2 for an extra full look. The sheer takes 2 and the heavy 1.8."
+    },
+    {
+      "key": "H",
+      "url": "https://www.ikea.com/us/en/p/hugad-curtain-rod-black-30217135/",
+      "gives": "IKEA US HUGAD page: a rod 47 to 83 in long, 1 1/8 in across, with 3 brackets for 55 to 83 in. The rod is 83 in = 2.108 m with 3 brackets."
+    },
+    {
+      "key": "B",
+      "url": "https://www.ikea.com/us/en/p/betydlig-wall-ceiling-bracket-black-60217228/",
+      "gives": "IKEA US BETYDLIG page: 4 1/4 in wide, 1 in high, 5 3/4 in long. Which number is which is a reading (the plate's height, the arm's width, the projection)."
+    },
+    {
+      "key": "R",
+      "url": "https://www.ikea.com/us/en/p/syrlig-curtain-ring-with-clip-and-hook-black-80224096/",
+      "gives": "IKEA US SYRLIG page: a ring with a clip and a hook, a ring diameter larger than the rod's."
+    },
+    {
+      "key": "Q",
+      "url": "https://www.diy.com/ideas--advice/home--furnishing/curtains-blinds--shutters/how-to-measure-for-curtains",
+      "gives": "B&Q measuring guide: floor-length curtains sit 1 to 2 cm above the floor; the drop is measured subtracting 1 cm. The hem stands 0.01 m up."
+    },
+    {
+      "key": "C",
+      "url": "https://www.minneapolismn.gov/media/-www-content-assets/documents/Attic-bedrooms-1-2-family-dwellings.pdf",
+      "gives": "Minneapolis Construction Code Services guide, quoting the 2015 Minnesota Residential Code: a habitable room is not under 7 ft in any horizontal dimension and 70 sq ft in floor area. The room is that least, as bar 07."
+    },
+    {
+      "key": "choices",
+      "file": "README.md",
+      "gives": "The modelling choices, each in the README's tables with its value and reason: the wall's 9 ft, the rod's axis 0.12 m off the wall, the panels' gathered width and folds, the cloth and clip thicknesses, the rings, hooks and clips, view.nearest_m 0.5 m and view.farthest_m 4.05 m, the stage's light, thirteen cameras, density (128 texels per metre, raised from 64 when `lightmap-density` named the curtain at 256 samples) and samples (256, for the grain on the wall by the sheer's shade, not for a check), and every value of `materials.json` (each a look choice, except the Sheer record, which copies bar 08's; the velvet is the owner's pick, shared with the armchair)."
+    }
+  ],
+  "files": {
+    "style": "style.json",
+    "pack": "curtain.pack.json",
+    "glb": "curtain.glb",
+    "scene": "scene",
+    "sheet": "sheet.png"
+  }
+}

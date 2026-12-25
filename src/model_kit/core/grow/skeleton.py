@@ -118,6 +118,14 @@ def ring_lows(pts: np.ndarray, radii: np.ndarray) -> np.ndarray:
     return pts[:, 1] - radii * share
 
 
+def wood_lows(pts: np.ndarray, radii: np.ndarray, rooted: bool) -> np.ndarray:
+    """(n,) how low a limb's wood reaches at each point, against the soil. One reading for the
+    grower, which turns a low limb up, and for the floor check. A rooted limb stands on the soil,
+    so it is read by its rings (`ring_lows`): an upright one reaches no lower than its axis. Any
+    other limb is read a whole radius below its axis, whichever way it points."""
+    return ring_lows(pts, radii) if rooted else pts[:, 1] - radii
+
+
 def limb_at(
     pts: np.ndarray, radii: np.ndarray, t: float, cum: np.ndarray | None = None
 ) -> tuple[np.ndarray, float, np.ndarray]:

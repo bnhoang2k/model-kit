@@ -1,5 +1,5 @@
 """What the checks that measure items one by one (frames, sides, mirror-pair, receiver,
-connectors) share.
+connectors) share, and the units and gaps of any check with several rules.
 
 An `Entry` is one measured item: whether it passes now and why not. It holds no plant. Each of
 those checks builds its plant units in `plants`, from the manifest and the geometry alone, and
@@ -17,7 +17,7 @@ from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from model_kit.core.metagate import Plant, PlantUnit
+from model_kit.core.metagate import Plant, PlantUnit, Unmeasured
 
 
 @dataclass(frozen=True)
@@ -25,6 +25,27 @@ class Entry:
     item: str
     ok: bool
     detail: str = ""
+    rule: str = ""  # the rule that judges it (`Finding.rule`)
+
+
+@dataclass(frozen=True)
+class Gap:
+    """A rule with nothing to judge on one item, and why. Not `measured` when the scene leaves out
+    something the rule needs, so the run is partial. Its line and its unit give one reason, and the
+    gate prints it once."""
+
+    rule: str
+    why: str
+    item: str
+    measured: bool = True
+
+    def line(self, check: str) -> str:
+        if self.measured:
+            return f"{check}: not applicable ({self.why}): {self.item}"
+        return Unmeasured(f"{check}: skipped ({self.why}): {self.item}")
+
+    def unit(self) -> PlantUnit:
+        return PlantUnit(self.item, (), not_applicable=self.why, rules=(self.rule,))
 
 
 # One candidate: (label, the planted scene), and for a clip check the sample indexes the fault
@@ -32,11 +53,14 @@ class Entry:
 Candidate = tuple[str, Any] | tuple[str, Any, Collection[int]]
 
 
-def unit(item: str, candidates: Iterable[Candidate]) -> PlantUnit:
-    """The plant unit of `item`: each candidate is one plant, in the order to try."""
+def unit(item: str, candidates: Iterable[Candidate], *, rule: str = "",
+         dummy: Plant | None = None) -> PlantUnit:
+    """The plant unit of `item`: each candidate is one plant, in the order to try, then the
+    `dummy` (`PlantUnit.dummy`). `rule` is the rule that must catch them (`Plant.rule`)."""
     return PlantUnit(item, tuple(
-        Plant(f"{label}: {item}", item, planted, samples=frozenset(rest[0]) if rest else frozenset())
-        for label, planted, *rest in candidates))
+        Plant(f"{label}: {item}", item, planted, rule=rule,
+              samples=frozenset(rest[0]) if rest else frozenset())
+        for label, planted, *rest in candidates), dummy=dummy)
 
 
 def first_middle_last(ids: Sequence[int]) -> list[int]:

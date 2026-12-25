@@ -13,7 +13,8 @@ check that holds a `SurfaceIndex` gets the speed with no edit. The brute-force f
 reference (`geom._closest_dense`, `geom.ray_counts`) and the tests hold both to them.
 
 What a query answers is fixed by the exact per-triangle arithmetic. `closest` runs
-`geom._closest_on_triangles` itself. `inside` forms the same Moller-Trumbore terms as
+the body of `geom._closest_on_triangles` itself (`geom._region_points`, fed per-triangle terms the
+tree forms once). `inside` forms the same Moller-Trumbore terms as
 `geom.ray_counts` but sums them in another order (a per-row dot product, not a matrix product), so a
 value can differ from `ray_counts` in its last bits; the float slack on the barycentric edges is
 what keeps a ray through an edge counted, and the tests hold the two equal. The tree only decides
@@ -28,13 +29,17 @@ Other part-against-part checks reuse these two queries:
 - `deepest(points, groups, floor)`: the deepest inside point of each group, above a floor. Test C of
   overlap needs one maximum per (vertex group, shell), not a depth for every vertex. A crossing
   depth (the deepest point of one part inside another) is the same question with one group.
+- `sunk(points, within)`: which of many points on one surface are inside, how deep the deepest is
+  and which lie on the surface, from one search per cell of neighbouring points. The crossing
+  depth of two parts asks it of every surface sample they share.
 """
 
+from functools import cached_property
 from typing import NamedTuple
 
 import numpy as np
 
-from model_kit.core import geom
+from model_kit.core import geom, memo
 from model_kit.core.geom import (
     _BOUND_SLACK,
     _RAY_EDGE_SLACK,
@@ -49,8 +54,9 @@ from model_kit.core.geom import (
 # query answers (the tests run it from 1 to more than the mesh holds).
 BVH_LEAF = 4
 
-# `deepest` first measures every SEED_STRIDE-th point of each group. Structural: it sets how many
-# points seed the bounds, never what the query answers (the tests run it from 1 up).
+# `deepest` first measures every SEED_STRIDE-th point of each group, and `sunk` one point in about
+# as many. Structural: it sets how many points seed the bounds, never what the query answers (the
+# tests run it from 1 up).
 SEED_STRIDE = 8
 
 # A `closest` walk starts at the lowest tree level that holds at most this many (point, node)
@@ -131,6 +137,15 @@ class Deepest(NamedTuple):
     row: np.ndarray  # (K,) its row in the query (the lowest row among equal depths)
 
 
+class Sunk(NamedTuple):
+    """The answer of `Bvh.sunk` for M points."""
+
+    inside: np.ndarray  # (M,) True where the point is inside the mesh
+    deepest: np.ndarray  # () the inside points' largest distance to the surface (0 for none)
+    touching: np.ndarray  # (K,) rows of the inside points no further than `within` from it
+    normal: np.ndarray  # (K, 3) unit normal of the face nearest each of those
+
+
 class _Ray(NamedTuple):
     """What a ray direction needs of a mesh, formed once per ray and mesh."""
 
@@ -168,7 +183,7 @@ class Bvh:
         self._lox, self._hix = _levels(self._tlo, self._thi, self._leaf)
         size = float((self._hix[-1][:, 0] - self._lox[-1][:, 0]).max())
         self._pad = _SLAB_PAD * (size if size > 0 else 1.0)
-        self._rays: dict[int, _Ray] = {}
+        self._rays: dict[tuple, _Ray] = {}
         self.last_pairs = 0
 
     def __len__(self) -> int:
@@ -228,9 +243,18 @@ class Bvh:
                 near = geom._dot(gap, gap) <= self._limit2(best.d2[rp + base])
                 rp, rt, p = rp[near], rt[near], p[near]
             self.last_pairs += len(rt)
-            t = self._sorted[rt]
-            q = geom._closest_on_triangles(p, t[:, 0], t[:, 1], t[:, 2])
+            a, b, c, ab, ac, flat = self._terms
+            q = geom._region_points(p, a[rt], b[rt], c[rt], ab[rt], ac[rt], flat[rt])
             best.merge(rp + base, geom._dot(p - q, p - q), q, self._order[rt])
+
+    @cached_property
+    def _terms(self) -> tuple[np.ndarray, ...]:
+        """Per triangle in sorted order, formed when `closest` first asks: the corners a, b, c,
+        the edges ab and ac, and the flat test (`geom._flat_triangles`). The exact test gathers
+        these by row instead of forming them again for every (point, triangle) pair."""
+        a, b, c = (np.ascontiguousarray(self._sorted[:, k]) for k in range(3))
+        ab, ac = b - a, c - a
+        return a, b, c, ab, ac, geom._flat_triangles(a, b, c, ab, ac)
 
     def _nearest_chunk(self, chunk, base, best) -> None:
         """Nearest triangles for the points of `chunk`, which start at row `base` of the query.
@@ -272,6 +296,35 @@ class Bvh:
         can make one of the faces nearer by a hair, and the exact arithmetic decides.
         """
         pts = geom._as_points(pts)
+        return self._remembered("bvh.closest", pts, self._closest)
+
+    def _remembered(self, table: str, pts: np.ndarray, query, *also):
+        """`query(pts)` through the run's memo, keyed by the content of the triangles and the
+        points: a gate run asks the same query of the same surface many times (a check's plants and
+        another check's real run measure the same pairs). The key also holds the constants that
+        shape the walk, which change `last_pairs` though never the answer, and `also`, what else
+        the query was given. A hit restores `last_pairs` and hands out copies. Outside a run it
+        just queries."""
+        if not memo.active():
+            return query(pts)
+        key = (self._content, geom.content(pts), self._leaf, START_PAIRS, geom.PAIR_BUDGET,
+               geom.PAIR_BLOCK, *also)
+
+        def compute():
+            return query(pts), self.last_pairs
+
+        answer, self.last_pairs = memo.cached(table, key, compute)
+        if isinstance(answer, np.ndarray):
+            return answer.copy()
+        return type(answer)(*(a.copy() for a in answer))
+
+    @cached_property
+    def _content(self) -> tuple:
+        """The memo key of this tree's triangles (`geom.content`), read once."""
+        return geom.content(self._tris)
+
+    def _closest(self, pts: np.ndarray) -> Nearest:
+        """`closest` on checked points, with no memo."""
         best = _Best(len(pts))
         self.last_pairs = 0
         step = max(1, geom.PAIR_BUDGET // self._lox[0].shape[1])
@@ -286,15 +339,15 @@ class Bvh:
 
     # --- inside ------------------------------------------------------------------------------
 
-    def _ray(self, k: int) -> _Ray:
-        """The terms of ray k: Moller-Trumbore per triangle (the terms of `geom.ray_counts`, summed
-        in another order), and the outline boxes.
+    def _ray(self, d: np.ndarray) -> _Ray:
+        """The terms of the rays along unit `d`: Moller-Trumbore per triangle (the terms of
+        `geom.ray_counts`, summed in another order), and the outline boxes.
 
         Seen along the ray, a hit is the origin falling inside the triangle's outline. So the
         outline's box, in two axes across the ray, is a cheap test, and the boxes join up the tree
         as the 3D boxes do. A hit is never lost to it: the boxes are grown by the float pad."""
-        if k not in self._rays:
-            d = RAYS[k]
+        key = tuple(d.tolist())
+        if key not in self._rays:
             a = self._sorted[:, 0]
             e1, e2 = self._sorted[:, 1] - a, self._sorted[:, 2] - a
             pvec = np.cross(d, e2)
@@ -311,15 +364,15 @@ class Bvh:
             lo = np.minimum(np.minimum(seen[:, 0], seen[:, 1]), seen[:, 2]) - self._pad
             hi = np.maximum(np.maximum(seen[:, 0], seen[:, 1]), seen[:, 2]) + self._pad
             node_lo, node_hi = _levels(lo, hi, self._leaf)
-            self._rays[k] = _Ray(live, inv, mats, [(a * m).sum(axis=1) for m in mats], across,
-                                 np.ascontiguousarray(lo.T), np.ascontiguousarray(hi.T), node_lo,
-                                 node_hi)
-        return self._rays[k]
+            self._rays[key] = _Ray(live, inv, mats, [(a * m).sum(axis=1) for m in mats], across,
+                                   np.ascontiguousarray(lo.T), np.ascontiguousarray(hi.T), node_lo,
+                                   node_hi)
+        return self._rays[key]
 
-    def _odd(self, origins, k: int) -> np.ndarray:
-        """Whether ray k from each origin hits the mesh an odd number of times."""
-        ray = self._ray(k)
-        odd = np.zeros(len(origins), dtype=bool)
+    def _hits(self, origins, d: np.ndarray):
+        """Every hit of the ray along `d` from each origin, in chunks: `(rows of the origins, how far
+        along)`, one row per hit."""
+        ray = self._ray(d)
         step = max(1, geom.PAIR_BUDGET // self._lox[0].shape[1])
         block = max(1, geom.PAIR_BLOCK // self._leaf)
         for start in range(0, len(origins), step):
@@ -335,7 +388,6 @@ class Bvh:
                 pi, ni = pi[keep], ni[keep]
                 if level:
                     pi, ni = self._children(level, pi, ni)
-            counts = np.zeros(len(chunk), dtype=int)
             for s in range(0, len(pi), block):
                 rp, rt = self._expand(pi[s : s + block], ni[s : s + block])
                 keep = np.ones(len(rp), dtype=bool)
@@ -356,9 +408,24 @@ class Bvh:
                     & (u + v <= 1 + _RAY_EDGE_SLACK)
                     & (t > _RAY_T_MIN)
                 )
-                counts += np.bincount(rp[hit], minlength=len(chunk))
-            odd[start : start + len(chunk)] = counts % 2 == 1
-        return odd
+                yield rp[hit] + start, t[hit]
+
+    def _odd(self, origins, k: int) -> np.ndarray:
+        """Whether ray k from each origin hits the mesh an odd number of times."""
+        counts = np.zeros(len(origins), dtype=int)
+        for rows, _ in self._hits(origins, RAYS[k]):
+            counts += np.bincount(rows, minlength=len(origins))
+        return counts % 2 == 1
+
+    def along(self, pts, d) -> np.ndarray:
+        """How far each point goes along the unit direction `d` before it meets the surface, inf
+        where it meets nothing: the same answer as `geom.exits` for one direction."""
+        pts, d = geom._as_points(pts), np.asarray(d, dtype=float)
+        self.last_pairs = 0
+        out = np.full(len(pts), np.inf)
+        for rows, t in self._hits(pts, d):
+            np.minimum.at(out, rows, t)
+        return out
 
     def inside(self, pts) -> np.ndarray:
         """True where a point is inside the closed mesh: the same answer as `geom.inside`, an odd
@@ -368,6 +435,10 @@ class Bvh:
         first two disagree: when they agree, the third cannot change the majority.
         """
         pts = geom._as_points(pts)
+        return self._remembered("bvh.inside", pts, self._inside)
+
+    def _inside(self, pts: np.ndarray) -> np.ndarray:
+        """`inside` on checked points, with no memo."""
         out = np.zeros(len(pts), dtype=bool)
         self.last_pairs = 0
         root_lo, root_hi = self._lox[-1][:, 0], self._hix[-1][:, 0]
@@ -489,3 +560,84 @@ class Bvh:
         self.last_pairs = tests
         won = best > floor
         return Deepest(names[won], best[won], best_row[won])
+
+    # --- many neighbouring points at once ----------------------------------------------------
+
+    def sunk(self, pts, within: float) -> Sunk:
+        """Which points are inside the closed mesh, how deep the deepest of those lies, and which
+        of them lie no further than `within` from the surface: the same answers, to the last bit, as
+        `inside` on every point and `closest` on every inside point, with far fewer searches for the
+        nearest surface when the points are many and near each other (the samples of a surface).
+
+        Every point casts its own rays. A ray through an edge two faces share counts both, so a
+        point can read as on the wrong side, and its neighbours say nothing about that.
+
+        The inside points fall into cells of neighbours, and one point of each cell is searched. The
+        distance to the surface changes by at most the distance moved, so that one answer bounds
+        the rest of its cell: a point the surface cannot come within `within` of is not touching.
+        Each point's distance to the face nearest its cell's point is an upper bound on its depth,
+        and only the points whose bound is over the deepest found so far are searched, the highest
+        first.
+        """
+        pts = geom._as_points(pts)
+        return self._remembered("bvh.sunk", pts, lambda p: self._sunk(p, within), within,
+                                SEED_STRIDE)
+
+    def _sunk(self, pts: np.ndarray, within: float) -> Sunk:
+        """`sunk` on checked points, with no memo."""
+        tests = 0
+
+        def search(query, p):
+            nonlocal tests
+            answer = query(p)
+            tests += self.last_pairs
+            return answer
+
+        inside = search(self._inside, pts)
+        rows = np.flatnonzero(inside)
+        pts = pts[rows]
+        first, cell = _cells(pts, SEED_STRIDE)
+        near = search(self._closest, pts[first])
+        moved = pts - pts[first][cell]
+        moved = np.sqrt(geom._dot(moved, moved))
+        least = near.dist[cell] * (1 - _BOUND_SLACK) - moved * (1 + _BOUND_SLACK) - self._pad
+        # The points that may touch the surface get the whole search.
+        close = np.flatnonzero(least <= within)
+        exact = search(self._closest, pts[close])
+        touching = exact.dist <= within
+        deepest = max(near.dist.max(initial=0.0), exact.dist.max(initial=0.0))
+        # A bound by one exact test: no point is further from the surface than from one face of it.
+        left = np.flatnonzero(least > within)
+        p, (a, b, c) = pts[left], self._tris[near.face[cell[left]]].transpose(1, 0, 2)
+        tests += len(left)
+        gap = p - geom._closest_on_triangles(p, a, b, c)
+        most = np.sqrt(geom._dot(gap, gap))
+        take = SEED_STRIDE
+        while True:
+            over = most > deepest
+            left, most = left[over], most[over]
+            if not len(left):
+                break
+            order = np.argsort(-most, kind="stable")
+            deepest = max(deepest, search(self._closest, pts[left[order[:take]]]).dist.max())
+            left, most = left[order[take:]], most[order[take:]]
+            take *= 4
+        self.last_pairs = tests
+        return Sunk(inside, np.asarray(deepest), rows[close[touching]], exact.normal[touching])
+
+
+def _cells(pts: np.ndarray, share: int) -> tuple[np.ndarray, np.ndarray]:
+    """The points in cube cells of about `share` points each, for points spread over a surface:
+    the first row of each cell, (C,), and the cell of each point, (M,)."""
+    if len(pts) == 0:
+        return np.zeros(0, dtype=np.intp), np.zeros(0, dtype=np.intp)
+    lo = pts.min(axis=0)
+    span = float((pts.max(axis=0) - lo).max()) or 1.0
+    side = span * np.sqrt(share / len(pts))  # one flat square's worth
+    for _ in range(2):  # then as many times over as the surface folds in its box
+        at = ((pts - lo) / side).astype(np.int64)
+        wide = int(span / side) + 1
+        _, first, cell = np.unique((at[:, 0] * wide + at[:, 1]) * wide + at[:, 2],
+                                   return_index=True, return_inverse=True)
+        side *= np.sqrt(max(1.0, len(first) * share / len(pts)))
+    return first, cell.reshape(-1)

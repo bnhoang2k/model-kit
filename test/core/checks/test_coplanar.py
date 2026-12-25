@@ -282,7 +282,7 @@ def test_a_piece_without_a_farthest_view_is_unmeasured_and_not_planted():
     assert findings(bare) == []
     lines = [x for x in CHECK.coverage(bare) if isinstance(x, Unmeasured)]
     assert any("farthest" in x and "kit:Thing" in x for x in lines), lines
-    assert CHECK.plants(bare) == []
+    assert not any(u.candidates for u in CHECK.plants(bare))
     assert run_gate([Coplanar()], bare, None).status == "partial"
 
 
@@ -514,7 +514,7 @@ def test_a_face_copied_into_its_neighbour_is_caught_on_two_pieces():
 def test_the_plants_come_from_the_geometry_and_never_call_the_verdict(monkeypatch):
     ctx = two_parts({"mark": patch(y=HOST_TOP + 0.01)}, MARK)
     refuses_the_core(monkeypatch, coplanar, "_shared_plane", "_overlap", "_find", "_candidates")
-    assert [u.item for u in CHECK.plants(ctx)] == ["kit:Thing base x mark flicker"]
+    assert [u.item for u in CHECK.plants(ctx) if u.candidates] == ["kit:Thing base x mark flicker"]
     layout = slabs()
     assert [u.item for u in CHECK.plants(layout) if u.item.startswith("yard")] == [
         "yard a x a_plant flicker"]

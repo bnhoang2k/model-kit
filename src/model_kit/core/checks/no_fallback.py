@@ -27,13 +27,15 @@ code). A source that does not parse raises.
 
 **The lookup.** `anchor()` is run on a mount ref that no piece has, and it must raise
 `AnchorMissing`. Item `anchor missing-mount`. This rule needs no sources, so it runs on every
-scene. The plant for it is a stand-in lookup that returns a default (`with_anchor`); a scene
-carries it to the check as `anchor_fn`, which only a plant sets.
+scene. Two rules share the item: the lookup must raise (`returned a value`), and what it raises
+must be `AnchorMissing` (`wrong error`). The plant for each is a stand-in lookup (`with_anchor`),
+one that returns a default and one that raises a `KeyError`; a scene carries it to the check as
+`anchor_fn`, which only a plant sets.
 
 The other plants add a build script that holds each fault. They are listed in `PLANT_FAULTS`,
 beside the script, and not read back from the scan: a plant that asked the scan for its items
 could not tell a blind scan from a clean one. A test pins the list to the script. The lookup's
-plant is always built; the gate skips it when the real lookup already fails.
+plants are always built; the gate skips one when the real lookup already fails its rule.
 """
 
 from __future__ import annotations
@@ -45,9 +47,10 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import Any
 
+from model_kit.core.checks.entries import unit
 from model_kit.core.errors import AnchorMissing, ManifestError
 from model_kit.core.manifest import Ref, anchor
-from model_kit.core.metagate import Finding, Plant, PlantUnit, Unmeasured
+from model_kit.core.metagate import Finding, PlantUnit, Unmeasured
 from model_kit.core.scene import SceneCtx
 
 NAME = "no-fallback"
@@ -60,6 +63,11 @@ ANNOUNCED = ("fallback", "MISMATCH")
 ANNOUNCED_ANY_CASE = ("fallback",)
 # The errors an `except` ... `pass` may not swallow (a bare `except` is the same fault).
 SWALLOWED = ("Exception", "BaseException")
+
+GET_DEFAULT, GET_NO_DEFAULT = "get-default", "get-no-default"
+CONDITIONAL_INDEX = "conditional-index"
+PRINT, EXCEPT_PASS = "print", "except-pass"
+RETURNED, WRONG_ERROR = "returned a value", "wrong error"
 
 ANCHOR_ITEM = "anchor missing-mount"
 MISSING_ID = "missing_mount"
@@ -157,9 +165,9 @@ def _scan_source(name: str, text: str) -> dict[str, list[int]]:
                 receiver = _name_of(func.value)
                 if receiver and _watched(receiver):
                     if len(node.args) >= 2 or any(k.arg == "default" for k in node.keywords):
-                        rule = "get-default"
+                        rule = GET_DEFAULT
                     elif len(node.args) == 1 and not node.keywords:
-                        rule = "get-no-default"
+                        rule = GET_NO_DEFAULT
                     else:
                         continue
                     hits.setdefault(f"{name} {rule} {receiver}", []).append(node.lineno)
@@ -169,28 +177,28 @@ def _scan_source(name: str, text: str) -> dict[str, list[int]]:
                     found = word.casefold() in text_of.casefold() if word in ANNOUNCED_ANY_CASE \
                         else word in text_of
                     if found:
-                        hits.setdefault(f"{name} print {word}", []).append(node.lineno)
+                        hits.setdefault(f"{name} {PRINT} {word}", []).append(node.lineno)
         elif isinstance(node, ast.IfExp):
             table = _indexed_when_present(node)
             if table and _watched(table):
-                hits.setdefault(f"{name} conditional-index {table}", []).append(node.lineno)
+                hits.setdefault(f"{name} {CONDITIONAL_INDEX} {table}", []).append(node.lineno)
         elif isinstance(node, ast.ExceptHandler):
             if ((node.type is None or any(_name_of(t) in SWALLOWED for t in _caught(node.type)))
                     and all(isinstance(b, ast.Pass) for b in node.body)):
-                hits.setdefault(f"{name} except-pass", []).append(node.lineno)
+                hits.setdefault(f"{name} {EXCEPT_PASS}", []).append(node.lineno)
     return hits
 
 
 _WHY = {
-    "get-default": "a default on a lookup of anchors, holds, mounts, clamps, seats or use stations "
+    GET_DEFAULT: "a default on a lookup of anchors, holds, mounts, clamps, seats or use stations "
                    "turns a miss into a made-up point; index it so a miss raises",
-    "get-no-default": "a lookup of anchors, holds, mounts, clamps, seats or use stations that "
-                      "returns None on a miss carries the miss on as a point; index it so a "
-                      "miss raises",
-    "conditional-index": "`T[k] if k in T else d` is a default on a lookup of anchors, holds, "
+    GET_NO_DEFAULT: "a lookup of anchors, holds, mounts, clamps, seats or use stations that "
+                    "returns None on a miss carries the miss on as a point; index it so a miss "
+                    "raises",
+    CONDITIONAL_INDEX: "`T[k] if k in T else d` is a default on a lookup of anchors, holds, "
                          "mounts, clamps, seats or use stations; index it so a miss raises",
-    "print": "the build announces a fallback or mismatch and carries on; stop it instead",
-    "except-pass": "`except Exception: pass` swallows an error; let it stop the build",
+    PRINT: "the build announces a fallback or mismatch and carries on; stop it instead",
+    EXCEPT_PASS: "`except Exception: pass` swallows an error; let it stop the build",
 }
 
 
@@ -203,7 +211,7 @@ def _source_findings(ctx: SceneCtx, only: Collection[str] | None) -> list[Findin
             rule = item.split(" ")[1]
             where = f"line {lines[0]}" if len(lines) == 1 else \
                 f"lines {', '.join(map(str, sorted(lines)))}"
-            found.append(Finding(NAME, item, f"{where}: {_WHY[rule]}"))
+            found.append(Finding(NAME, item, f"{where}: {_WHY[rule]}", rule))
     return found
 
 
@@ -235,12 +243,23 @@ def _anchor_findings(ctx: SceneCtx, only: Collection[str] | None) -> list[Findin
         return []
     except Exception as exc:  # noqa: BLE001 - any other error is the fault being reported
         return [Finding(NAME, ANCHOR_ITEM, f"anchor() on the missing mount {ref} raised "
-                                           f"{type(exc).__name__}, not AnchorMissing")]
+                                           f"{type(exc).__name__}, not AnchorMissing",
+                        WRONG_ERROR)]
     return [Finding(NAME, ANCHOR_ITEM, f"anchor() on the missing mount {ref} returned {got!r} "
-                                       "instead of raising: a missed lookup must stop the build")]
+                                       "instead of raising: a missed lookup must stop the build",
+                    RETURNED)]
 
 
 # --- the check --------------------------------------------------------------------------------
+
+
+def _returns_none(packs: Any, ref: Ref, *, clip: Any = None) -> None:
+    """A lookup that falls back to nothing."""
+
+
+def _raises_key_error(packs: Any, ref: Ref, *, clip: Any = None) -> None:
+    """A lookup whose miss is an error a build may catch as something else."""
+    raise KeyError(ref.id)
 
 
 def _plant_file(ctx: SceneCtx) -> str:
@@ -253,16 +272,16 @@ def _plant_file(ctx: SceneCtx) -> str:
 class NoFallback:
     name = NAME
     kinds: frozenset[str] = frozenset()  # build scripts and the lookup, not a recipe
+    rules = (GET_DEFAULT, GET_NO_DEFAULT, CONDITIONAL_INDEX, PRINT, EXCEPT_PASS, RETURNED,
+             WRONG_ERROR)
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
         name = _plant_file(ctx)
         planted = dataclasses.replace(ctx, sources={**ctx.sources, name: PLANT_SOURCE})
-        out = [PlantUnit(item, (Plant(f"script: {item}", item, planted),))
-               for item in (f"{name} {fault}" for fault in PLANT_FAULTS)]
-        stand_in = with_anchor(ctx, lambda packs, ref, *, clip=None: None)
-        out.append(PlantUnit(ANCHOR_ITEM, (Plant(f"stand-in: {ANCHOR_ITEM}", ANCHOR_ITEM,
-                                                 stand_in),)))
-        return out
+        return [*(unit(f"{name} {fault}", [("script", planted)], rule=fault.split(" ")[0])
+                  for fault in PLANT_FAULTS),
+                *(unit(ANCHOR_ITEM, [("stand-in", with_anchor(ctx, fn))], rule=rule)
+                  for rule, fn in ((RETURNED, _returns_none), (WRONG_ERROR, _raises_key_error)))]
 
     def run(self, ctx: SceneCtx, only: Collection[str] | None = None,
             samples: frozenset[int] = frozenset()) -> list[Finding]:

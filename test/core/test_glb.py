@@ -2,6 +2,7 @@
 
 import json
 import struct
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -10,13 +11,18 @@ import pytest
 from model_kit.core.errors import ManifestError
 from model_kit.core.glb import (
     GlbNode,
+    glb_materials,
     glb_mesh_attributes,
+    glb_node_primitives,
     glb_nodes,
+    materials_from_json,
+    materials_to_json,
     node_name,
     nodes_from_json,
     nodes_to_json,
     read_glb_json,
 )
+from model_kit.core.png import read_png
 
 
 def write_glb(path: Path, js: dict, *, binary: bytes = b"") -> Path:
@@ -179,3 +185,225 @@ def test_an_accessor_that_ends_on_its_buffer_reads(tmp_path):
     js, blob = _one_triangle(36, 3)
     got = glb_mesh_attributes(write_glb(tmp_path / "t.glb", js, binary=blob), "a/b")
     assert got["POSITION"].tolist() == [[0, 0, 0], [1, 0, 0], [0, 1, 0]]
+
+
+def test_glb_node_primitives_keeps_each_primitive_and_its_material(tmp_path):
+    verts = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype="<f4")
+    blob = verts.tobytes() + (verts + 5).tobytes() + np.array([0, 1, 2], dtype="<u2").tobytes()
+    js = {
+        "asset": {"version": "2.0"},
+        "meshes": [{"name": "m", "primitives": [
+            {"attributes": {"POSITION": 0}, "indices": 2, "material": 3},
+            {"attributes": {"POSITION": 1}, "indices": 2}]}],
+        "nodes": [{"name": "a/b", "mesh": 0}],
+        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36},
+                        {"buffer": 0, "byteOffset": 36, "byteLength": 36},
+                        {"buffer": 0, "byteOffset": 72, "byteLength": 6}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+            {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"},
+            {"bufferView": 2, "componentType": 5123, "count": 3, "type": "SCALAR"}],
+    }
+    path = write_glb(tmp_path / "t.glb", js, binary=blob)
+    (first, second) = glb_node_primitives(path, "a/b")
+    assert first[0] == 3 and second[0] is None
+    assert first[1]["POSITION"].tolist() == verts.tolist()
+    assert second[1]["POSITION"].tolist() == (verts + 5).tolist()
+    assert first[1]["indices"].tolist() == second[1]["indices"].tolist() == [0, 1, 2]
+
+
+# --- the materials table ------------------------------------------------------------------
+
+
+def rgb_png(codes: np.ndarray) -> bytes:
+    """An 8-bit RGB PNG of `codes` (h, w, 3 uint8), every row unfiltered."""
+    height, width, _ = codes.shape
+    raw = b"".join(b"\0" + codes[y].tobytes() for y in range(height))
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        crc = zlib.crc32(kind + body)
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", crc)
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def material_glb(tmp_path: Path, materials: list[dict], nodes: dict[str, list],
+                 images: tuple[tuple[str, bytes], ...] = ()) -> Path:
+    """A .glb of `materials`. `nodes` maps a node name to the material index (or None) of each
+    primitive. `images` are (mime type, bytes) pairs, each also a texture of the same index."""
+    blob, views = b"", []
+    for _mime, data in images:
+        views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(data)})
+        blob += data + b"\0" * (-len(data) % 4)
+    js = {"asset": {"version": "2.0"}, "materials": materials,
+          "meshes": [{"name": name, "primitives": [
+              {"attributes": {}} if m is None else {"attributes": {}, "material": m}
+              for m in prims]} for name, prims in nodes.items()],
+          "nodes": [{"name": name, "mesh": i} for i, name in enumerate(nodes)],
+          "images": [{"bufferView": i, "mimeType": mime} for i, (mime, _) in enumerate(images)],
+          "textures": [{"source": i} for i in range(len(images))], "bufferViews": views}
+    return write_glb(tmp_path / "m.glb", js, binary=blob)
+
+
+LACQUER = {
+    "name": "Oak.001", "extras": {"material": "oak", "law": "a rule from a photo"},
+    "pbrMetallicRoughness": {"baseColorFactor": [0.8, 0.6, 0.4, 1.0], "metallicFactor": 0.25,
+                             "roughnessFactor": 0.55},
+    "extensions": {
+        "KHR_materials_clearcoat": {"clearcoatFactor": 0.8, "clearcoatRoughnessFactor": 0.1},
+        "KHR_materials_sheen": {"sheenColorFactor": [0.9, 0.8, 0.7], "sheenRoughnessFactor": 0.4},
+        "KHR_materials_anisotropy": {"anisotropyStrength": 0.5, "anisotropyRotation": 0.75},
+        "KHR_materials_transmission": {"transmissionFactor": 0.3},
+        "KHR_materials_ior": {"ior": 1.45},
+        "KHR_materials_specular": {"specularFactor": 0.6, "specularColorFactor": [0.9, 0.8, 0.7]},
+    },
+}
+
+
+def test_a_material_reads_back_in_the_record_s_field_names(tmp_path):
+    path = material_glb(tmp_path, [LACQUER], {"a/b": [0]})
+    ((material,),) = glb_materials(path).values()
+    assert (material.name, material.key, material.law) == ("Oak.001", "oak",
+                                                           "a rule from a photo")
+    assert material.values == {
+        "base": (0.8, 0.6, 0.4), "metal": 0.25, "roughness": 0.55,
+        "clear_coat": {"amount": 0.8, "roughness": 0.1},
+        "sheen": {"color": (0.9, 0.8, 0.7), "roughness": 0.4},
+        "anisotropy": {"strength": 0.5, "rotation_rad": 0.75},
+        "transmission": 0.3, "ior": 1.45,
+        "specular": {"amount": 0.6, "color": (0.9, 0.8, 0.7)}}
+    assert material.pictures == ()
+
+
+def test_a_value_at_the_gltf_default_is_not_carried(tmp_path):
+    raw = {"name": "Plain", "extras": {"material": "plain"},
+           "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "metallicFactor": 1.0},
+           "extensions": {"KHR_materials_ior": {"ior": 1.5},
+                          "KHR_materials_transmission": {"transmissionFactor": 0},
+                          "KHR_materials_clearcoat": {"clearcoatFactor": 0.0,
+                                                      "clearcoatRoughnessFactor": 0.2},
+                          "KHR_materials_specular": {"specularFactor": 1.0,
+                                                     "specularColorFactor": [1, 1, 1]}}}
+    ((material,),) = glb_materials(material_glb(tmp_path, [raw], {"a/b": [0]})).values()
+    assert material.values == {"clear_coat": {"roughness": 0.2}}
+    assert material.law == ""
+
+
+def test_a_node_with_two_primitives_gives_two_materials_in_order(tmp_path):
+    other = {"name": "Steel", "extras": {"material": "steel"}}
+    path = material_glb(tmp_path, [LACQUER, other], {"a/b": [1, 0], "a/c": [0]})
+    table = glb_materials(path)
+    assert [m.key for m in table["a/b"]] == ["steel", "oak"]
+    assert [m.key for m in table["a/c"]] == ["oak"]
+
+
+def test_a_primitive_with_no_material_gives_none(tmp_path):
+    path = material_glb(tmp_path, [LACQUER], {"a/b": [None, 0]})
+    first, second = glb_materials(path)["a/b"]
+    assert first is None and second.key == "oak"
+
+
+def _oak_with_pictures(transform: bool = True) -> dict:
+    scale = {"extensions": {"KHR_texture_transform": {"scale": [0.5, 0.25],
+                                                      "offset": [0, 0.75]}}} if transform else {}
+    return {"name": "Oak", "extras": {"material": "oak"},
+            "pbrMetallicRoughness": {"baseColorTexture": {"index": 0, **scale},
+                                     "metallicRoughnessTexture": {"index": 1, "texCoord": 1}},
+            "normalTexture": {"index": 2}}
+
+
+def test_a_picture_gives_its_role_scale_and_stats(tmp_path):
+    codes = np.zeros((2, 2, 3), dtype=np.uint8)
+    codes[0, 0] = (255, 255, 255)
+    png = rgb_png(codes)
+    path = material_glb(tmp_path, [_oak_with_pictures()], {"a/b": [0]},
+                        images=(("image/png", png),) * 3)
+    ((material,),) = glb_materials(path).values()
+    base, rough, normal = material.pictures
+    assert [p.role for p in material.pictures] == ["base", "roughness", "normal"]
+    assert (base.tex_coord, base.scale) == (0, (0.5, 0.25))
+    assert (rough.tex_coord, rough.scale) == (1, (1.0, 1.0))  # no transform: scale 1
+    assert normal.scale == (1.0, 1.0)
+    assert base.stats.size == (2, 2) and base.stats.bits == 8
+    assert base.stats.lo == (0, 0, 0) and base.stats.hi == (255, 255, 255)
+    assert base.stats.mean_linear == pytest.approx((0.25, 0.25, 0.25))  # one white of four
+    assert rough.stats.role == "roughness"
+    assert rough.stats.mean_linear == pytest.approx((0.25, 0.25, 0.25))  # kept as stored
+
+
+def test_a_jpeg_picture_has_no_stats(tmp_path):
+    path = material_glb(tmp_path, [_oak_with_pictures(False)], {"a/b": [0]},
+                        images=(("image/jpeg", b"\xff\xd8\xff"),) * 3)
+    ((material,),) = glb_materials(path).values()
+    assert [p.stats for p in material.pictures] == [None, None, None]
+    assert [p.role for p in material.pictures] == ["base", "roughness", "normal"]
+
+
+def test_the_table_survives_to_json_and_back(tmp_path):
+    png = rgb_png(np.arange(2 * 3 * 3, dtype=np.uint8).reshape(2, 3, 3))
+    path = material_glb(tmp_path, [LACQUER, _oak_with_pictures()], {"a/b": [0, None, 1]},
+                        images=(("image/png", png), ("image/jpeg", b"\xff\xd8"),
+                                ("image/png", png)))
+    table = glb_materials(path)
+    raw = json.loads(json.dumps(materials_to_json(table)))
+    assert materials_from_json(Path("m.json"), raw) == table
+
+
+def test_a_materials_json_that_is_not_a_table_raises_and_names_the_file():
+    with pytest.raises(ManifestError, match=r"m\.json.*materials\['a/b'\]\[0\]"):
+        materials_from_json(Path("m.json"), {"a/b": [{"name": "x"}]})
+
+
+# --- a malformed picture is refused, never a crash ------------------------------------------
+
+
+def _chunk(kind: bytes, body: bytes) -> bytes:
+    return (struct.pack(">I", len(body)) + kind + body
+            + struct.pack(">I", zlib.crc32(kind + body)))
+
+
+def _png_of(*chunks: bytes) -> bytes:
+    return b"\x89PNG\r\n\x1a\n" + b"".join(chunks)
+
+
+_HEAD = _chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0))
+_DATA = _chunk(b"IDAT", zlib.compress(b"".join(b"\0" + bytes(6) for _ in range(2))))
+_END = _chunk(b"IEND", b"")
+
+BAD_PNGS = {
+    "a chunk cut off in its length": _png_of(_HEAD) + b"\0\0",
+    "a chunk body that runs past the file": _png_of(_HEAD, _DATA)[:-20],
+    "no IHDR": _png_of(_DATA, _END),
+    "a short IHDR": _png_of(_chunk(b"IHDR", b"\0" * 5), _DATA, _END),
+    "no IDAT": _png_of(_HEAD, _END),
+    "a width of 0": _png_of(
+        _chunk(b"IHDR", struct.pack(">IIBBBBB", 0, 2, 8, 2, 0, 0, 0)),
+        _chunk(b"IDAT", zlib.compress(b"\0\0")), _END),
+    "corrupt zlib": _png_of(_HEAD, _chunk(b"IDAT", b"not a zlib stream"), _END),
+    "an inflated length that does not match the header": _png_of(
+        _HEAD, _chunk(b"IDAT", zlib.compress(b"\0" * 5)), _END),
+    "a filter byte that is unknown": _png_of(
+        _HEAD, _chunk(b"IDAT", zlib.compress(b"".join(b"\x09" + bytes(6) for _ in range(2)))),
+        _END),
+}
+
+
+def test_the_good_picture_the_bad_ones_are_cut_from_reads():
+    assert read_png(_png_of(_HEAD, _DATA, _END)).shape == (2, 2, 4)
+
+
+@pytest.mark.parametrize("name", BAD_PNGS)
+def test_read_png_refuses_a_malformed_file_with_a_manifest_error(name):
+    with pytest.raises(ManifestError):
+        read_png(BAD_PNGS[name])
+
+
+def test_a_bad_embedded_picture_gives_no_stats_and_no_crash(tmp_path):
+    good = rgb_png(np.zeros((2, 2, 3), dtype=np.uint8))
+    images = (("image/png", BAD_PNGS["corrupt zlib"]), ("image/png", BAD_PNGS["no IDAT"]),
+              ("image/png", good))
+    path = material_glb(tmp_path, [_oak_with_pictures(False)], {"a/b": [0]}, images=images)
+    ((material,),) = glb_materials(path).values()
+    assert [p.stats is None for p in material.pictures] == [True, True, False]

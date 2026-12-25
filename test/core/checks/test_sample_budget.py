@@ -15,8 +15,9 @@ import pytest
 
 from model_kit.core import geom
 from model_kit.core.checks import pieces
+from model_kit.core.checks._contact import made_of
 from model_kit.core.checks.bearing import Bearing
-from model_kit.core.checks.crossings import Crossings, made_of
+from model_kit.core.checks.crossings import Crossings
 from model_kit.core.checks.take_apart import TakeApart
 from model_kit.core.errors import TooManySamples
 from model_kit.core.metagate import Unmeasured, run_gate
@@ -80,8 +81,8 @@ def test_the_error_crosses_a_pipe_whole():
 
 @pytest.mark.parametrize("name", PLANTED)
 def test_the_planted_sliver_would_have_asked_for_billions(name):
-    """The sliver's own spacing asks for over a hundred times the cap: the planted fault is the
-    2026-11-16 blow-up, not a smaller one."""
+    """The sliver's own spacing asks for over a hundred times the cap: the planted fault is
+    the full-size blow-up, not a smaller one."""
     make, part = PLANTED[name]
     view = next(pieces.measured_pieces(make_ctx(*make()), {"assembly"}))
     tris = _sliver_part(view, part.split()[-1]).tris
@@ -101,13 +102,18 @@ def test_the_sliver_is_refused_fast_naming_the_part_and_its_thin_spot(name):
     for line in refused:  # bearing's item is the part that rests, and its line names the host
         assert part.split()[-1] in line and "thin spot" in line
     crossing = next(line for line in refused if line.startswith("crossings"))
-    assert crossing.endswith(part) and "its thickness at its centre (" in crossing
+    # crossings caps each pair's samples: the line names the pair, and the part over the cap first
+    pair = crossing.rsplit("): ", 1)[1]
+    assert part.split()[-1] in pair.split(" ", 1)[1].split(" x ")
+    assert crossing.startswith(f"crossings: skipped ({part.split()[-1]}: its thickness at its "
+                               "centre (")
     assert seconds < SECONDS and peak < MEMORY, (seconds, peak)
 
 
 def test_a_part_under_the_cap_is_sampled_as_before():
-    view = next(pieces.measured_pieces(make_ctx(post_on_base()), {"assembly"}))
-    made = made_of(view)
+    ctx = make_ctx(post_on_base())
+    view = next(pieces.measured_pieces(ctx, {"assembly"}))
+    made = made_of(view, ctx.style.crease_deg)
     assert made.skipped == {}
     for solid in made.solids.values():
         assert solid.spacing == CROSS_SAMPLE_OF_THICKNESS * solid.thickness

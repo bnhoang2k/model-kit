@@ -18,7 +18,13 @@ from model_kit.core.checks.seam_jump import SeamJump
 from model_kit.core.errors import BlindCheck
 from model_kit.core.metagate import run_gate
 
-from .bake_scenes import shelf_of_planks, slab_and_boxes, smooth_shelf, smooth_slab
+from .bake_scenes import (
+    REFLECTION_SCENES,
+    shelf_of_planks,
+    slab_and_boxes,
+    smooth_shelf,
+    smooth_slab,
+)
 
 
 def with_noise(make):
@@ -45,12 +51,36 @@ def blind_overlap(monkeypatch):
     monkeypatch.setattr(lightmap_overlap, "_overlaps", lambda bake, only=None: {})
 
 
+def blind_own_overlap(monkeypatch):
+    monkeypatch.setattr(lightmap_overlap, "_own_overlaps", lambda bake, only=None: {})
+
+
 def blind_size(monkeypatch):
     monkeypatch.setattr(bake_files, "_resized", lambda bake: [])
 
 
 def blind_noise(monkeypatch):
-    monkeypatch.setattr(bake_files, "_unnoised", lambda bake: [])
+    real = bake_files._unrecorded
+    monkeypatch.setattr(bake_files, "_unrecorded",
+                        lambda bake, what: [] if what == "noise" else real(bake, what))
+
+
+def blind_error(monkeypatch):
+    real = bake_files._unrecorded
+    monkeypatch.setattr(bake_files, "_unrecorded",
+                        lambda bake, what: [] if what == "error" else real(bake, what))
+
+
+def blind_finite(monkeypatch):
+    monkeypatch.setattr(bake_files, "_not_finite", lambda bake: [])
+
+
+def blind_reflection_missing(monkeypatch):
+    monkeypatch.setattr(bake_files, "_reflection_missing", lambda bake: [])
+
+
+def blind_reflection_size(monkeypatch):
+    monkeypatch.setattr(bake_files, "_reflection_resized", lambda bake: [])
 
 
 def blind_jumps(monkeypatch):
@@ -69,12 +99,30 @@ SCENES = {
     "bake-files-size-planks": (BakeFiles, blind_size, shelf_of_planks),
     "bake-files-noise": (BakeFiles, blind_noise, slab_and_boxes),
     "bake-files-noise-planks": (BakeFiles, blind_noise, shelf_of_planks),
+    "bake-files-error": (BakeFiles, blind_error, slab_and_boxes),
+    "bake-files-error-planks": (BakeFiles, blind_error, shelf_of_planks),
+    "bake-files-finite": (BakeFiles, blind_finite, slab_and_boxes),
+    "bake-files-finite-planks": (BakeFiles, blind_finite, shelf_of_planks),
+    "bake-files-reflection-missing": (
+        BakeFiles, blind_reflection_missing, REFLECTION_SCENES["slab_and_boxes_reflecting"]),
+    "bake-files-reflection-missing-planks": (
+        BakeFiles, blind_reflection_missing, REFLECTION_SCENES["shelf_of_planks_reflecting"]),
+    "bake-files-reflection-size": (
+        BakeFiles, blind_reflection_size, REFLECTION_SCENES["slab_and_boxes_reflecting"]),
+    "bake-files-reflection-size-planks": (
+        BakeFiles, blind_reflection_size, REFLECTION_SCENES["shelf_of_planks_reflecting"]),
+    "bake-files-reflection-extra": (
+        BakeFiles, blind_extra, REFLECTION_SCENES["slab_and_boxes_reflecting"]),
+    "bake-files-reflection-extra-planks": (
+        BakeFiles, blind_extra, REFLECTION_SCENES["shelf_of_planks_reflecting"]),
     "seam-jump": (SeamJump, blind_jumps, smooth_slab),
     "seam-jump-shelf": (SeamJump, blind_jumps, smooth_shelf),
     "lightmap-density": (LightmapDensity, blind_density, with_noise(slab_and_boxes)),
     "lightmap-density-planks": (LightmapDensity, blind_density, with_noise(shelf_of_planks)),
     "lightmap-overlap": (LightmapOverlap, blind_overlap, slab_and_boxes),
     "lightmap-overlap-planks": (LightmapOverlap, blind_overlap, shelf_of_planks),
+    "lightmap-overlap-islands": (LightmapOverlap, blind_own_overlap, slab_and_boxes),
+    "lightmap-overlap-islands-planks": (LightmapOverlap, blind_own_overlap, shelf_of_planks),
 }
 
 

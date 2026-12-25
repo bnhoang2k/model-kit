@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import pytest
+from run_limits import HANG
 
 from model_kit.blender.runner import frozen_copy, run_blender
 from model_kit.core.glb import read_glb_json
@@ -12,7 +13,6 @@ from model_kit.core.manifest import load_clips, load_pack
 from model_kit.core.units import load_style
 
 BAR = Path(__file__).resolve().parents[2] / "bars" / "03-chibi"
-TIMEOUT = 600
 
 pytestmark = pytest.mark.blender
 
@@ -84,7 +84,7 @@ runner.done()
 
 
 def _run(script: Path, args: list, *, blend: Path | None = None):
-    result = run_blender(script, [str(a) for a in args], blend=blend, timeout=TIMEOUT)
+    result = run_blender(script, [str(a) for a in args], blend=blend, timeout=HANG)
     assert "Traceback" not in result.log, result.log
     assert result.ok, result.log
     return result

@@ -15,7 +15,7 @@ module-level constant. `test/test_constant_home.py` enforces that for an upper-c
 to a number, or to a tuple, call or sum of numbers: each is registered there with a category, or
 it moves here. The test does not see a number in a list, a dict, an array call on a list, a
 tuple unpacking, a module-level `if`, a conditional value, or an attribute operand, and it does
-not see a number inside a function or a class. A reviewer reads those.
+not see a number inside a function or a class. Those are read by hand.
 """
 
 import math
@@ -174,6 +174,11 @@ NODE_OF_PIECE_SIZE = WELD_OF_PIECE_SIZE
 # 754 single-precision machine epsilon, and 4 ulps for the exporter's few matrix steps (on the
 # smallest reference piece one rounding alone reaches the bare limit at |p| = 39).
 FLOAT32_EPS = 2.0**-23
+
+# The most a face may tilt from the plane Smart UV Project lays it on, in degrees: a face at that
+# tilt keeps cos(66 deg) of its length across the tilt. The bake unwraps at this angle. Source:
+# Blender's own default for Smart UV Project's Angle Limit (bpy.ops.uv.smart_project, angle_limit).
+UNWRAP_ANGLE_DEG = 66.0
 NODE_FLOAT32_ULPS = 4
 
 # --- Branching checks (core/checks/branching) ------------------------------------------------
@@ -303,7 +308,6 @@ W_PLANE = 4.0 / SOLVER_REFERENCE_REACH**2
 
 # A skin point inside a solid, or nearer than its margin. Form: `100.0 * pen * pen` (at a weight of
 # 25 the solver traded 5 mm of elbow in the ribs for 2.5 cm of reach).
-# 2.5 cm of reach).
 W_SOLID = 100.0 / SOLVER_REFERENCE_REACH**2
 
 # A solid's own back points inside an arm part's surface. Form:
@@ -317,11 +321,6 @@ SOLID_PREFILTER_OF_REACH = 0.07 / SOLVER_REFERENCE_REACH
 # How far an arm part's skin keeps from a body or head solid. Factor of the effector radius.
 # Source: a hand margin of 0.003 for body and head solids.
 SOLID_MARGIN_OF_EFFECTOR = 0.003 / SOLVER_REFERENCE_EFFECTOR_RADIUS
-
-# How far an arm part's skin keeps from a piece of gear. Factor of the effector radius.
-# Source: a hand margin of 0.006 for gear solids (wider than
-# the gate's skin: keys only, the frames between may dip).
-GEAR_MARGIN_OF_EFFECTOR = 0.006 / SOLVER_REFERENCE_EFFECTOR_RADIUS
 
 # An arm part's surface box, grown by this, is the prefilter for a solid's back points. Factor
 # of the effector radius. Form: the box minus 0.003 below and plus 0.003 above.
@@ -352,10 +351,6 @@ SKIN_SAMPLES_PER_CHUNK = 90
 SOLID_SKIN_POINTS_HAND = 36
 SOLID_SKIN_POINTS_FOREARM = 48
 SOLID_SKIN_POINTS_ARM = 16
-
-# Points kept on each part of a solid, so a small screw counts as much as a big shell. Source:
-# every `max(1, n // 40)`th vertex.
-SOLID_SAMPLES_PER_PART = 40
 
 # How far a skin point's blend weights may sum from 1 and still read as one point (float noise
 # in weights that were normalised, not a measuring tolerance).
@@ -570,7 +565,7 @@ ENGAGE_RAYS = 8
 BEARING_WALL_COSINE = math.sqrt(0.5)
 
 
-# --- Crossing depth by part thickness (core/checks/crossings.py, take_apart.py, bearing.py) ----
+# --- Crossing depth by part thickness (core/checks/_contact.py, take_apart.py, bearing.py) ---
 # How far two parts may share space, as a share of the thinner part's local thickness
 # (`geom.thinner_thickness`). Bearing allows a part to sit this deep into its host and keep its
 # contact, so a part crossings accepts is a part bearing still finds seated. Shared
@@ -616,11 +611,9 @@ MAX_SURFACE_SAMPLES = 10_000_000
 
 # --- plant checks ------------------------------------------------------------------------------
 
-# How far past its cited range's upper end the reference-range plants push a tree: the crown is
-# scaled until its spread is this share of the range's upper end, and the leaves are cut away
-# below this share of the crown-base range's upper end. Source: a design call of this kit, a plant
-# at "1.1 x the range's upper end", a margin of ten per cent that the check sees whatever
-# the start.
+# How far past each end of its cited range the reference-range plants push a tree: over the upper
+# end by this factor, under the lower end by the same one. Source: a design call of this kit, a
+# margin of ten per cent that the check sees whatever the start.
 RANGE_PLANT_OVER = 1.1
 
 # Taper and leaf-angle (core/checks/branching/taper.py, leaf_angle.py).
@@ -690,3 +683,15 @@ SEAM_JUMP_SIGMAS = 3.0
 # pure noise: 1 - 1/4. `lightmap-density` takes it off the error before it judges what is left.
 # Source: the variance of a mean of four independent texels (derived in `lightmap_density.py`).
 DENSITY_PURE_NOISE_SHARE = 0.75
+
+# --- Baked pattern pictures (core/pictures.py) -------------------------------------------------
+# The widest spread, in stored 8-bit codes, that still counts as a flat channel in a baked
+# picture. One code is the export's precision, and rounding one constant value can land on two
+# neighbouring codes, so a channel whose lowest and highest code differ by one carries no
+# information. Source: the 8-bit PNG the exporter writes (one code = 1/255 of the range).
+PICTURE_STEP_CODES = 1
+
+# The fewest pixels the finest detail of a baked cloth pattern may take: a repeat needs two
+# samples. Source: the sampling theorem, C. E. Shannon, "Communication in the Presence of Noise",
+# Proc. IRE 37(1), 1949, theorem 1.
+PX_PER_DETAIL = 2

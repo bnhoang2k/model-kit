@@ -67,7 +67,7 @@ that could not be measured (no samples, no sample in the windows) make the run p
 Plants, each a copy of the scene that must read as a finding on its item. They are units built
 from the manifest, the samples and the surface alone, never from the gap, the reach test or the
 seat root the check measures. A target's stale plant and its off-surface plant are two units of
-the same item. A stale unit tries the move one way and then the other, so a point that already
+the same item, each naming its rule, so neither rule can answer for the other. A stale unit tries the move one way and then the other, so a point that already
 sits off its baked number cannot cancel it. The gate skips a unit whose item already fails.
 - stale, hold target: one hold point moved along its `off` so the move is
   `CALIBRATION_FAIL x tol` long in the world.
@@ -117,6 +117,8 @@ from model_kit.core.targets import UP, Resolved, resolve_ref, resolve_target, se
 from model_kit.core.tolerances import CALIBRATION_FAIL, OFF_SURFACE_PLANT_OF_EDGE
 
 NAME = "trace"
+STALE, OFF_SURFACE, SEAT = "stale", "off-surface", "seat"
+RULES = (STALE, OFF_SURFACE, SEAT)
 # Significant digits a length prints with: a decal-thin tolerance such as 0.000075 prints whole.
 _PRINT_DIGITS = 6
 
@@ -454,9 +456,10 @@ def _stale_plants(ctx: SceneCtx, job: _Job) -> list[tuple[str, SceneCtx]]:
 def _job_units(ctx: SceneCtx, job: _Job) -> list[PlantUnit]:
     units = []
     if job.target.baked is not None:
-        units.append(unit(job.item, _stale_plants(ctx, job)))
+        units.append(unit(job.item, _stale_plants(ctx, job), rule=STALE))
     if job.hold is not None:
-        units.append(unit(job.item, [("off-surface", _off_surface_plant(ctx, job))]))
+        units.append(unit(job.item, [("off-surface", _off_surface_plant(ctx, job))],
+                          rule=OFF_SURFACE))
     return units
 
 
@@ -469,7 +472,7 @@ def _seat_unit(ctx: SceneCtx, clip: Clip) -> PlantUnit:
     delta = UP * CALIBRATION_FAIL * tol / res.piece_length_in_world(UP)
     return unit(_seat_item(clip), [
         ("seat", _move_point(ctx, clip.seat.pack, found.piece.name, "seats", found.item.id,
-                             sign * delta)) for sign in (1.0, -1.0)])
+                             sign * delta)) for sign in (1.0, -1.0)], rule=SEAT)
 
 
 # --- the check ------------------------------------------------------------------------------
@@ -478,11 +481,23 @@ def _seat_unit(ctx: SceneCtx, clip: Clip) -> PlantUnit:
 class Trace:
     name = NAME
     kinds: frozenset[str] = frozenset()  # a clip check: it measures no piece's recipe
+    reads = "clips"
+    rules = RULES
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
-        units = [u for job in _jobs(ctx) if isinstance(job, _Job) for u in _job_units(ctx, job)]
-        units += [_seat_unit(ctx, clip) for clip, _ in _seated(ctx)]
-        return units
+        jobs = [job for job in _jobs(ctx) if isinstance(job, _Job)]
+        seats = [clip for clip, _ in _seated(ctx)]
+        if not jobs and not seats:
+            return []
+        units = [u for job in jobs for u in _job_units(ctx, job)]
+        units += [_seat_unit(ctx, clip) for clip in seats]
+        return units + [PlantUnit(f"{rule} rule", (), not_applicable=why, rules=(rule,))
+                        for rule, why, judged in (
+                            (STALE, "no measured target has a baked point",
+                             any(job.target.baked is not None for job in jobs)),
+                            (OFF_SURFACE, "no measured target is a hold",
+                             any(job.hold is not None for job in jobs)),
+                            (SEAT, "no measured clip names a seat", bool(seats))) if not judged]
 
     def run(self, ctx: SceneCtx, only: Collection[str] | None = None,
             samples: frozenset[int] = frozenset()) -> list[Finding]:
@@ -495,12 +510,12 @@ class Trace:
             if job.target.baked is not None and (gap := _stale_gap(job)) > tol:
                 found.append(Finding(NAME, job.item, f"stale: the ref plus offset resolves "
                                                      f"{_length(gap)} from its baked point, "
-                                                     f"over {_length(tol)}"))
+                                                     f"over {_length(tol)}", STALE))
             if job.hold is not None and (missed := _off_surface(ctx, job)) is not None:
                 length, edge = missed
                 found.append(Finding(NAME, job.item, f"off the surface: the in-plane offset "
                                                      f"{length:.4f} lands outside it; the "
-                                                     f"surface reaches {edge:.4f} that way"))
+                                                     f"surface reaches {edge:.4f} that way", OFF_SURFACE))
         for clip, clip_samples in _seated(ctx, only):
             gaps = [(float(np.linalg.norm(expected - actual)), s)
                     for s, expected, actual in _seat_root(ctx, clip, clip_samples)]
@@ -510,7 +525,7 @@ class Trace:
                 frame = float(clip_samples.times[at])
                 found.append(Finding(NAME, _seat_item(clip),
                                      f"root is {_length(gap)} from the seat-derived root at "
-                                     f"frame {frame:g}, over {_length(tol)}"))
+                                     f"frame {frame:g}, over {_length(tol)}", SEAT))
         return found
 
     def coverage(self, ctx: SceneCtx) -> list[str]:

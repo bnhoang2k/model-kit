@@ -1,0 +1,21 @@
+{
+ "good": {
+  "bake": 1, "layout": "t", "mode": "full", "size": 4, "units": "irradiance/pi",
+  "uv_channel": {"a/body": 1}, "unseen": [],
+  "layers": {"x": {"picture": "x.exr"}, "y": {"picture": "y.exr"}},
+  "reflection_units": "radiance",
+  "reflections": {"p": {"position": [0, 0, 1], "size": 64, "placements": ["a"],
+                        "pictures": {"x": "reflect-p-x.exr", "y": "reflect-p-y.exr"}}}
+ },
+ "bad": [
+  {"why": "a newer version", "set": {"bake": 2}, "says": "bake (the record's version) is 2"},
+  {"why": "no version", "drop": ["bake"], "says": "bake (the record's version) is"},
+  {"why": "a version that is text", "set": {"bake": "1"}, "says": "bake (the record's version) is"},
+  {"why": "a version that is true", "set": {"bake": true}, "says": "bake (the record's version) is"},
+  {"why": "another unit", "set": {"units": "irradiance"}, "says": "units is"},
+  {"why": "no unit", "drop": ["units"], "says": "units is"},
+  {"why": "reflections in another unit", "set": {"reflection_units": "irradiance"}, "says": "reflection_units"},
+  {"why": "another reflection unit and no reflections", "set": {"reflection_units": "irradiance"}, "drop": ["reflections"], "says": "reflection_units"},
+  {"why": "reflections with no unit", "drop": ["reflection_units"], "says": "reflection_units"}
+ ]
+}

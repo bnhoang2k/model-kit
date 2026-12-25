@@ -1,0 +1,54 @@
+{
+  "layout": "table",
+  "frame": "gltf",
+  "placements": {
+    "room": {
+      "pack": "table_lamp",
+      "piece": "Room",
+      "position": [
+        0.0,
+        -0.6,
+        -0.35
+      ],
+      "quaternion": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    "table": {
+      "pack": "table_lamp",
+      "piece": "Table",
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "quaternion": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rests_on": "room"
+    },
+    "lamp": {
+      "pack": "table_lamp",
+      "piece": "Lamp",
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "quaternion": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rests_on": "table"
+    }
+  },
+  "stands": {}
+}

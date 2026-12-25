@@ -1,0 +1,45 @@
+{
+  "materials": {
+    "oak": {
+      "base": [0.8, 0.6, 0.4],
+      "metal": 0.0,
+      "roughness": 0.55,
+      "why": "a test value, chosen to exercise the field",
+      "pattern": {
+        "name": "wood_grain",
+        "tile_m": [0.06, 0.03],
+        "px_per_m": 1000.0,
+        "params": {"light": [0.45, 0.28, 0.14], "dark": [0.2, 0.1, 0.05], "plank_m": 0.015}
+      }
+    },
+    "lacquer": {
+      "base": [0.55, 0.12, 0.1],
+      "metal": 0.0,
+      "roughness": 0.45,
+      "why": "a test value, chosen to exercise the field",
+      "clear_coat": {"amount": 0.8, "roughness": 0.2},
+      "specular": {"amount": 0.6, "color": [0.9, 0.8, 0.7]}
+    },
+    "steel": {
+      "base": [0.7, 0.72, 0.75],
+      "metal": 1.0,
+      "roughness": 0.35,
+      "why": "a test value, chosen to exercise the field",
+      "anisotropy": {"strength": 0.6, "rotation_deg": 13.0}
+    },
+    "twill": {
+      "base": [0.3, 0.45, 0.6],
+      "metal": 0.0,
+      "roughness": 0.9,
+      "why": "a test value, chosen to exercise the field",
+      "sheen": {"color": [0.6, 0.7, 0.8], "roughness": 0.5}
+    },
+    "cord": {
+      "base": [0.75, 0.65, 0.35],
+      "metal": 0.0,
+      "roughness": 0.8,
+      "why": "a test value, chosen to exercise the field",
+      "law": "a test value, chosen to exercise the field"
+    }
+  }
+}

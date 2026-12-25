@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from model_kit.core import gate
+from model_kit.core.checks.joints import POINT_OFF_GUEST
 from model_kit.core.checks.pieces import with_piece
 from model_kit.core.checks.receiver import Receiver
 from model_kit.core.errors import BlindCheck, ManifestError
@@ -40,6 +41,8 @@ from .piece_scenes import accepted, refuses_the_core, tried_and_caught
 TOUCH_ITEM = "room lamp touch"
 FITS_ITEM = "room lamp fits"
 PORT_ITEM = "room lamp port"
+# every unit's item on a clean scene: the touch item has a unit for each of its three rules
+PLANTED = [FITS_ITEM, PORT_ITEM, *[TOUCH_ITEM] * 3]
 
 
 def findings(ctx, only=None):
@@ -136,13 +139,13 @@ def test_a_power_or_signal_mount_takes_a_connector_end_not_a_piece():
 
 def test_every_rule_has_a_plant_that_the_check_catches():
     units = Receiver().plants(make_ctx())
-    assert sorted(u.item for u in units) == sorted([TOUCH_ITEM, FITS_ITEM, PORT_ITEM])
-    assert sorted(tried_and_caught(Receiver(), make_ctx())) == sorted(
-        [TOUCH_ITEM, FITS_ITEM, PORT_ITEM])
+    assert sorted(u.item for u in units) == PLANTED
+    assert sorted(tried_and_caught(Receiver(), make_ctx())) == PLANTED
 
 
 def test_the_touch_plant_moves_the_guest_twice_the_limit_along_the_axis():
-    (unit,) = [u for u in Receiver().plants(make_ctx()) if u.item == TOUCH_ITEM]
+    (unit,) = [u for u in Receiver().plants(make_ctx())
+               if (u.item, u.rule) == (TOUCH_ITEM, POINT_OFF_GUEST)]
     plant = accepted(Receiver(), unit)
     moved = plant.ctx.layouts["room"].placements["lamp"].position
     delta = np.asarray(moved) - np.asarray(LAMP_AT)
@@ -197,7 +200,7 @@ def test_a_mount_whose_every_guest_already_fails_needs_no_plant():
     ctx = with_mount(lamp_lifted(CALIBRATION_FAIL * END), "Rack", "cup", fits=("Fan",),
                      kind="power")
     assert items(ctx) == [FITS_ITEM, PORT_ITEM, TOUCH_ITEM]
-    assert sorted(u.item for u in Receiver().plants(ctx)) == [FITS_ITEM, PORT_ITEM, TOUCH_ITEM]
+    assert sorted(u.item for u in Receiver().plants(ctx)) == PLANTED
     assert tried_and_caught(Receiver(), ctx) == []  # the real run reports each: the gate skips them
     assert run_gate([Receiver()], ctx, None).status == "failed"
     assert not any(isinstance(line, Unmeasured) for line in Receiver().coverage(ctx))
@@ -214,7 +217,7 @@ def test_receiver_plants_never_call_the_core(monkeypatch):
     refuses_the_core(monkeypatch, receiver, "_findings", "_entries", "_joint")
     refuses_the_core(monkeypatch, receiver.joints, "seat")
     monkeypatch.setattr(Receiver, "run", lambda *a, **k: 1 / 0)
-    assert [u.item for u in Receiver().plants(ctx)] == want and len(want) == 3
+    assert [u.item for u in Receiver().plants(ctx)] == want and len(want) == 5
 
 
 def test_receiver_plants_caught_on_two_guests():
@@ -224,7 +227,7 @@ def test_receiver_plants_caught_on_two_guests():
     assert findings(ctx) == []
     got = tried_and_caught(Receiver(), ctx)
     assert sorted(got) == sorted(f"room {g} {rule}" for g in ("lamp", "lamp2")
-                                 for rule in ("touch", "fits", "port"))
+                                 for rule in (*["touch"] * 3, "fits", "port"))
     assert run_gate([Receiver()], ctx, None).status == "passed"
 
 
@@ -236,7 +239,7 @@ def test_receiver_plants_caught_on_a_guest_of_another_shape_on_another_host_part
     assert findings(ctx) == []
     got = tried_and_caught(Receiver(), ctx)
     assert sorted(got) == sorted(f"room {g} {rule}" for g in ("lamp", "stool")
-                                 for rule in ("touch", "fits", "port"))
+                                 for rule in (*["touch"] * 3, "fits", "port"))
     assert run_gate([Receiver()], ctx, None).status == "passed"
 
 

@@ -1,0 +1,23 @@
+{
+  "stage": 2,
+  "layout": "room",
+  "mode": "indirect",
+  "texels_per_m": 64,
+  "placement_texels_per_m": {"chair": 128, "lamp": 256},
+  "samples": 256,
+  "seed": 1,
+  "layers": ["sky", "window", "lamp"],
+  "live": ["figure"],
+  "lights": {
+    "sky": {"kind": "hemisphere", "position": [0, 1, 0], "sky_ground": "sky", "layer": "sky"},
+    "window": {"kind": "area", "position": [0.0, 0.9711, 0.7969], "direction": [0, -1.3, -1.067],
+               "size": [0.5388, 0.5388], "layer": "window"}
+  },
+  "piece_lights": {"lamp.bulb": {"layer": "lamp"}},
+  "cameras": {
+    "near": {"position": [-0.6349, 0.9337, -0.2241], "target": [-0.859, 0.9337, -0.5229],
+             "fov_deg": 50, "aspect": 1.5},
+    "far": {"position": [0.0, 1.1952, 1.9824], "target": [0.0, 0.0, -0.7969],
+            "fov_deg": 50, "aspect": 1.5}
+  }
+}

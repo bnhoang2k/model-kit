@@ -4,10 +4,11 @@ import numpy as np
 import pytest
 
 from model_kit.core import gate, geom
-from model_kit.core.checks import crossings, pieces, take_apart
+from model_kit.core.bvh import Bvh
+from model_kit.core.checks import _contact, pieces, take_apart
 from model_kit.core.checks.crossings import Crossings
 from model_kit.core.checks.take_apart import TakeApart
-from model_kit.core.errors import BlindCheck, Unmeasurable
+from model_kit.core.errors import BlindCheck, TooManySamples, Unmeasurable
 from model_kit.core.metagate import Unmeasured, run_gate
 from model_kit.core.scene import piece_key
 from model_kit.core.tolerances import (
@@ -16,16 +17,17 @@ from model_kit.core.tolerances import (
     CROSS_OF_PART_THICKNESS,
     TAKE_APART_STEPS,
 )
+from model_kit.core.units import Style
 
-from ..shapes import box
+from ..shapes import blob, block, box, cylinder, open_plate, plate, soup
 from .piece_scenes import (
+    gated_and_tried,
     make_ctx,
     plants_caught,
     post_on_base,
     refuses_the_core,
     sheet_and_knob,
     strip_and_post,
-    tried_and_caught,
 )
 
 GROUPS = {"base": {"group": "base"}, "post": {"group": "post"}}
@@ -94,7 +96,7 @@ def test_groups_are_built_in_the_order_they_are_first_seen_and_come_off_in_rever
     piece = ctx.packs["kit"].pieces["Thing"]
     assert take_apart.group_order(piece) == ["z", "a"]
     (view,) = pieces.measured_pieces(ctx, TakeApart.kinds)
-    assert take_apart._layout(view).order == ["a", "z"]
+    assert take_apart._layout(view, ctx.style.crease_deg).order == ["a", "z"]
 
 
 @pytest.mark.usefixtures("centre_line_only")
@@ -224,7 +226,7 @@ def test_a_group_at_the_centre_has_no_pull_and_is_tried_in_all_26_ways():
     walled in on every side fails, and it fails whichever of its ways is looked at."""
     ctx = caged()
     (view,) = pieces.measured_pieces(ctx, TakeApart.kinds)
-    assert not take_apart._layout(view).toward["core"].any()
+    assert not take_apart._layout(view, ctx.style.crease_deg).toward["core"].any()
     assert [f.item for f in findings(ctx)] == [CASE]
     assert len(TakeApart().plants(ctx)) == 1  # a piece of two groups always has a plant
 
@@ -243,8 +245,8 @@ def test_take_apart_plants_caught_on_two_pieces():
     from ..bodies.bar03 import bar03_scene
 
     for name, ctx in (("lane", lane(("anchor", "b", "a"))), ("bar 03", bar03_scene())):
-        assert tried_and_caught(TakeApart(), ctx), name  # tried, not skipped, and caught
-        run_gate([TakeApart()], ctx, None)
+        # one gate pass: raises BlindCheck when a tried plant is not caught, and a unit is tried
+        assert gated_and_tried(TakeApart(), ctx), name
 
 
 def test_a_piece_in_one_group_has_nothing_to_take_apart_and_needs_no_plant():
@@ -545,7 +547,7 @@ def test_the_shortcut_never_changes_a_reading(monkeypatch):
               pin_in_plate(seat_over_limit(0.1), anchor_y=-6.0), pin_in_plate(0.0),
               make_ctx(post_on_base(sink=0.05), GROUPS), caged(), long_cage()]
     fast = [TakeApart().run(ctx) for ctx in scenes]
-    monkeypatch.setattr(crossings, "_all_leave", lambda sides: False)
+    monkeypatch.setattr(_contact, "_all_leave", lambda sides: False)
     assert fast == [TakeApart().run(ctx) for ctx in scenes]
 
 
@@ -556,3 +558,543 @@ def test_the_plant_boxes_in_the_cheapest_group_not_the_fewest_triangles(scene, m
     (unit,) = TakeApart().plants(ctx)
     assert unit.item.split(" ")[1] == mover
     assert plants_caught(TakeApart(), ctx)
+
+
+# --- a sleeve on a faceted pole: the facet band, read through `made_of` -----------------
+
+
+def ring_on_rod():
+    """A 114-sided ring 4 mm thick that fits a 28-sided rod of 20 mm exactly, each its own group:
+    the two faceted curves cross by the ring's sagitta all the way round."""
+    parts = {"rod": cylinder((0.0, 0.0), 0.01, -0.3, 0.3, sides=28),
+             "ring": cylinder((0.0, 0.0), 0.1, -0.002, 0.002, sides=114, hole=0.01)}
+    return make_ctx(parts, {"rod": {"group": "rod"}, "ring": {"group": "ring"}})
+
+
+def unmoved_readings(ctx, monkeypatch):
+    """The check's findings, and what `measure` read for each pair with no part moved: a `Cross`,
+    or the `Unmeasurable` it raised."""
+    seen = []
+    real = take_apart.measure
+
+    def spy(a, b):
+        unmoved = not a.shift.any() and not b.shift.any()
+        try:
+            cross = real(a, b)
+        except Unmeasurable as e:
+            if unmoved:
+                seen.append(e)
+            raise
+        if unmoved:
+            seen.append(cross)
+        return cross
+
+    monkeypatch.setattr(take_apart, "measure", spy)
+    return findings(ctx), seen
+
+
+def test_a_sleeve_that_fits_its_faceted_pole_is_contact_at_rest_and_comes_off(monkeypatch):
+    found, seen = unmoved_readings(ring_on_rod(), monkeypatch)
+    assert found == []
+    assert seen and all(cross == _contact.Cross(0.0, 0.0, 0.0) for cross in seen)
+
+
+def test_with_no_crease_angle_the_same_sleeve_is_not_contact_at_rest(monkeypatch):
+    # Proof the fixture needs the facet band: with no crease angle `made_of` reads no facets, and
+    # the ring's hole is read as sunk into the rod (or as unreadable), never as contact.
+    ctx = dataclasses.replace(ring_on_rod(),
+                              style=Style(units_per_metre=1.0, page_camera={}, dials={}))
+    _, seen = unmoved_readings(ctx, monkeypatch)
+    assert seen and not any(cross == _contact.Cross(0.0, 0.0, 0.0) for cross in seen)
+
+
+# --- a part over the sample cap is sampled for each pair, where the pair can meet ---------------
+#
+# A sheet 2 mm thin and 1.25 m across, cut in cells 25 mm wide, has whole-surface samples past the
+# kit's cap (`Solid.whole` is False), but a part meeting it needs only the samples of the cells
+# under that part's box. Group `sheet` is built first, so the other group comes off first.
+
+SHEET = 0.002
+RISE = 0.03  # how far the folded sheet's far half stands above its near half
+HOLE, HOLE_AT = (17, 17), (0.4375, 0.4375)  # the sheet's cell left out, and that cell's middle
+SHEETS = {"flat sheet": 0.0, "folded sheet": RISE}
+
+
+def sheet(hole=None, rise=0.0, side=50, cell=0.025):
+    """A closed sheet `SHEET` thick in y over x and z, outward triangles, in `side` by `side`
+    cells `cell` wide (a sheet 1.25 m across at 25 mm) of which `hole` (an (i, j)) is left out and
+    walled round. With `rise` its half past z 0.65 stands that much higher, joined by a slope
+    between z 0.55 and z 0.65 (a fold: the sheet's middle lies in the material)."""
+    edges = np.arange(side + 1) * cell
+    cells = {(i, j) for i in range(side) for j in range(side)} - {hole}
+    out = []
+
+    def quad(a, b, c, d, away):
+        for tri in ((a, b, c), (a, c, d)):
+            tri = np.array(tri, dtype=float)
+            flip = np.cross(tri[1] - tri[0], tri[2] - tri[0]) @ np.asarray(away, float) < 0
+            out.append(tri[::-1] if flip else tri)
+
+    for i, j in cells:
+        x0, x1, z0, z1 = edges[i], edges[i + 1], edges[j], edges[j + 1]
+        quad((x0, 0, z0), (x1, 0, z0), (x1, 0, z1), (x0, 0, z1), (0, -1, 0))
+        quad((x0, SHEET, z0), (x1, SHEET, z0), (x1, SHEET, z1), (x0, SHEET, z1), (0, 1, 0))
+        for di, dj, away, (p, q) in ((0, -1, (0, 0, -1), ((x0, z0), (x1, z0))),
+                                     (0, 1, (0, 0, 1), ((x0, z1), (x1, z1))),
+                                     (-1, 0, (-1, 0, 0), ((x0, z0), (x0, z1))),
+                                     (1, 0, (1, 0, 0), ((x1, z0), (x1, z1)))):
+            if (i + di, j + dj) not in cells:
+                quad((p[0], 0, p[1]), (q[0], 0, q[1]), (q[0], SHEET, q[1]), (p[0], SHEET, p[1]),
+                     away)
+    tris = np.array(out)
+    tris[..., 1] += rise * np.clip((tris[..., 2] - 0.55) / 0.1, 0.0, 1.0)
+    return tris
+
+
+def sheet_scene(rise, hooked, hole=(HOLE, HOLE_AT)):
+    """The sheet and one small group. Unhooked: a block 20 mm across lying on the sheet's far
+    half, which lifts off. Hooked: a rivet through the sheet's hole, its heads 0.1 m thick on both
+    sides and wider than the hole, which no way takes out (a head is thicker than a share's step,
+    so no step passes it through the sheet unseen). `hole` is the cell the rivet stands in and
+    that cell's middle."""
+    cell, at = hole
+    parts, groups = {"sheet": sheet(cell if hooked else None, rise)}, {"sheet": {"group": "sheet"}}
+    if hooked:
+        parts |= {"shaft": cylinder(at, 0.008, -0.1, 0.1, sides=16),
+                  "head_top": cylinder(at, 0.02, SHEET + 0.002, 0.1, sides=16),
+                  "head_bottom": cylinder(at, 0.02, -0.1, -0.002, sides=16)}
+        groups |= {name: {"group": "rivet"} for name in ("shaft", "head_top", "head_bottom")}
+    else:
+        y, z = (SHEET + rise, 0.9) if rise else (SHEET, 0.15)
+        parts["block"] = box((0.89, y, z - 0.01), (0.91, y + 0.02, z + 0.01))
+        groups["block"] = {"group": "block"}
+    return parts, groups
+
+
+@pytest.fixture
+def near_calls(monkeypatch):
+    """The parts sampled for one pair alone (`_contact._near`), one entry per call."""
+    calls, real = [], _contact._near
+    monkeypatch.setattr(_contact, "_near", lambda x, y: calls.append((x.name, y.name))
+                        or real(x, y))
+    return calls
+
+
+def unmeasured(check, ctx):
+    return [line for line in check.coverage(ctx) if isinstance(line, Unmeasured)]
+
+
+@pytest.mark.usefixtures("centre_line_only")
+@pytest.mark.parametrize("rise", SHEETS.values(), ids=SHEETS)
+def test_a_part_comes_off_a_sheet_over_the_cap_clear(rise, near_calls):
+    parts, groups = sheet_scene(rise, hooked=False)
+    assert not _contact.solid_of(parts["sheet"], capped=False).whole
+    ctx, check = make_ctx(parts, groups), TakeApart()
+    assert check.run(ctx) == []
+    assert unmeasured(check, ctx) == []
+    assert ("sheet", "block") in near_calls  # the sheet was sampled for this pair alone
+
+
+@pytest.mark.usefixtures("centre_line_only")
+@pytest.mark.parametrize("rise", SHEETS.values(), ids=SHEETS)
+def test_a_part_hooked_through_a_sheet_over_the_cap_cannot_come_off(rise, near_calls):
+    parts, groups = sheet_scene(rise, hooked=True)
+    ctx, check = make_ctx(parts, groups), TakeApart()
+    (found,) = check.run(ctx)
+    assert found.item == "kit:Thing rivet x sheet"
+    assert unmeasured(check, ctx) == []
+    assert any(name == "sheet" for name, _ in near_calls)
+
+
+@pytest.mark.usefixtures("centre_line_only")
+def test_the_plant_boxes_in_the_small_group_beside_a_sheet_over_the_cap():
+    ctx = make_ctx(*sheet_scene(0.0, hooked=False))
+    (unit,) = TakeApart().plants(ctx)
+    assert unit.item.split(" ")[1] == "block"
+    assert plants_caught(TakeApart(), ctx)
+
+
+@pytest.mark.usefixtures("centre_line_only")
+def test_a_whole_sheet_over_the_cap_against_a_second_is_unmeasured_and_named():
+    # two sheets 1 m across in cells 0.1 m wide: each is over the cap whole, and so are the
+    # triangles of one where it meets the other, because `b` is `a` raised by a quarter of its
+    # thickness, so each sheet's box holds all of the other's faces
+    one = sheet(side=10, cell=0.1)
+    assert not _contact.solid_of(one, capped=False).whole
+    ctx = make_ctx({"a": one, "b": one + np.array([0.0, SHEET / 4, 0.0])},
+                   {"a": {"group": "a"}, "b": {"group": "b"}})
+    check = TakeApart()
+    assert check.run(ctx) == []  # no verdict on a pair that was not tried: not a clear group
+    (pair, plant) = unmeasured(check, ctx)
+    assert pair.endswith("kit:Thing a x b") and "over the kit's cap" in pair and "at rest" in pair
+    # no group's parts can be measured against its cage: no plant, and no stop
+    assert "no plant can be measured" in plant and plant.endswith("kit:Thing")
+    assert check.plants(ctx) == []
+    assert run_gate([check], ctx, None).status == "partial"
+
+
+def sheet_last(rise, hooked, hole=(HOLE, HOLE_AT)):
+    """`sheet_scene` with the sheet built last, so it is the group that moves first."""
+    parts, groups = sheet_scene(rise, hooked, hole)
+    return ({k: v for k, v in parts.items() if k != "sheet"} | {"sheet": parts["sheet"]},
+            {k: v for k, v in groups.items() if k != "sheet"} | {"sheet": groups["sheet"]})
+
+
+NOTCH = ((0, 0), (0.0125, 0.0125))  # the sheet's corner cell, left out: the rivet is open there
+
+
+@pytest.mark.usefixtures("centre_line_only")
+@pytest.mark.parametrize("hole, free", [(NOTCH, True), ((HOLE, HOLE_AT), False)],
+                         ids=["rivet in the sheet's corner notch", "rivet through the sheet"])
+def test_a_sheet_over_the_cap_that_moves_is_blocked_only_by_hardware_that_holds_it(
+        hole, free, monkeypatch):
+    # the sheet is built last and comes off first: it is the part that moves, a shift each share,
+    # and its samples are made for each pair at each place it is moved to
+    moved, real = [], _contact._near
+    monkeypatch.setattr(_contact, "_near", lambda x, y: moved.append(x.name == "sheet"
+                                                                       and bool(x.shift.any()))
+                        or real(x, y))
+    ctx, check = make_ctx(*sheet_last(0.0, True, hole)), TakeApart()
+    found = check.run(ctx)
+    assert unmeasured(check, ctx) == []
+    if free:
+        assert found == []
+    else:
+        assert [f.item for f in found] == ["kit:Thing rivet x sheet"]
+        assert any(moved)
+
+
+def over_the_cap(monkeypatch, *pairs):
+    """`take_apart.measure` raises `TooManySamples` for each named part pair once a part has
+    moved (the pair at rest reads as before)."""
+    real = take_apart.measure
+    pairs = [frozenset(pair) for pair in pairs]
+
+    def measure(a, b):
+        if a.shift.any() and frozenset((a.name, b.name)) in pairs:
+            raise TooManySamples(2e7, 1e-4, 1e7, lead=f"{a.name} in {b.name}'s box ")
+        return real(a, b)
+
+    monkeypatch.setattr(take_apart, "measure", measure)
+
+
+@pytest.mark.usefixtures("centre_line_only")
+def test_one_part_pair_over_the_cap_at_a_share_leaves_only_that_pair_unmeasured(monkeypatch):
+    ctx, check = lane(), TakeApart()
+    assert [f.item for f in check.run(ctx)] == [LANE]
+    over_the_cap(monkeypatch, ("a", "b_up"))
+    check = TakeApart()
+    assert [f.item for f in check.run(ctx)] == [LANE]  # the group's other pair still cuts
+    (line,) = unmeasured(check, ctx)
+    assert line.endswith("kit:Thing a x b_up") and "at share" in line
+
+
+@pytest.mark.usefixtures("centre_line_only")
+def test_a_way_whose_cutting_pairs_were_not_tried_is_not_clear(monkeypatch):
+    ctx = lane()
+    over_the_cap(monkeypatch, ("a", "b_up"), ("a", "b_dn"))
+    check = TakeApart()
+    assert check.run(ctx) == []  # nothing was measured to cut, and nothing says the way is clear
+    assert [line.rsplit(": ", 1)[1] for line in unmeasured(check, ctx)] == [
+        "kit:Thing a x b_dn", "kit:Thing a x b_up"]
+
+
+@pytest.mark.usefixtures("centre_line_only")
+def test_the_cage_is_tried_as_far_as_the_caged_piece_is_swept(monkeypatch):
+    """The cage makes the piece larger, and the plant's sweep moves a group by up to the piece's
+    size: the caged one's, so that is how far the cap must be tried."""
+    ctx = make_ctx(*sheet_scene(0.0, hooked=False))
+    (view,) = pieces.measured_pieces(ctx, TakeApart.kinds)
+    lay = take_apart._layout(view, ctx.style.crease_deg)
+    moved = []
+    monkeypatch.setattr(take_apart, "measurable",
+                        lambda part, slab: moved.append(part.corners.mean(axis=0)) or True)
+    assert take_apart._caged(lay, "sheet")
+    (planted,) = take_apart._unit(ctx, view, lay, "sheet").candidates
+    (caged,) = pieces.measured_pieces(planted.ctx, TakeApart.kinds)
+    size = take_apart._layout(caged, ctx.style.crease_deg).size
+    home = next(s for s, p in zip(lay.solids, lay.parts, strict=True)
+                if p.group == "sheet").corners.mean(axis=0)
+    assert size > lay.size
+    assert np.linalg.norm(np.array(moved) - home, axis=1).max() == pytest.approx(size)
+
+
+def test_a_group_whose_cage_would_pass_the_cap_is_not_planted_and_the_next_is(monkeypatch):
+    ctx = lane()
+    (view,) = pieces.measured_pieces(ctx, TakeApart.kinds)
+    lay = take_apart._layout(view, ctx.style.crease_deg)
+    first = take_apart._plant_group(lay)
+    monkeypatch.setattr(take_apart, "_caged", lambda lay, group: group != first)
+    assert take_apart._plant_group(lay) not in (None, first)
+    monkeypatch.setattr(take_apart, "_caged", lambda lay, group: False)
+    assert take_apart._plant_group(lay) is None
+    check = TakeApart()
+    assert check.plants(ctx) == []
+    assert any("no plant can be measured" in line for line in unmeasured(check, ctx))
+    assert run_gate([check], ctx, None).status == "partial"  # and no `BlindCheck`
+
+
+def test_parts_under_the_cap_read_the_same_sampled_whole_or_for_each_pair(monkeypatch):
+    scenes = [lane(), lane(overlap=CROSS / 2), pin_in_plate(seat_over_limit(0.1)),
+              make_ctx(post_on_base(sink=0.05), GROUPS), caged()]
+
+    def read(ctx):
+        check = TakeApart()
+        return check.run(ctx), check.coverage(ctx)
+
+    whole = [read(ctx) for ctx in scenes]
+    monkeypatch.setattr(_contact.Solid, "samples_in", lambda x, y: _contact._near(x, y))
+    assert whole == [read(ctx) for ctx in scenes]
+
+
+# --- what a sweep costs, and that the cheap reading is the full one -------------------------------
+
+
+def fine_core():
+    """A finely drawn round core walled in on every side: each reading shares thousands of samples
+    with a wall of twelve triangles, as a lamp's glass does with the plant's cage."""
+    return taken_apart([("core", {"core": 0.35 * blob(48, 96)}),
+                        ("case", slabs_around((0.4, 0.4, 0.4), (1.0,) * 6))])
+
+
+def test_a_sweep_searches_few_of_the_samples_it_shares_and_casts_few_of_their_ways_out(monkeypatch):
+    read, searched, cast = [], [], []
+    samples_in, closest, exits = _contact.Solid.samples_in, Bvh._closest, geom.exits
+
+    def sampled(x, y):
+        points = samples_in(x, y)
+        read.append((y, points))
+        return points
+
+    monkeypatch.setattr(take_apart, "DEPTH_WAYS", geom.DEPTH_WAYS[::5])  # six ways show the cost
+    monkeypatch.setattr(_contact.Solid, "samples_in", sampled)
+    monkeypatch.setattr(Bvh, "_closest", lambda tree, p: searched.append(len(p)) or closest(tree, p))
+    monkeypatch.setattr(geom, "exits", lambda t, o, d: cast.append(len(o) * len(d)) or exits(t, o, d))
+    assert [f.item for f in findings(fine_core())] == [CASE]
+    shared = sum(int(y.contains(points).sum()) for y, points in read if len(points))
+    assert shared > 20_000  # the scene is one where the work adds up
+    # One search for each cell of about 8 samples, and those near the surface or the deepest.
+    assert sum(searched) < shared / 2
+    # Every sample along every way is 26 rays for each. Most ways lose to a few samples.
+    assert sum(cast) < 26 * shared / 3
+
+
+def in_two_shells():
+    """A core walled in by a plain case, with a thin skin close round the case. The skin's walls
+    are read at far more points than the case's."""
+    skin = {f"skin{k}": t for k, t in enumerate(
+        slabs_around((0.8, 0.8, 0.8), (0.1,) * 6).values())}
+    return taken_apart([("core", {"core": centred((0, 0, 0), (0.7, 0.7, 0.7))}),
+                        ("skin", skin), ("case", slabs_around((0.4, 0.4, 0.4), (0.3,) * 6))])
+
+
+ORDERS = {"as they are met": lambda lay, met: list(met),
+          "last met first": lambda lay, met: list(met)[::-1],
+          "dearest first": lambda lay, met: CHEAPEST(lay, met)[::-1]}
+CHEAPEST = take_apart._cheapest_first
+
+
+@pytest.mark.parametrize("order", ORDERS.values(), ids=ORDERS)
+def test_the_order_the_group_pairs_are_tried_in_never_changes_a_reading(monkeypatch, order):
+    monkeypatch.setattr(take_apart, "DEPTH_WAYS", geom.DEPTH_WAYS[::6])
+    over_the_cap(monkeypatch, ("core", "wall2"), ("core", "wall3"))  # Unmeasured out that way
+    scenes = [two_arm_group(), guard_past_saddles(), in_two_shells(), long_cage()]
+
+    def read(ctx):
+        check = TakeApart()
+        return check.run(ctx), check.coverage(ctx)
+
+    cheapest = [read(ctx) for ctx in scenes]
+    assert any(found for found, _ in cheapest)
+    assert any(isinstance(line, Unmeasured) for _, lines in cheapest for line in lines)
+    monkeypatch.setattr(take_apart, "_cheapest_first", order)
+    assert cheapest == [read(ctx) for ctx in scenes]
+
+
+def every_way_in_full(view, lay, stage, at_rest):
+    """What `_leaves` answers, by its definition: every way read to its end, then compared."""
+    done = []
+    for way in take_apart._ways(lay.toward[lay.order[stage]]):
+        reading = take_apart._along(view, lay, stage, way, at_rest)
+        while True:
+            try:
+                next(reading)
+            except StopIteration as end:
+                done.append(end.value)
+                break
+    if any(not (w.cuts or w.lost or w.unsampled) for w in done):
+        return [], {}
+    for w in done:
+        if not w.cuts:
+            return [], w.lost | w.unsampled
+    if not done:
+        return [], {}
+    best = min(done, key=lambda w: max(depth for depth, _, _ in w.cuts.values()))
+    return ([(item, depth, limit, lay.order[stage], first, best.direction)
+             for item, (depth, limit, first) in best.cuts.items()], best.lost | best.unsampled)
+
+
+def uneven_case(seed):
+    """A core of any size, off centre in a case whose walls differ, so any way may be the least
+    deep, and an anchor that gives it a pull."""
+    rng = np.random.default_rng(seed)
+    return caged(core=(rng.uniform(-0.1, 0.1, 3), rng.uniform(0.3, 0.7, 3)),
+                 walls=tuple(rng.uniform(0.2, 1.0, 6)),
+                 extra={"anchor": {"anchor": centred(rng.uniform(4, 7, 3), (3, 3, 3))}})
+
+
+def test_the_ways_read_side_by_side_answer_as_every_way_read_in_full(monkeypatch):
+    monkeypatch.setattr(take_apart, "DEPTH_WAYS", geom.DEPTH_WAYS[::4])
+    over_the_cap(monkeypatch, ("core", "wall2"), ("core", "wall3"))
+    scenes = [two_arm_group(), guard_past_saddles(), in_two_shells(), long_cage(), lane(),
+              *map(uneven_case, range(6))]
+
+    def read(ctx):
+        check = TakeApart()
+        return check.run(ctx), check.coverage(ctx)
+
+    fast = [read(ctx) for ctx in scenes]
+    assert len({direction_in(f.detail).tobytes() for found, _ in fast for f in found}) > 3
+    assert any(isinstance(line, Unmeasured) for _, lines in fast for line in lines)
+    monkeypatch.setattr(take_apart, "_leaves", every_way_in_full)
+    assert fast == [read(ctx) for ctx in scenes]
+
+
+def test_a_way_the_cheap_pair_settles_never_reads_the_dear_one(monkeypatch):
+    real, read = take_apart.measure, []
+
+    def measure(a, b):
+        read.append(a.name == "core" and b.name.startswith("skin"))
+        return real(a, b)
+
+    def skin_readings():
+        read.clear()
+        assert CASE in {f.item for f in findings(in_two_shells())}
+        return sum(read)
+
+    monkeypatch.setattr(take_apart, "DEPTH_WAYS", geom.DEPTH_WAYS[::3])
+    monkeypatch.setattr(take_apart, "measure", measure)
+    fewest = skin_readings()
+    monkeypatch.setattr(take_apart, "_cheapest_first", ORDERS["dearest first"])
+    dearest = skin_readings()
+    assert dearest > 0
+    assert fewest < dearest / 3, (fewest, dearest)
+
+
+MESHES = {"plate": plate, "block": block, "blob": lambda: blob(30, 60),
+          "box": lambda: box((0, 0, 0), (1, 2, 0.3)),
+          "ring": lambda: cylinder((0, 0), 0.3, -0.05, 0.05, sides=60, hole=0.25)}
+
+
+def turn(rng) -> np.ndarray:
+    return np.linalg.qr(rng.normal(size=(3, 3)))[0]
+
+
+def read_as_each_alone(index, points, within) -> int:
+    """`sunk` answers as `inside` and `closest` do on every point. The count on the surface."""
+    got, inside = index.sunk(points, within), index.inside(points)
+    near = index.closest(points[inside])
+    on = near.dist <= within
+    assert np.array_equal(got.inside, inside)
+    assert float(got.deepest) == near.dist.max(initial=0.0)  # to the last bit
+    assert np.array_equal(got.touching, np.flatnonzero(inside)[on])
+    assert np.array_equal(got.normal, near.normal[on])
+    return int(on.sum())
+
+
+@pytest.mark.parametrize("name", MESHES)
+def test_many_samples_read_together_are_the_same_as_each_read_alone(name):
+    rng, tris = np.random.default_rng(3), MESHES[name]()
+    lo, size = tris.min(axis=(0, 1)), np.ptp(tris, axis=(0, 1))
+    index, met = geom.SurfaceIndex(tris), 0
+    for k, other in enumerate((tris, *(make() for make in MESHES.values()))):
+        points = geom.surface_samples(other * size.max() / np.ptp(other, axis=(0, 1)).max(),
+                                      size.max() / 50)
+        points = points @ turn(rng) if k % 2 else points
+        points = points - points.min(axis=0) + lo + size * (0.0, 0.1, 0.37)[k % 3]
+        for within in (geom.TIE_DISTANCE, size.max() / 50):
+            met += read_as_each_alone(index, points, within)
+    assert met  # some samples lay on the surface
+
+
+@pytest.mark.parametrize("row", [0, -1])
+def test_a_sample_whose_rays_meet_shared_edges_is_read_alone(row):
+    """Two rays of one point leave a cube through the diagonals of its faces, where both triangles
+    count, so it alone reads as outside. Neither may it speak for its neighbours nor they for it."""
+    h, (first, second) = 0.5, geom.RAYS[:2]
+    # The +x face's diagonal is y = z and the +y face's is z = -x. In the plane x = 0, the point
+    # whose rays leave through both, from the two equations in its y and z:
+    a, b, c, d = first[1] / first[0], first[2] / first[0], second[0] / second[1], second[2] / second[1]
+    y = (b - a - c - d) * h / (1 - c - d)
+    lone = np.array([0.0, y, y + (a - b) * h])
+    index = geom.SurfaceIndex(box((-h, -h, -h), (h, h, h)))
+    points = lone + np.random.default_rng(5).uniform(-0.01, 0.01, size=(400, 3))
+    points[row] = lone
+    assert np.flatnonzero(~index.inside(points)).tolist() == [row % len(points)]
+    read_as_each_alone(index, points, geom.TIE_DISTANCE)
+
+
+def test_the_way_out_is_the_least_of_all_ways_read_in_full():
+    rng = np.random.default_rng(4)
+    for name, make in MESHES.items():
+        tris = make() @ turn(rng)
+        index = geom.SurfaceIndex(tris)
+        points = rng.uniform(tris.min(axis=(0, 1)), tris.max(axis=(0, 1)), size=(4000, 3))
+        points = points[index.inside(points)]
+        leaves = rng.random((len(points), 26)) < 0.3
+        full = geom.exits(tris, points, geom.DEPTH_WAYS)
+        for held, want in ((None, full), (leaves, np.where(leaves, 0.0, full))):
+            side = geom.Exit(tris, points, geom.DEPTH_WAYS, held)
+            for reach in (1e-3, 10.0):
+                assert geom.shortest_exit([side], reach) == pytest.approx(
+                    want.max(axis=0).min(), rel=1e-12), name
+
+
+def _every_ray(tris, origins, dirs):
+    """Moller-Trumbore on every pair of a ray and a triangle: what `ray_hits` must answer."""
+    a, e1, e2 = tris[:, 0], tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]
+    p = np.cross(dirs[:, None], e2[None])
+    det = np.einsum("nk,rnk->rn", e1, p)
+    live = np.abs(det) > 1e-12 * np.linalg.norm(e1, axis=1) * np.linalg.norm(e2, axis=1)
+    inv = 1.0 / np.where(live, det, 1.0)
+    s = origins[:, None] - a[None]
+    q = np.cross(s, e1[None])
+    u, v = np.einsum("rnk,rnk->rn", s, p) * inv, np.einsum("rk,rnk->rn", dirs, q) * inv
+    t = np.einsum("nk,rnk->rn", e2, q) * inv
+    slack = geom._RAY_EDGE_SLACK
+    hit = live & (u >= -slack) & (v >= -slack) & (u + v <= 1 + slack) & (t > geom._RAY_T_MIN)
+    return np.where(hit, t, np.inf).min(axis=1)
+
+
+@pytest.mark.parametrize("name", MESHES)
+def test_rays_into_a_part_meet_the_same_triangle_as_when_every_one_is_tested(name):
+    """From corners, edges and faces, across, along the axes and along the faces, near the origin
+    and far from it: the rays the thickness of a part is read with."""
+    rng, tris = np.random.default_rng(6), MESHES[name]()
+    for k in range(12):
+        mesh = tris @ (turn(rng) if k % 2 else np.eye(3)) + rng.normal(size=3) * (k % 3) * 20
+        face = rng.integers(len(mesh), size=40)
+        origins = np.einsum("nk,nkj->nj", rng.dirichlet(np.ones(3), 40), mesh[face])
+        origins[:10], origins[10:20] = mesh[face[:10], 0], mesh[face[10:20], :2].mean(axis=1)
+        dirs = mesh.mean(axis=(0, 1)) - origins + 1e-3 * rng.normal(size=(40, 3))
+        dirs[::4] = np.eye(3)[rng.integers(3, size=10)]
+        dirs[1::4] = mesh[face[1::4], 1] - mesh[face[1::4], 0]
+        dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
+        assert np.array_equal(geom.ray_hits(mesh, origins, dirs), _every_ray(mesh, origins, dirs))
+
+
+def test_a_mesh_is_closed_by_the_same_count_of_its_edges_as_before():
+    def by_count(tris):
+        ids = np.unique(tris.reshape(-1, 3), axis=0, return_inverse=True)[1].reshape(-1, 3)
+        edges = np.sort(np.concatenate([ids[:, [0, 1]], ids[:, [1, 2]], ids[:, [2, 0]]]), axis=1)
+        return bool((np.unique(edges, axis=0, return_counts=True)[1] == 2).all())
+
+    answers = []
+    for make in (*MESHES.values(), open_plate, lambda: soup(50, 0.2)):
+        tris = make()
+        for mesh in (tris, tris[:-1], tris[1:], np.concatenate([tris, tris[:1]]),
+                     np.concatenate([tris, tris]), np.concatenate([tris, tris[:2]]),
+                     np.concatenate([tris, tris + 9.0]), np.concatenate([tris, -tris])):
+            answers.append(geom.is_closed(mesh))
+            assert answers[-1] == by_count(mesh)
+    assert True in answers and False in answers

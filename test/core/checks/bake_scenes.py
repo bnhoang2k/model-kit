@@ -12,7 +12,8 @@ import dataclasses
 
 import numpy as np
 
-from model_kit.core.bake_data import BakeData, BakeLayer, texels
+from model_kit.core.bake_data import BakeData, BakeLayer, BakeReflection, texels
+from model_kit.core.bake_grid import judged_masks, layer_record
 from model_kit.core.scene import SceneCtx
 
 from .piece_scenes import make_ctx as piece_ctx
@@ -66,6 +67,27 @@ def shelf_of_planks() -> SceneCtx:
 
 
 SCENES = {"slab_and_boxes": slab_and_boxes, "shelf_of_planks": shelf_of_planks}
+
+REFLECTION_SIZE = 32  # a reflection picture's long side: it is 32 wide and 16 high
+REFLECTION_FILE = "reflect-mid-lamp.exr"
+
+
+def with_reflection(ctx: SceneCtx) -> SceneCtx:
+    """The scene `ctx`, given one reflection point `mid` with one listed picture for its layer
+    `lamp`: on disk, `REFLECTION_SIZE` wide and half as high."""
+    placement = min(n.rsplit("/", 1)[0] for n in ctx.bake.uv)
+    point = BakeReflection(
+        position=(0.0, 0.0, 1.0), size=REFLECTION_SIZE, placements=(placement,),
+        pictures={"lamp": REFLECTION_FILE},
+        pixels={"lamp": np.zeros((REFLECTION_SIZE // 2, REFLECTION_SIZE, 3), np.float32)})
+    bake = dataclasses.replace(ctx.bake, reflections={"mid": point},
+                               files=ctx.bake.files | {REFLECTION_FILE})
+    return dataclasses.replace(ctx, bake=bake)
+
+
+# the two scenes above, each with a reflection point
+REFLECTION_SCENES = {f"{name}_reflecting": (lambda make=make: with_reflection(make()))
+                     for name, make in SCENES.items()}
 
 # the part to move, and the part it is moved onto, in each scene
 MOVES = {"slab_and_boxes": ("Box/body", "slab/body"),
@@ -221,6 +243,97 @@ def bent_strip(name: str = "strip", *, step: float = 0.0, noise: float = LIGHT_N
     return _islands_part(name, pos, normals, value_of, noise=noise, grain=grain, error=error)
 
 
+# --- profile parts: a profile in the x-z plane, extruded one unit in y, cut into two islands ---
+
+def straight_profile(length: float = 1.0, pieces: int = 2) -> tuple[np.ndarray, np.ndarray]:
+    """A flat profile along x at z = 0, `pieces` segments, every vertex normal +z: (points (n, 2),
+    vertex normals (n, 3))."""
+    xs = np.linspace(0.0, length, pieces + 1)
+    return np.stack([xs, np.zeros_like(xs)], axis=1), np.tile([0.0, 0.0, 1.0], (pieces + 1, 1))
+
+
+def arc_profile(radius: float, pieces: int, span: float = 90.0, *, lead: float = 0.0
+                ) -> tuple[np.ndarray, np.ndarray]:
+    """A front face of length `lead` (normal +z), then a smooth arc of `pieces` facets turning
+    `span` degrees to face +x, then a side face of length `lead`. Every vertex normal is the
+    circle's normal there, so the surface is one smooth region (the shared vertex normals of a
+    smooth-shaded bevel). `lead` 0 gives the arc alone."""
+    theta = np.radians(np.linspace(0.0, span, pieces + 1))
+    centre = np.array([0.0, -radius])  # the arc starts at the origin, facing +z
+    arc = centre + radius * np.stack([np.sin(theta), np.cos(theta)], axis=1)
+    normals = np.stack([np.sin(theta), np.zeros_like(theta), np.cos(theta)], axis=1)
+    if lead == 0.0:
+        return arc, normals
+    first, last = normals[0], normals[-1]
+    front = arc[0] - lead * np.array([first[2], -first[0]])  # along the surface, back from the arc
+    side = arc[-1] + lead * np.array([last[2], -last[0]])
+    return (np.vstack([front, arc, side]),
+            np.vstack([first, normals, last]))
+
+
+def profile_part(name: str, profile: tuple[np.ndarray, np.ndarray], cut: int, *,
+                 per_m: tuple[float, float] = (25.0, 25.0), level: float = 0.8,
+                 toward=(0.0, 0.0, 1.0), step: float = 0.0, noise: float = LIGHT_NOISE,
+                 error: float | None = None, top: int = 2 * MARGIN + CELL) -> SceneCtx:
+    """One part `<name>/body`: the profile `(points, vertex normals)` extruded one unit in y, two
+    triangles a segment, cut into two islands at profile vertex `cut` (segments before it are
+    island one, the rest island two), unwrapped by arc length at `per_m` texels a metre each. Each
+    covered texel holds `level x max(0, n . toward)` for the barycentric mix of its triangle's
+    vertex normals, so the light follows Lambert's law and is continuous across the cut; `step`
+    is added on island two. The islands sit side by side `top` px from the picture's top."""
+    pts, vn = profile
+    seg = np.linalg.norm(np.diff(pts, axis=0), axis=1)
+    arc = np.concatenate([[0.0], np.cumsum(seg)])
+    toward = np.asarray(toward, float)
+    x_two = MARGIN + per_m[0] * arc[cut] + 2 * MARGIN
+    pos, nrm, uv, which = [], [], [], []
+    for i in range(len(pts) - 1):
+        one = int(i >= cut)
+        scale, x0, s0 = per_m[one], (MARGIN, x_two)[one], arc[cut] * one
+
+        def corner(j: int, y: float, one=one, scale=scale, x0=x0, s0=s0):
+            return (np.array([pts[j, 0], y, pts[j, 1]]),
+                    np.array([x0 + (arc[j] - s0) * scale, top + y * scale]), vn[j])
+        for a, b, c in (((i, 0.0), (i + 1, 0.0), (i + 1, 1.0)),
+                        ((i, 0.0), (i + 1, 1.0), (i, 1.0))):
+            got = [corner(j, y) for j, y in (a, b, c)]
+            pos.append([g[0] for g in got])
+            uv.append([g[1] for g in got])
+            nrm.append([g[2] for g in got])
+            which.append(one)
+    pos, nrm, uv = np.array(pos), np.array(nrm), np.array(uv)
+    pixels = np.zeros((SIZE, SIZE, 3), np.float32)
+    for t, one in enumerate(which):
+        ids = texels(uv[t][None] / SIZE, SIZE, edges=True)
+        centres = np.stack([ids % SIZE + 0.5, ids // SIZE + 0.5], axis=1)
+        rel = np.linalg.solve((uv[t][1:] - uv[t][0]).T, (centres - uv[t][0]).T)  # (2, n)
+        weights = np.stack([1.0 - rel.sum(axis=0), rel[0], rel[1]], axis=1)
+        mix = weights @ nrm[t]
+        mix /= np.linalg.norm(mix, axis=1, keepdims=True)
+        value = level * np.maximum(0.0, mix @ toward) + (step if one else 0.0)
+        pixels.reshape(-1, 3)[ids] = value[:, None]
+    part = f"{name}/body"
+    error = noise if error is None else error
+    layer = BakeLayer(picture="lamp.exr", noise={name: noise}, error={name: error}, pixels=pixels)
+    bake = BakeData(mode="full", layers={"lamp": layer}, uv={part: uv / SIZE},
+                    positions={part: pos}, normals={part: nrm}, size=SIZE,
+                    unseen=frozenset(), files=frozenset({"lamp.exr"}))
+    return _with(bake)
+
+
+def beside(one: SceneCtx, other: SceneCtx) -> SceneCtx:
+    """The parts of both scenes in one bake: their pictures must hold light in different texels
+    (they are added), and their placements must differ."""
+    a, b = one.bake, other.bake
+    la, lb = a.layers["lamp"], b.layers["lamp"]
+    layer = dataclasses.replace(la, pixels=la.pixels + lb.pixels, noise={**la.noise, **lb.noise},
+                                error={**la.error, **lb.error})
+    bake = dataclasses.replace(
+        a, layers={"lamp": layer}, uv={**a.uv, **b.uv}, positions={**a.positions, **b.positions},
+        normals={**a.normals, **b.normals})
+    return dataclasses.replace(one, bake=bake)
+
+
 def smooth_slab() -> SceneCtx:
     return seamed(1, "slab")
 
@@ -230,3 +343,90 @@ def smooth_shelf() -> SceneCtx:
 
 
 SEAM_SCENES = {"slab": smooth_slab, "shelf": smooth_shelf, "strip": bent_strip}
+
+
+# --- finishes: a part's glTF materials as the bake's .glb holds them (`BakeData.gltf_materials`) ---
+
+MATT = {"name": "Paint", "pbrMetallicRoughness": {"metallicFactor": 0.0, "roughnessFactor": 0.6}}
+# metal 1 by the glTF default: `metallicFactor` is left out, as the exporter leaves it
+BRASS = {"name": "Brass", "pbrMetallicRoughness": {"baseColorFactor": [0.91, 0.78, 0.42, 1.0],
+                                                   "roughnessFactor": 0.35}}
+GLASS = {"name": "Glass", "pbrMetallicRoughness": {"metallicFactor": 0.0, "roughnessFactor": 0.05},
+         "extensions": {"KHR_materials_transmission": {"transmissionFactor": 1},
+                        "KHR_materials_ior": {"ior": 1.52}}}
+# each has a diffuse share above 0 somewhere, or one this rule does not prove to be 0
+NEAR_MISSES = {
+    "metal 0.99": {"name": "Brass", "pbrMetallicRoughness": {"metallicFactor": 0.99}},
+    "transmission 0.99": {**GLASS, "extensions": {
+        "KHR_materials_transmission": {"transmissionFactor": 0.99}}},
+    "a clear coat on metal": {**BRASS, "extensions": {
+        "KHR_materials_clearcoat": {"clearcoatFactor": 1.0}}},
+    "a sheen on metal": {**BRASS, "extensions": {
+        "KHR_materials_sheen": {"sheenColorFactor": [0.5, 0.5, 0.5]}}},
+    "a patterned metalness": {"name": "Brass", "pbrMetallicRoughness": {
+        "metallicFactor": 1.0, "metallicRoughnessTexture": {"index": 0}}},
+    "a pattern on the base colour": {"name": "Brass", "pbrMetallicRoughness": {
+        "baseColorTexture": {"index": 0}}},
+    "a patterned transmission": {**GLASS, "extensions": {
+        "KHR_materials_transmission": {"transmissionFactor": 1,
+                                       "transmissionTexture": {"index": 0}}}},
+    "an unlit metal": {**BRASS, "extensions": {"KHR_materials_unlit": {}}},
+}
+
+
+def finished(ctx: SceneCtx, finishes: dict) -> SceneCtx:
+    """`ctx` with each named part's primitives' materials: a material, or a list for a part of
+    several primitives (None for a primitive with no material)."""
+    table = {node: tuple(m if isinstance(m, list) else [m]) for node, m in finishes.items()}
+    bake = dataclasses.replace(ctx.bake, gltf_materials={**ctx.bake.gltf_materials, **table})
+    return dataclasses.replace(ctx, bake=bake)
+
+
+def one_placement(ctx: SceneCtx, names: dict[str, str]) -> SceneCtx:
+    """`ctx` with its parts renamed (`names`: old node to new node); the noise and error of each
+    old placement go to the new one, so two parts can share a placement."""
+    bake = ctx.bake
+
+    def keyed(table: dict) -> dict:
+        return {names.get(k, k): v for k, v in table.items()}
+
+    def placed(table: dict) -> dict:
+        moved = {old.rsplit("/", 1)[0]: new.rsplit("/", 1)[0] for old, new in names.items()}
+        return {moved.get(k, k): v for k, v in table.items()}
+    layers = {name: dataclasses.replace(one, noise=placed(one.noise), error=placed(one.error))
+              for name, one in bake.layers.items()}
+    bake = dataclasses.replace(bake, layers=layers, uv=keyed(bake.uv),
+                               positions=keyed(bake.positions), normals=keyed(bake.normals),
+                               stored=keyed(bake.stored), gltf_materials=keyed(bake.gltf_materials))
+    return dataclasses.replace(ctx, bake=bake)
+
+
+def measured(ctx: SceneCtx, error_on: dict[str, float],
+             left_out: dict[str, str] | None) -> SceneCtx:
+    """`ctx` with each layer's noise and error measured as the bake measures them
+    (`bake_grid.judged_masks`, then `bake_grid.layer_record`). Two bakes on the doubled grid: a
+    flat light of 0.5 on every part's texels (`texels` with edges, as the bake's mask counts
+    them), plus a seeded noise of `LIGHT_NOISE`, plus on each part of `error_on` a checker of one
+    doubled texel and that amplitude, which the 2 x 2 shrink averages away (an error). The parts
+    of `left_out` are left out of the measure and recorded as the bake records them; None
+    measures every part and records nothing, as an older bake did."""
+    n2 = 2 * ctx.bake.size
+    parts = {}
+    for node, uv in ctx.bake.uv.items():
+        mask = np.zeros(n2 * n2, dtype=bool)
+        mask[texels(uv, n2, edges=True)] = True
+        parts[node] = mask.reshape(n2, n2)
+    covered = np.logical_or.reduce(list(parts.values()))
+    rows, cols = np.indices((n2, n2))
+    checker = np.where((rows + cols) % 2 == 0, 1.0, -1.0)
+    light = np.full((n2, n2, 3), 0.5)
+    for node, amplitude in error_on.items():
+        light[parts[node]] += amplitude * checker[parts[node]][:, None]
+    rng = np.random.default_rng(0)
+    a, b = ((light + rng.normal(0.0, LIGHT_NOISE, light.shape)) * covered[..., None]
+            for _ in range(2))
+    noise, error = layer_record(a, b, covered, judged_masks(parts, left_out or {}))
+    layers = {name: dataclasses.replace(one, noise=noise, error=error)
+              for name, one in ctx.bake.layers.items()}
+    return dataclasses.replace(ctx, bake=dataclasses.replace(ctx.bake, layers=layers,
+                                                             left_out=left_out))

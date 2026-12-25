@@ -71,7 +71,7 @@ from model_kit.core.slices import Slice, crossing_triangles, ring_loop, ring_sli
 from model_kit.core.tolerances import BEND_AREA_FLOOR, BEND_GIRTH_CHANGE, BIND_WEIGHT_FLOOR
 
 NAME = "bend-quality"
-KINDS = ("girth", "collapse")
+KINDS = GIRTH, COLLAPSE = "girth", "collapse"  # its rules
 PRINCIPLE = ("Soft tissue is mostly water and nearly incompressible, so a limb keeps its girth and "
              "its section as it bends, and a twist spreads along the limb instead of crushing one "
              "ring.")
@@ -261,14 +261,14 @@ def _measure_joint(prep: _Prepared, joint: _Joint, where: _Where, scan: _Scan,
             if wanted is None or item in wanted:
                 scan.findings.append(Finding(NAME, item, (
                     f"perimeter {now.perimeter:.4f} against {then.perimeter:.4f} at rest "
-                    f"({girth:+.1%}), over the allowed {BEND_GIRTH_CHANGE:.1%}")))
+                    f"({girth:+.1%}), over the allowed {BEND_GIRTH_CHANGE:.1%}"), GIRTH))
         share = now.area / then.area
         if share < BEND_AREA_FLOOR:
             item = f"{head_item} collapse at {where.label}"
             if wanted is None or item in wanted:
                 scan.findings.append(Finding(NAME, item, (
                     f"area {now.area:.6f} is {share:.1%} of {then.area:.6f} at rest, under the "
-                    f"floor {BEND_AREA_FLOOR:.0%}")))
+                    f"floor {BEND_AREA_FLOOR:.0%}"), COLLAPSE))
 
 
 def _clip_wheres(ctx: SceneCtx, key: str, samples: frozenset[int],
@@ -350,7 +350,7 @@ def _joint_units(ctx: SceneCtx, key: str, joint: _Joint) -> list[PlantUnit]:
     head_item = f"{key} {joint.part} {joint.joint}"
     if spot is None:
         return [PlantUnit(head_item, (), not_applicable=(
-            "no clip sample of the rig closes all the rings of this joint"))]
+            "no clip sample of the rig closes all the rings of this joint"), rules=KINDS)]
     clip, s, where = spot
     data = ctx.samples[clip]
     shell = data.shells[joint.part][s].astype(float)
@@ -368,9 +368,9 @@ def _joint_units(ctx: SceneCtx, key: str, joint: _Joint) -> list[PlantUnit]:
     # a band with a vertex close to the level turns the ring little. Squeezing the band by half
     # takes the area to a quarter, under the floor, whatever the weights.
     return [unit(f"{head_item} slice {SLICES // 2 + 1} {kind} at {where}",
-                 [(label, planted(edit), {s}) for label, edit in edits])
-            for kind, edits in (("girth", (("pinched", _pinch),)),
-                                ("collapse", (("twisted", _twist), ("squeezed", _pinch))))]
+                 [(label, planted(edit), {s}) for label, edit in edits], rule=kind)
+            for kind, edits in ((GIRTH, (("pinched", _pinch),)),
+                                (COLLAPSE, (("twisted", _twist), ("squeezed", _pinch))))]
 
 
 # --- the check -------------------------------------------------------------------------------
@@ -379,6 +379,8 @@ def _joint_units(ctx: SceneCtx, key: str, joint: _Joint) -> list[PlantUnit]:
 class BendQuality:
     name = NAME
     kinds: frozenset[str] = frozenset()  # it measures a rig's body, not a piece's recipe
+    reads = "rigs"
+    rules = KINDS
     principle = PRINCIPLE
     source = SOURCE
 

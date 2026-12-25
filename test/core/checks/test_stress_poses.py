@@ -524,9 +524,12 @@ def test_an_unmeasurable_body_test_is_unmeasured_not_a_crash(monkeypatch):
     assert found and not [f for f in found if " C " in f.item]  # self and inverted still run
     lines = [x for x in check.coverage(ctx) if isinstance(x, Unmeasured)]
     assert len(lines) == 1 and "no body shells: test" in lines[0] and lines[0].endswith(" C")
-    assert not [u for u in check.plants(ctx) if u.item.endswith(" C")]
+    (unit,) = [u for u in check.plants(ctx) if u.item.endswith(" C")]
+    assert unit.not_applicable == "no body shells: test" and unit.rules == ("C",)
     quad = scene("quadruped")  # its findings are all C, so the run is clean and only partial
-    assert run_gate([StressPoses()], quad, None).status == "partial"
+    verdict = run_gate([StressPoses()], quad, None)
+    assert verdict.status == "partial"
+    assert len([x for x in verdict.coverage if "no body shells: test" in x]) == 1  # said once
 
 
 # --- registration ----------------------------------------------------------------------------

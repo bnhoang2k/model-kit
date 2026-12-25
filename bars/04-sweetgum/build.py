@@ -2,7 +2,7 @@
 
     MODEL_KIT_BLENDER=/path/to/blender uv run python bars/04-sweetgum/build.py
 
-1. Grows `Sweetgum` (3.87 m, the 6-year size, seed 7, full) and `Sweetgum_Lite` (3.17 m, the
+1. Grows `Sweetgum` (3.87 m, the 6-year size, seed 6, full) and `Sweetgum_Lite` (3.17 m, the
    5-year size, seed 6, lite) with the bud grower from `sweetgum.rules.json` merged with the kit
    file, and saves both skeletons. Seeds 1 to 4 are the fit seeds of `apical.control`; the bar
    seeds are held out (5 and up).
@@ -54,7 +54,7 @@ DONE_LITE = ("At the page camera the tree reads as one straight central leader w
 
 # name, height in metres, seed, lite, size class, what done looks like
 PIECES = [
-    ("Sweetgum", 3.87, 7, False, "hero", DONE_FULL),
+    ("Sweetgum", 3.87, 6, False, "hero", DONE_FULL),
     ("Sweetgum_Lite", 3.17, 6, True, "piece", DONE_LITE),
 ]
 ORIGIN = "centre of the base"

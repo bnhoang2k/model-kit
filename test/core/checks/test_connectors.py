@@ -44,6 +44,8 @@ from .piece_scenes import accepted, refuses_the_core, tried_and_caught
 END0, END1, CAP_ITEM = "kit:Lead run end0", "kit:Lead run end1", "kit:Lead run cap"
 CABLE0, CABLE1 = "kit:Lead run end0 cable", "kit:Lead run end1 cable"
 SEAT0 = "kit:Lead run end0 seat"
+# every unit's item on a clean scene: a seat in a port has a unit for each of its six rules
+PLANTED = sorted([END0, END1, CABLE0, CABLE1, *[SEAT0] * 6, CAP_ITEM])
 
 
 def findings(ctx, only=None):
@@ -143,9 +145,8 @@ def test_the_cap_plant_stretches_the_cable_past_the_cap_by_twice_the_cap():
 
 def test_each_item_has_a_plant_that_the_check_catches():
     units = Connectors().plants(make_ctx())
-    assert sorted(u.item for u in units) == sorted([END0, END1, CABLE0, CABLE1, SEAT0, CAP_ITEM])
-    assert sorted(tried_and_caught(Connectors(), make_ctx())) == sorted(
-        [END0, END1, CABLE0, CABLE1, SEAT0, CAP_ITEM])
+    assert sorted(u.item for u in units) == PLANTED
+    assert sorted(tried_and_caught(Connectors(), make_ctx())) == PLANTED
 
 
 def test_an_end_plant_moves_the_end_twice_the_limit():
@@ -348,7 +349,7 @@ def test_connectors_plants_never_call_the_core(monkeypatch):
                      "_cable_end_entry", "_seat_entry", "_cap_entry", "length")
     refuses_the_core(monkeypatch, connectors.joints, "seat")
     monkeypatch.setattr(Connectors, "run", lambda *a, **k: 1 / 0)
-    assert [u.item for u in Connectors().plants(ctx)] == want and len(want) == 6
+    assert [u.item for u in Connectors().plants(ctx)] == want and len(want) == 11
 
 
 def two_leads():
@@ -367,12 +368,12 @@ def two_leads():
 
 
 def test_connectors_plants_caught_on_two_leads():
-    """Each lead has two ends, two cable rules, a seat and a cap; each is tried and caught."""
+    """Each lead has two ends, two cable rules, six seat rules and a cap; each is tried and caught."""
     ctx = two_leads()
     assert findings(ctx) == []
     got = tried_and_caught(Connectors(), ctx)
     assert sorted(got) == sorted(f"kit:{lead} {run} {rule}"
                                  for lead, run in (("Lead", "run"), ("Lead2", "run2"))
                                  for rule in ("end0", "end1", "end0 cable", "end1 cable",
-                                              "end0 seat", "cap"))
+                                              *["end0 seat"] * 6, "cap"))
     assert run_gate([Connectors()], ctx, None).status == "passed"

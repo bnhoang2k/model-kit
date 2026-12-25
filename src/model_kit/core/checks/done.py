@@ -16,12 +16,14 @@ import dataclasses
 from collections.abc import Collection
 
 from model_kit.core import kinds as recipe_kinds
+from model_kit.core.checks.entries import unit
 from model_kit.core.checks.pieces import with_piece
 from model_kit.core.manifest import SIZE_CLASSES, Piece
-from model_kit.core.metagate import Finding, Plant, PlantUnit
+from model_kit.core.metagate import Finding, PlantUnit
 from model_kit.core.scene import SceneCtx, piece_key
 
 NAME = "done"
+DONE, SIZE = "done", "size class"  # its rules
 
 
 def _items(key: str) -> tuple[str, str]:
@@ -39,6 +41,7 @@ def _size_unknown(piece: Piece) -> bool:
 class Done:
     name = NAME
     kinds: frozenset[str] = frozenset({"assembly"})
+    rules = (DONE, SIZE)
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
         out = []
@@ -46,8 +49,8 @@ class Done:
             done_item, size_item = _items(piece_key(pack, name))
             emptied = with_piece(ctx, pack, name, dataclasses.replace(piece, done=""))
             blanked = with_piece(ctx, pack, name, dataclasses.replace(piece, size_class=""))
-            out.append(PlantUnit(done_item, (Plant(f"emptied: {done_item}", done_item, emptied),)))
-            out.append(PlantUnit(size_item, (Plant(f"blanked: {size_item}", size_item, blanked),)))
+            out.append(unit(done_item, [("emptied", emptied)], rule=DONE))
+            out.append(unit(size_item, [("blanked", blanked)], rule=SIZE))
         return out
 
     def run(self, ctx: SceneCtx, only: Collection[str] | None = None,
@@ -58,10 +61,10 @@ class Done:
             done_item, size_item = _items(piece_key(pack, name))
             if (only is None or done_item in only) and _done_empty(piece):
                 found.append(Finding(NAME, done_item, "`done` is empty: say what finished "
-                                                      "looks like"))
+                                                      "looks like", DONE))
             if (only is None or size_item in only) and _size_unknown(piece):
                 found.append(Finding(NAME, size_item, f"size_class {piece.size_class!r} is not "
-                                                      f"one of {list(SIZE_CLASSES)}"))
+                                                      f"one of {list(SIZE_CLASSES)}", SIZE))
         return found
 
     def coverage(self, ctx: SceneCtx) -> list[str]:

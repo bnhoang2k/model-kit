@@ -15,7 +15,7 @@ with no geometry is not measured.
 A piece of a measured kind with no geometry in the scene is missing data: it is an `Unmeasured`
 coverage line, so the run is `partial`. A check that cannot show it can fail on a piece does not
 say so here: its plants are units (`metagate.PlantUnit`), and the gate stops the run with
-`BlindCheck` when no candidate of a unit is caught.
+`BlindCheck` when no candidate of a unit is caught, nor its dummy.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from model_kit.core import kinds as recipe_kinds
-from model_kit.core.manifest import Layout, LayoutPlacement, Pack, Part, Piece
+from model_kit.core.manifest import Layout, LayoutPlacement, Part, Piece
 from model_kit.core.manifest.records import PartKind
 from model_kit.core.metagate import Unmeasured
 from model_kit.core.scene import PieceGeom, SceneCtx, part_key, piece_key
@@ -277,15 +277,53 @@ def with_geometry(ctx: SceneCtx, view: PieceView, parts: dict[str, np.ndarray]) 
 def with_piece(ctx: SceneCtx, pack_name: str, name: str, piece: Piece) -> SceneCtx:
     """The scene with this piece's manifest record replaced by `piece`."""
     pack = ctx.packs[pack_name]
-    pack = Pack(name=pack.name, units_per_metre=pack.units_per_metre, spacing=pack.spacing,
-                pieces={**pack.pieces, name: piece})
+    pack = dataclasses.replace(pack, pieces={**pack.pieces, name: piece})
     return dataclasses.replace(ctx, packs={**ctx.packs, pack_name: pack})
+
+
+def with_piece_copy(ctx: SceneCtx, pack_name: str, piece: Piece) -> tuple[str, SceneCtx]:
+    """The scene with `piece`'s record a second time in the pack, under a free name, and that name:
+    a dummy for a rule that reads the manifest."""
+    name = free_name(ctx.packs[pack_name].pieces, piece.name)
+    return name, with_piece(ctx, pack_name, name, dataclasses.replace(piece, name=name))
 
 
 def with_part_record(ctx: SceneCtx, view: PieceView, record: Part) -> SceneCtx:
     """The scene with a part record added to this piece's manifest."""
     piece = dataclasses.replace(view.piece, parts=(*view.piece.parts, record))
     return with_piece(ctx, view.pack, view.name, piece)
+
+
+# The side of a dummy's boxes, in the length its fault is measured by (a contact length, say): well
+# over that length, so that a fault of a few lengths leaves each box thick and in reach.
+DUMMY_SIDE = 10.0
+
+
+def dummy_names(view: PieceView, *stems: str) -> tuple[str, ...]:
+    """A free part name for each stem, `dummy_<stem>_plant`, for the parts of a dummy."""
+    taken = {p.name for p in view.parts} | {p.name for p in view.piece.parts}
+    return tuple(free_name(taken, f"dummy_{stem}") for stem in stems)
+
+
+def beside(view: PieceView, clear: float) -> np.ndarray:
+    """A point `clear` past the piece's box along +x, at its lowest y and z: a dummy built from
+    here in +x, +y and +z touches no part of the piece."""
+    points = np.concatenate([p.tris.reshape(-1, 3) for p in view.parts if len(p.tris)])
+    return points.min(axis=0) + np.array([np.ptp(points[:, 0]) + clear, 0.0, 0.0])
+
+
+def with_dummy(ctx: SceneCtx, view: PieceView, meshes: dict[str, np.ndarray],
+               facts: dict[str, dict] | None = None) -> SceneCtx:
+    """The scene with these meshes added to the piece as solid parts, every real part unchanged:
+    a dummy for `PlantUnit.dummy`. `facts` gives a part's record fields (`on`, `rests_on`,
+    `fastener`, `retains`). The piece keeps its view, so the dummy is judged by the piece's own
+    lengths."""
+    records = tuple(Part(**({"name": name, "listed": "", "shape": "box", "on": None,
+                             "group": NO_GROUP, "role": "solid", "bones": (), "bind": None}
+                            | (facts or {}).get(name, {}))) for name in meshes)
+    piece = dataclasses.replace(view.piece, parts=(*view.piece.parts, *records))
+    return with_piece(with_geometry(ctx, view, {p.name: p.tris for p in view.parts} | meshes),
+                      view.pack, view.name, piece)
 
 
 def box_overlaps(parts: list[PartMesh], pad: float = 0.0) -> Iterator[tuple[int, int]]:

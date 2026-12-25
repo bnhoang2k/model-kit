@@ -1,0 +1,516 @@
+{
+  "pack": "table_lamp",
+  "units_per_metre": 1.0,
+  "spacing": 4.0,
+  "pieces": {
+    "Lamp": {
+      "frame": {
+        "axes": "gltf",
+        "origin": "centre of the glass base's underside, on the table top (y 0)"
+      },
+      "recipe": {
+        "kind": "assembly",
+        "source": "bars/11-table-lamp/table_lamp_build.py, from https://frontgate.com/elsie-blown-glass-table-lamp/1741121"
+      },
+      "listed": [
+        {
+          "id": "l01",
+          "text": "Blown glass base turned as a slender bottle, on a round foot, with long flutes and a collar of rings",
+          "source": "Frontgate Elsie blown glass table lamp page (https://frontgate.com/elsie-blown-glass-table-lamp/1741121), as a web search quoted it (the page itself answered a fetch with HTTP 403): overall height 29-1/2 in, which sets the scale, and mouth-blown glass with a fluted texture. The profile, the 16 flutes, the collar and the 5 mm wall are read from the reference picture or chosen, as the comments in the build say. The foot is 7 in wide: glass bottle lamps 29 in tall publish a base 7 in wide (https://www.1800lighting.com/safavieh-bottle-glass-29-inch-table-lamp-4446634.html (29 in lamp, base 7 in wide), https://www.lampsplus.com/c/40X49 (29 in lamp, base width 7.00 in), and the page named above (base diameter 7-1/2 in)); the picture hides the foot. A blown base is a hollow shell, so it is drawn as one. min_thickness is the wall.",
+          "min_thickness": 0.005
+        },
+        {
+          "id": "l02",
+          "text": "Short turned brass neck, on the glass collar",
+          "source": "A modelling choice: a cap 44 mm across, its 12 mm height read from the picture. It stands for a cap screwed and cemented to the glass collar, so the row is bonded; threads are simplified to flush contact and the cap is solid. min_thickness is the cap's flange.",
+          "min_thickness": 0.003,
+          "held": "bonded"
+        },
+        {
+          "id": "l03",
+          "text": "Lampholder turned as a brass bud, with a sleeve above it, on the neck",
+          "source": "The bud's outline, 39 mm across its belly, 40 mm across its cap and 50 mm tall with the nipple, is read from the reference picture; the nipple is M10 x 1.0, 10 mm across (https://grandbrass.com/nipples-fully-threaded-pipe/fully-threaded-pipe/metric-threaded-nipples/); the sleeve is 34 mm across, as a real one that takes the E27 bulb's 27 mm screw (https://en.wikipedia.org/wiki/Edison_screw) with a 3.5 mm wall (a choice), and stands 15 mm above the bud (a choice). Threads and sockets are simplified to flush contact: the sleeve is solid. It stands for a holder screwed onto the neck, so the row is bonded. min_thickness is the nipple's diameter.",
+          "min_thickness": 0.01,
+          "held": "bonded"
+        },
+        {
+          "id": "l04",
+          "text": "Fitter hub, a ring on the lampholder body round the sleeve",
+          "source": "A modelling choice: a steel ring 39 mm across and 3 mm thick that slides over the sleeve with 1 mm of play and sits on the body. The shade ring above clamps it there, so it is held by the clamp and the row rests. min_thickness is the ring.",
+          "min_thickness": 0.003
+        },
+        {
+          "id": "l05",
+          "text": "Shade ring, screwed down the sleeve onto the hub",
+          "source": "A modelling choice: a steel ring 45 mm across and 3.5 mm thick, its bore the sleeve's 34 mm. It stands for a threaded ring that is screwed on and clamps the hub against the lampholder's body, so the row is bonded; no thread is drawn. min_thickness is the ring's height.",
+          "min_thickness": 0.0035,
+          "held": "bonded"
+        },
+        {
+          "id": "l06",
+          "text": "Three fitter spokes, welded to the hub, out under the shade's foot",
+          "source": "A modelling choice: flat steel spokes 2 mm by 2 mm. Welded, so the row is bonded. min_thickness is the spoke.",
+          "min_thickness": 0.002,
+          "held": "bonded"
+        },
+        {
+          "id": "l07",
+          "text": "Cone cloth shade, 0.41 m across its lower edge, its foot on the three spokes",
+          "source": "Read from the reference picture at the scale of Frontgate Elsie blown glass table lamp page (https://frontgate.com/elsie-blown-glass-table-lamp/1741121), as a web search quoted it (the page itself answered a fetch with HTTP 403)'s overall height: 300 mm tall, and its top two thirds of its bottom. The bottom is the page's 16 in, 406 mm (the picture reads 401 mm). The page's 11 in height and 13-3/4 in top are not used. The 2 mm wall is a modelling choice. Its cloth ends inside the two bindings' folds, stitched to the lower one, so the row is bonded. min_thickness is the wall.",
+          "min_thickness": 0.002,
+          "held": "bonded"
+        },
+        {
+          "id": "l08",
+          "text": "Hem binding folded over the shade's lower edge (pale) and its top (dark)",
+          "source": "A modelling choice: tape folded over the edge, covering the cloth's outside and inside faces. Its heights, 8 mm at the lower edge and 4 mm at the top, are read from the picture and rounded up. Its thickness is not: 0.71 mm is one layer of cotton twill tape, whose makers list 0.6 to 0.71 mm (figures seen in listings, the data sheets not read). Stitched through the cloth, so the row is bonded. The lower binding's fold is crimped to the spokes' ends with the shade's foot ring. min_thickness is the tape.",
+          "min_thickness": 0.00071,
+          "held": "bonded"
+        },
+        {
+          "id": "l09",
+          "text": "Globe bulb, on the lampholder, inside the shade",
+          "source": "https://en.wikipedia.org/wiki/Edison_screw: E27 is a 27 mm screw base, which is the neck. https://en.wikipedia.org/wiki/Incandescent_light_bulb, \"Bulb shapes\": the 230 V general-service bulb is the A60, 60 mm across, which is the globe. It stands for a bulb screwed in, so the row is bonded; the socket is simplified to flush contact, the neck's end on the sleeve's top. min_thickness is the neck.",
+          "min_thickness": 0.027,
+          "held": "bonded"
+        }
+      ],
+      "parts": [
+        {
+          "name": "glass",
+          "listed": "l01",
+          "shape": "lathe",
+          "on": null,
+          "group": "base",
+          "role": "solid",
+          "materials": [
+            "Glass"
+          ]
+        },
+        {
+          "name": "neck",
+          "listed": "l02",
+          "shape": "lathe",
+          "on": "glass",
+          "group": "base",
+          "role": "solid",
+          "materials": [
+            "Brass"
+          ]
+        },
+        {
+          "name": "socket",
+          "listed": "l03",
+          "shape": "lathe",
+          "on": "neck",
+          "group": "head",
+          "role": "solid",
+          "materials": [
+            "Brass"
+          ]
+        },
+        {
+          "name": "hub",
+          "listed": "l04",
+          "shape": "lathe",
+          "on": "socket",
+          "group": "head",
+          "role": "solid",
+          "materials": [
+            "Steel"
+          ]
+        },
+        {
+          "name": "ring",
+          "listed": "l05",
+          "shape": "lathe",
+          "on": "socket",
+          "group": "head",
+          "role": "solid",
+          "retains": [
+            "hub"
+          ],
+          "materials": [
+            "Steel"
+          ]
+        },
+        {
+          "name": "spoke_a",
+          "listed": "l06",
+          "shape": "box",
+          "on": "hub",
+          "group": "head",
+          "role": "solid",
+          "materials": [
+            "Steel"
+          ]
+        },
+        {
+          "name": "spoke_b",
+          "listed": "l06",
+          "shape": "box",
+          "on": "hub",
+          "group": "head",
+          "role": "solid",
+          "materials": [
+            "Steel"
+          ]
+        },
+        {
+          "name": "spoke_c",
+          "listed": "l06",
+          "shape": "box",
+          "on": "hub",
+          "group": "head",
+          "role": "solid",
+          "materials": [
+            "Steel"
+          ]
+        },
+        {
+          "name": "hem_low",
+          "listed": "l08",
+          "shape": "lathe",
+          "on": null,
+          "group": "head",
+          "role": "solid",
+          "rests_on": [
+            "spoke_a",
+            "spoke_b",
+            "spoke_c"
+          ]
+        },
+        {
+          "name": "shade",
+          "listed": "l07",
+          "shape": "lathe",
+          "on": "hem_low",
+          "group": "head",
+          "role": "solid",
+          "materials": [
+            "Cloth"
+          ]
+        },
+        {
+          "name": "hem_top",
+          "listed": "l08",
+          "shape": "lathe",
+          "on": "shade",
+          "group": "head",
+          "role": "solid"
+        },
+        {
+          "name": "bulb",
+          "listed": "l09",
+          "shape": "lathe",
+          "on": "socket",
+          "group": "head",
+          "role": "solid"
+        }
+      ],
+      "uses": [],
+      "holds": [],
+      "seats": [],
+      "mounts": [],
+      "done": "A table lamp 0.75 m tall: a blown glass base turned as a slender bottle on a round foot, with long flutes and a collar of rings, a short brass neck, a brass bud lampholder, a cone cloth shade 0.41 m across its lower edge, a hem at each edge, and a globe bulb inside it.",
+      "size_class": "prop",
+      "measured": {
+        "kind": "lamp",
+        "zones": [
+          "d"
+        ],
+        "snap": "free",
+        "foot": {
+          "w": 0.4077,
+          "d": 0.4077
+        },
+        "bounds": {
+          "X0": -0.2039,
+          "X1": 0.2039,
+          "Z0": -0.2039,
+          "Z1": 0.2039
+        },
+        "heights": {
+          "top": 0.7493
+        },
+        "surfaces": [],
+        "slots": [
+          "Brass",
+          "Bulb",
+          "Cloth",
+          "Glass",
+          "HemDark",
+          "HemPale",
+          "Steel"
+        ],
+        "tris": 72552,
+        "export": {
+          "position_bits": null
+        },
+        "hosts": [
+          "glass"
+        ]
+      },
+      "lights": [
+        {
+          "id": "bulb",
+          "kind": "point",
+          "point": [
+            0.0,
+            0.514370858669281,
+            0.0
+          ],
+          "part": "bulb",
+          "glow": [
+            "bulb",
+            "shade",
+            "hem_low",
+            "hem_top"
+          ],
+          "why": "The light is at the centre of the bulb's globe, inside the shade. It shines through the bulb's glass and through the cloth and its hems, so those are glow parts. Its radius is the globe's, 30 mm: an A60 bulb is 60 mm across (https://en.wikipedia.org/wiki/Incandescent_light_bulb, \"Bulb shapes\"), and its whole frosted globe shines.",
+          "radius": 0.03
+        }
+      ],
+      "view": {
+        "nearest_m": 0.5,
+        "why": "A table lamp, seen by a person at the table. The nearest they come to it is when they reach under the shade for the switch on the lampholder, leaning in with the eyes about an arm's length, 0.5 m, from the shade's edge, the lamp's nearest part. This is an estimate from that use, not a measured study.",
+        "hidden": [
+          "bottom"
+        ],
+        "hidden_why": "the base stands on the table top, so its underside is never seen",
+        "farthest_m": 1.31,
+        "farthest_why": "A person sits or stands at the table, in front of it or at either side, with the eyes 0.5 m out from its edge and 1.0 or 1.6 m above the floor. The lamp stands in the table's middle; its farthest point, the far side of its foot from a standing eye, is 1.31 m away. This is an estimate from that use, to be confirmed."
+      }
+    },
+    "Table": {
+      "frame": {
+        "axes": "gltf",
+        "origin": "centre of the top face, on the table top (y 0)"
+      },
+      "recipe": {
+        "kind": "assembly",
+        "source": "bars/11-table-lamp/table_lamp_build.py: a plain block, no product"
+      },
+      "listed": [
+        {
+          "id": "t01",
+          "text": "Side table, a plain block, with the lamp standing on its top",
+          "source": "No source: a modelling choice. A block 0.50 m square and 0.60 m tall, so the lamp has a top to stand on at a side table's height beside a seat. min_thickness is the block's side.",
+          "min_thickness": 0.5
+        }
+      ],
+      "parts": [
+        {
+          "name": "top",
+          "listed": "t01",
+          "shape": "box",
+          "on": null,
+          "group": "t01",
+          "role": "solid"
+        }
+      ],
+      "uses": [],
+      "holds": [],
+      "seats": [],
+      "mounts": [],
+      "done": "A plain block side table, 0.50 m square and 0.60 m tall, for the lamp to stand on.",
+      "size_class": "piece",
+      "measured": {
+        "kind": "table",
+        "zones": [
+          "d"
+        ],
+        "snap": "free",
+        "foot": {
+          "w": 0.5,
+          "d": 0.5
+        },
+        "bounds": {
+          "X0": -0.25,
+          "X1": 0.25,
+          "Z0": -0.25,
+          "Z1": 0.25
+        },
+        "heights": {
+          "top": 0.0
+        },
+        "surfaces": [],
+        "slots": [
+          "Wood"
+        ],
+        "tris": 12,
+        "export": {
+          "position_bits": null
+        },
+        "hosts": [
+          "top"
+        ]
+      },
+      "view": {
+        "nearest_m": 0.5,
+        "why": "A side table beside a seat. The nearest a person looks at it is when they put something down on its top, with the eyes about an arm's length, 0.5 m, from it. This is an estimate from that use, not a measured study.",
+        "hidden": [
+          "bottom"
+        ],
+        "hidden_why": "the block stands on the floor, so its underside is never seen",
+        "farthest_m": 1.7,
+        "farthest_why": "A person sits or stands at the table, in front of it or at either side, with the eyes 0.5 m out from its edge and 1.0 or 1.6 m above the floor. The farthest they see of it is the foot of the side that faces them, at a corner, 1.70 m from a standing eye. This is an estimate from that use, to be confirmed."
+      }
+    },
+    "Room": {
+      "frame": {
+        "axes": "gltf",
+        "origin": "the floor's top face (y 0) at the wall's front face (z 0), at the middle of the wall"
+      },
+      "recipe": {
+        "kind": "assembly",
+        "source": "bars/11-table-lamp/table_lamp_build.py: a plain room, as bar 10, no product"
+      },
+      "listed": [
+        {
+          "id": "r01",
+          "text": "Floor, a plain slab",
+          "source": "A modelling choice, as bar 10: the room is the least the code allows (https://www.minneapolismn.gov/media/-www-content-assets/documents/Attic-bedrooms-1-2-family-dwellings.pdf), 3.05 by 2.13 m. min_thickness is the slab.",
+          "min_thickness": 0.1
+        },
+        {
+          "id": "r02",
+          "text": "Wall, a plain slab standing on the floor",
+          "source": "https://www.minneapolismn.gov/media/-www-content-assets/documents/Attic-bedrooms-1-2-family-dwellings.pdf: the room is the least the code allows, as bars 07 and 10. The wall's height and thickness are modelling choices. min_thickness is the slab.",
+          "min_thickness": 0.114
+        }
+      ],
+      "parts": [
+        {
+          "name": "floor",
+          "listed": "r01",
+          "shape": "box",
+          "on": null,
+          "group": "r01",
+          "role": "solid"
+        },
+        {
+          "name": "wall",
+          "listed": "r02",
+          "shape": "box",
+          "on": "floor",
+          "group": "r02",
+          "role": "solid"
+        }
+      ],
+      "uses": [],
+      "holds": [],
+      "seats": [],
+      "mounts": [],
+      "done": "A floor 3.05 m wide and 2.23 m deep with one back wall 2.74 m high, the wall the table stands in front of.",
+      "size_class": "piece",
+      "measured": {
+        "kind": "floor",
+        "zones": [
+          "d"
+        ],
+        "snap": "free",
+        "foot": {
+          "w": 3.048,
+          "d": 2.2476
+        },
+        "bounds": {
+          "X0": -1.524,
+          "X1": 1.524,
+          "Z0": -0.114,
+          "Z1": 2.1336
+        },
+        "heights": {
+          "top": 2.7432
+        },
+        "surfaces": [],
+        "slots": [
+          "RoomFloor",
+          "RoomWall"
+        ],
+        "tris": 24,
+        "export": {
+          "position_bits": null
+        },
+        "hosts": [
+          "floor"
+        ]
+      },
+      "view": {
+        "nearest_m": 0.5,
+        "why": "A person walks up to the wall as to the table, an arm's length from it. An estimate from that use.",
+        "hidden": [
+          "bottom"
+        ],
+        "hidden_why": "the slab lies on the ground, so its underside is never seen",
+        "farthest_m": 3.31,
+        "farthest_why": "A person sits or stands at the table, in front of it or at either side, with the eyes 0.5 m out from its edge and 1.0 or 1.6 m above the floor. The farthest point of the room from those eyes is a front corner of the floor, seen from the table's far side, 3.31 m away. This is an estimate from that use, to be confirmed."
+      }
+    }
+  },
+  "materials": {
+    "Glass": {
+      "base": [
+        0.95,
+        0.85,
+        0.62
+      ],
+      "metal": 0.0,
+      "roughness": 0.05,
+      "why": "ior: 1.52, 'Typical crown glass' in HyperPhysics, Index of Refraction (https://hyperphysics.gsu.edu/hbase/tables/indrf.html), and the Glass entry of the Physically Based database (https://api.physicallybased.info/v2/materials). transmission 1: the base is clear blown glass. base: a look choice, a pale gold tint read from the reference picture's glass. roughness: a look choice, polished blown glass.",
+      "transmission": 1.0,
+      "ior": 1.52
+    },
+    "Brass": {
+      "base": [
+        0.91,
+        0.778,
+        0.423
+      ],
+      "metal": 1.0,
+      "roughness": 0.35,
+      "why": "base and metal: the Brass entry of the Physically Based database (https://api.physicallybased.info/v2/materials), colour in linear sRGB. roughness: a look choice, the soft shine of the reference picture's cast brass."
+    },
+    "Steel": {
+      "base": [
+        0.53,
+        0.513,
+        0.494
+      ],
+      "metal": 1.0,
+      "roughness": 0.45,
+      "why": "The fitter's metal (hub, threaded ring, spokes). base and metal: the Iron entry of the Physically Based database (https://api.physicallybased.info/v2/materials), colour in linear sRGB; plain steel is mostly iron. roughness: a look choice, unpolished pressed steel."
+    },
+    "Cloth": {
+      "base": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "metal": 0.0,
+      "roughness": 1.0,
+      "why": "The amber woven cloth of the shade: a plain linen weave, after the uneven grain of the reference picture's shade. light and dark: look choices, set so that the tile's mean is the reference shade's colour, sRGB (232, 175, 77). thread_m: a look choice, 0.6 mm between threads, a coarse linen. px_per_m: one pixel per 0.145 mm, the smallest gap the eye resolves (1 arcminute) at the nearest view, 0.5 m, as bar 08's; 6880, not 6875, so the 0.15 m tile is a whole number of pixels. tile_m: a look choice, 250 threads a side. roughness 1 leaves the pattern's own, a matte weave.",
+      "pattern": {
+        "name": "plain_weave",
+        "tile_m": [
+          0.15,
+          0.15
+        ],
+        "px_per_m": 6880.0,
+        "params": {
+          "light": [
+            0.965,
+            0.532,
+            0.1
+          ],
+          "dark": [
+            0.579,
+            0.28,
+            0.036
+          ],
+          "thread_m": 0.0006
+        }
+      }
+    }
+  }
+}

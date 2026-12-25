@@ -1,0 +1,25 @@
+{
+  "materials": {
+    "Glass": {
+      "base": [0.95, 0.85, 0.62], "metal": 0.0, "roughness": 0.05, "transmission": 1.0,
+      "ior": 1.52,
+      "why": "ior: 1.52, 'Typical crown glass' in HyperPhysics, Index of Refraction (https://hyperphysics.gsu.edu/hbase/tables/indrf.html), and the Glass entry of the Physically Based database (https://api.physicallybased.info/v2/materials). transmission 1: the base is clear blown glass. base: a look choice, a pale gold tint read from the reference picture's glass. roughness: a look choice, polished blown glass."
+    },
+    "Brass": {
+      "base": [0.91, 0.778, 0.423], "metal": 1.0, "roughness": 0.35,
+      "why": "base and metal: the Brass entry of the Physically Based database (https://api.physicallybased.info/v2/materials), colour in linear sRGB. roughness: a look choice, the soft shine of the reference picture's cast brass."
+    },
+    "Steel": {
+      "base": [0.53, 0.513, 0.494], "metal": 1.0, "roughness": 0.45,
+      "why": "The fitter's metal (hub, threaded ring, spokes). base and metal: the Iron entry of the Physically Based database (https://api.physicallybased.info/v2/materials), colour in linear sRGB; plain steel is mostly iron. roughness: a look choice, unpolished pressed steel."
+    },
+    "Cloth": {
+      "base": [1.0, 1.0, 1.0], "metal": 0.0, "roughness": 1.0,
+      "pattern": {
+        "name": "plain_weave", "tile_m": [0.15, 0.15], "px_per_m": 6880,
+        "params": {"light": [0.965, 0.532, 0.1], "dark": [0.579, 0.28, 0.036], "thread_m": 0.0006}
+      },
+      "why": "The amber woven cloth of the shade: a plain linen weave, after the uneven grain of the reference picture's shade. light and dark: look choices, set so that the tile's mean is the reference shade's colour, sRGB (232, 175, 77). thread_m: a look choice, 0.6 mm between threads, a coarse linen. px_per_m: one pixel per 0.145 mm, the smallest gap the eye resolves (1 arcminute) at the nearest view, 0.5 m, as bar 08's; 6880, not 6875, so the 0.15 m tile is a whole number of pixels. tile_m: a look choice, 250 threads a side. roughness 1 leaves the pattern's own, a matte weave."
+    }
+  }
+}

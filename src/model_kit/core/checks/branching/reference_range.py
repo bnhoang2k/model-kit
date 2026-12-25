@@ -27,12 +27,20 @@ a copy in the scene that differs fails, naming both hashes (items `<pack>:<piece
 A skeleton with no hashes (a tree from the first grower or a measured tree) is not applicable; a rules file missing
 from the scene is `Unmeasured`. Items are `<pack>:<piece> <range key>`.
 
-Plants, one unit for each range key a judged piece has (never `_share_findings`, `spread`,
-`crown_base` or `height`): the crown scaled across x and z about the trunk by a factor that puts its
-spread over `RANGE_PLANT_OVER` x the range's upper end of the height, read from the crown wood's
-widest width alone (a lower bound on the spread; height unchanged); and every leaf whose node sits
-below `RANGE_PLANT_OVER` x the crown-base range's upper end of the height removed, or, when no leaf
-sits above that line, every leaf lifted until the lowest sits on it.
+Six rules: each end of the spread and of the crown base, the species file and the kit file. The two
+ends of a range share its item. Plants, one unit for each rule on each judged piece (never
+`_share_findings`, `spread`, `crown_base` or `height`), at `RANGE_PLANT_OVER` past the end of the
+range:
+- spread over: the crown scaled across x and z about the trunk, by a factor read from the crown
+  wood's widest width alone (a lower bound on the spread; height unchanged).
+- spread under: every leaf taken off, and the bare wood scaled until its widest width (an upper
+  bound on its spread) is under the lower end.
+- crown base over: every leaf below the line removed, or, when no leaf sits above it, every leaf
+  lifted until the lowest sits on it.
+- crown base under: the lowest leaf moved down to the line.
+- species file, kit file: the skeleton's hash of that file changed.
+A range the species file does not have, a tree with no leaves and a range that starts at 0 are not
+applicable, each with a line.
 """
 
 from __future__ import annotations
@@ -44,15 +52,23 @@ from dataclasses import dataclass
 import numpy as np
 
 from model_kit.core.checks.branching._pieces import KINDS, Grown, coverage, grown
+from model_kit.core.checks.entries import unit
 from model_kit.core.grow.mesh import all_leaf_tris
 from model_kit.core.grow.rules import GrowthRules, Range
 from model_kit.core.grow.skeleton import Skeleton
-from model_kit.core.metagate import Finding, Plant, PlantUnit, Unmeasured
+from model_kit.core.metagate import Finding, PlantUnit, Unmeasured
 from model_kit.core.scene import SceneCtx
 from model_kit.core.tolerances import RANGE_PLANT_OVER
 
 NAME = "reference-range"
 SPREAD, CROWN_BASE, FORK = "spread_of_height", "crown_base_of_height", "fork_of_height"
+SPREAD_OVER, SPREAD_UNDER = "spread over", "spread under"
+BASE_OVER, BASE_UNDER = "crown base over", "crown base under"
+SPECIES_FILE, KIT_FILE = "species file", "kit file"
+# What a finding on a file is named: the skeleton's key for its hash, and the rule.
+_FILES = {"rules": ("rules_sha256", SPECIES_FILE), "kit": ("kit_sha256", KIT_FILE)}
+NO_LEAVES = "no leaves, so no crown base"
+FROM_ZERO = "the range starts at 0, and nothing is below it"
 # The plant's spread solve (blades keep their size, so one factor does not reach the target): up
 # to SCALE_STEPS fixed-point steps, stopped once the spread is within SCALE_MATCH of the target.
 # Numerics of the solve, not a tolerance on a tree.
@@ -175,7 +191,8 @@ def _judged(ctx: SceneCtx) -> list[tuple[Grown, GrowthRules]]:
 def _share_findings(g: Grown, rules: GrowthRules, only) -> list[Finding]:
     sk, found = g.skeleton, []
     top = height(sk)
-    for key, value in ((SPREAD, spread(sk)), (CROWN_BASE, crown_base(sk))):
+    for key, value, over, under in ((SPREAD, spread(sk), SPREAD_OVER, SPREAD_UNDER),
+                                    (CROWN_BASE, crown_base(sk), BASE_OVER, BASE_UNDER)):
         item, rng = g.item(key), rules.ranges.get(key)
         if rng is None or value is None or not g.wants(only, item):
             continue
@@ -184,7 +201,8 @@ def _share_findings(g: Grown, rules: GrowthRules, only) -> list[Finding]:
             found.append(Finding(NAME, item, f"{share:.4f} of the height ({value:.4f} over "
                                              f"{top:.4f}), outside the cited range {rng.lo} to "
                                              f"{rng.hi} (rows {', '.join(rng.rows)} of "
-                                             f"{rules.path.name})"))
+                                             f"{rules.path.name})",
+                                 over if share > rng.hi else under))
     return found
 
 
@@ -193,10 +211,10 @@ def _stale_findings(g: Grown, stand: Standing, only) -> list[Finding]:
     for what, grown_from, now in stand.stale:
         item = g.item(what)
         if g.wants(only, item):
-            file = "the species file" if what == "rules" else "the kit file"
-            found.append(Finding(NAME, item, f"{file} changed since the tree was grown: the "
+            rule = _FILES[what][1]
+            found.append(Finding(NAME, item, f"the {rule} changed since the tree was grown: the "
                                              f"skeleton holds sha256 {grown_from}, the scene's "
-                                             f"copy is {now}"))
+                                             f"copy is {now}", rule))
     return found
 
 
@@ -221,6 +239,11 @@ def _scaled(sk: Skeleton, factor: float, centre: np.ndarray) -> Skeleton:
     return dataclasses.replace(sk, pts=across(sk.pts), node=across(sk.node), base=across(sk.base))
 
 
+def _no_range(rules: GrowthRules, key: str) -> str:
+    """Why a range that the species file does not have is not judged."""
+    return f"{rules.path.name} has no {key} range"
+
+
 def _spread_units(g: Grown, rules: GrowthRules, ctx: SceneCtx) -> list[PlantUnit]:
     """The crown widened across x and z about the trunk. The spread is the mean of the widest width
     and the width across it, so at least half the widest width of the crown wood (the hull of
@@ -231,51 +254,95 @@ def _spread_units(g: Grown, rules: GrowthRules, ctx: SceneCtx) -> list[PlantUnit
     reports it."""
     sk, rng = g.skeleton, rules.ranges.get(SPREAD)
     if rng is None:
-        return []  # no range to judge: the coverage line says so
+        return [PlantUnit(g.item(SPREAD), (), not_applicable=_no_range(rules, SPREAD),
+                          rules=(SPREAD_OVER, SPREAD_UNDER))]
     # The tree's top below is a deliberate copy of `height` (here and in `_bare_units`), so a
     # blinded `height` cannot move the plant (the guard refuses the original).
     item = g.item(SPREAD)
     wide, _, _ = widest(crown_wood(sk)[:, [0, 2]])
     if not wide > 0.0:
-        return [PlantUnit(item, ())]
+        return [unit(item, [], rule=SPREAD_OVER), _narrow_unit(g, rules, ctx)]
     factor = 2.0 * RANGE_PLANT_OVER * rng.hi * float(sk.pts[:, 1].max()) / wide
     moved = _scaled(sk, factor, _trunk_xz(sk))
-    return [PlantUnit(item, (Plant(f"too wide: {item}", item, g.with_skeleton(ctx, moved)),))]
+    return [unit(item, [("too wide", g.with_skeleton(ctx, moved))], rule=SPREAD_OVER),
+            _narrow_unit(g, rules, ctx)]
+
+
+def _narrow_unit(g: Grown, rules: GrowthRules, ctx: SceneCtx) -> PlantUnit:
+    """The bare wood drawn in about the trunk. The spread is a mean of two widths of the crown and
+    neither is over its widest, so the wood is scaled until that is under the range's lower end.
+    The leaves go: blades keep their size and could hold the spread up."""
+    sk, rng, item = g.skeleton, rules.ranges[SPREAD], g.item(SPREAD)
+    if not rng.lo > 0.0:
+        return PlantUnit(item, (), not_applicable=FROM_ZERO, rules=(SPREAD_UNDER,))
+    bare = _with_leaves(sk, np.zeros(len(sk.host), dtype=bool))
+    wide, _, _ = widest(crown_wood(bare)[:, [0, 2]])
+    goal = rng.lo / RANGE_PLANT_OVER * float(sk.pts[:, 1].max())
+    moved = _scaled(bare, min(1.0, goal / wide) if wide > 0.0 else 1.0, _trunk_xz(sk))
+    return unit(item, [("too narrow", g.with_skeleton(ctx, moved))], rule=SPREAD_UNDER)
+
+
+def _with_leaves(sk: Skeleton, keep: np.ndarray) -> Skeleton:
+    """The skeleton with only the leaves of the mask."""
+    return dataclasses.replace(
+        sk, host=sk.host[keep], leaf_t=sk.leaf_t[keep], node=sk.node[keep], base=sk.base[keep],
+        mid=sk.mid[keep], across=sk.across[keep], normal=sk.normal[keep], length=sk.length[keep],
+        petiole=sk.petiole[keep], shade=sk.shade[keep])
 
 
 def _bare_units(g: Grown, rules: GrowthRules, ctx: SceneCtx) -> list[PlantUnit]:
-    """No leaf below the line `RANGE_PLANT_OVER` x the range's upper end of the height: the
-    leaves below it removed; or, if every leaf is below it, all leaves lifted until the lowest
-    sits on it."""
-    sk, rng = g.skeleton, rules.ranges.get(CROWN_BASE)
-    if rng is None or not len(sk.host):
-        return []  # no range to judge, or no leaf: the coverage line says which
-    item = g.item(CROWN_BASE)
-    line = RANGE_PLANT_OVER * rng.hi * float(sk.pts[:, 1].max())
-    plants = []
-    keep = sk.node[:, 1] >= line  # the crown base is the lowest leaf: strip every leaf below
+    """The crown base past each end of its range. Over: no leaf below the line, the leaves below it
+    removed; or, if every leaf is below it, all leaves lifted until the lowest sits on it. Under:
+    the lowest leaf moved down to the line."""
+    sk, rng, item = g.skeleton, rules.ranges.get(CROWN_BASE), g.item(CROWN_BASE)
+    if rng is None:
+        return [PlantUnit(item, (), not_applicable=_no_range(rules, CROWN_BASE),
+                          rules=(BASE_OVER, BASE_UNDER))]
+    if not len(sk.host):
+        return [PlantUnit(item, (), not_applicable=NO_LEAVES, rules=(BASE_OVER, BASE_UNDER))]
+    top, heights = float(sk.pts[:, 1].max()), sk.node[:, 1]
+    line = RANGE_PLANT_OVER * rng.hi * top
+    over = []
+    keep = heights >= line  # the crown base is the lowest leaf: strip every leaf below
     if keep.any():
-        sel = dataclasses.replace(
-            sk, host=sk.host[keep], leaf_t=sk.leaf_t[keep], node=sk.node[keep],
-            base=sk.base[keep], mid=sk.mid[keep], across=sk.across[keep],
-            normal=sk.normal[keep], length=sk.length[keep], petiole=sk.petiole[keep],
-            shade=sk.shade[keep])
-        plants.append(Plant(f"bare below: {item}", item, g.with_skeleton(ctx, sel)))
-    up = np.array([0.0, line - float(sk.node[:, 1].min()), 0.0])
-    if up[1] > 0.0:
-        lifted = dataclasses.replace(sk, node=sk.node + up, base=sk.base + up)
-        plants.append(Plant(f"lifted: {item}", item, g.with_skeleton(ctx, lifted)))
-    return [PlantUnit(item, tuple(plants))]
+        over.append(("bare below", g.with_skeleton(ctx, _with_leaves(sk, keep))))
+    if (up := line - float(heights.min())) > 0.0:
+        over.append(("lifted", g.with_skeleton(ctx, _raised(sk, np.full(len(heights), up)))))
+    units = [unit(item, over, rule=BASE_OVER)]
+    if not rng.lo > 0.0:
+        return [*units, PlantUnit(item, (), not_applicable=FROM_ZERO,
+                                  rules=(BASE_UNDER,))]
+    down = np.zeros(len(heights))
+    lowest = int(np.argmin(heights))
+    down[lowest] = min(0.0, rng.lo / RANGE_PLANT_OVER * top - float(heights[lowest]))
+    return [*units, unit(item, [("a leaf too low", g.with_skeleton(ctx, _raised(sk, down)))],
+                         rule=BASE_UNDER)]
+
+
+def _raised(sk: Skeleton, by: np.ndarray) -> Skeleton:
+    """The skeleton with each leaf moved up by its entry of `by`."""
+    up = np.column_stack([np.zeros(len(by)), by, np.zeros(len(by))])
+    return dataclasses.replace(sk, node=sk.node + up, base=sk.base + up)
+
+
+def _file_units(g: Grown, ctx: SceneCtx) -> list[PlantUnit]:
+    """The hash the skeleton holds of each file, changed: a tree grown from another copy of it."""
+    info = g.skeleton.info
+    return [unit(g.item(what), [("grown from another file", g.with_skeleton(
+        ctx, dataclasses.replace(g.skeleton, info={**info, key: f"not {info[key]}"})))], rule=rule)
+        for what, (key, rule) in _FILES.items()]
 
 
 class ReferenceRange:
     name = NAME
     kinds: frozenset[str] = KINDS
     scope = "piece"
+    rules = (SPREAD_OVER, SPREAD_UNDER, BASE_OVER, BASE_UNDER, SPECIES_FILE, KIT_FILE)
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
-        return [u for g, rules in _judged(ctx) for make in (_spread_units, _bare_units)
-                for u in make(g, rules, ctx)]
+        return [u for g, rules in _judged(ctx)
+                for u in (*_spread_units(g, rules, ctx), *_bare_units(g, rules, ctx),
+                          *_file_units(g, ctx))]
 
     def measured(self, ctx: SceneCtx) -> set[str]:
         """The tube and leaf parts of each judged piece: its limbs and leaves are read."""
@@ -317,8 +384,8 @@ def _range_lines(g: Grown, rules: GrowthRules) -> list[str]:
     for key in (SPREAD, CROWN_BASE):
         rng: Range | None = rules.ranges.get(key)
         if rng is None:
-            lines.append(f"{NAME}: not judged ({rules.path.name} has no {key} range): "
+            lines.append(f"{NAME}: not judged ({_no_range(rules, key)}): "
                          f"{g.item(key)}")
         elif key == CROWN_BASE and crown_base(g.skeleton) is None:
-            lines.append(f"{NAME}: not applicable (no leaves, so no crown base): {g.item(key)}")
+            lines.append(f"{NAME}: not applicable ({NO_LEAVES}): {g.item(key)}")
     return lines

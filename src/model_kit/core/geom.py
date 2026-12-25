@@ -4,13 +4,16 @@ This replaces Blender's BVHTree in a core that never imports bpy or scipy. Trian
 (N, 3, 3) array: N triangles, 3 corners, 3 coordinates. Winding gives the face normal.
 """
 
+import hashlib
 import itertools
 import math
+from collections.abc import Callable
 from functools import cached_property
 from typing import NamedTuple
 
 import numpy as np
 
+from model_kit.core import memo
 from model_kit.core.errors import TooManySamples, Unmeasurable
 from model_kit.core.tolerances import (
     CONE_AROUND,
@@ -52,7 +55,8 @@ _BOUND_SLACK = 1e-9
 
 # Float guards of `tri_tri_cut` and `surface_gap`, the numbers of a standard
 # triangle-pair cut test. None is a measuring tolerance.
-# A corner this near a triangle's plane is on it.
+# A corner this near the line where two triangles' planes cross is on it (`_plane_span`). It also
+# keeps `contact_faces` from reading a corner on a plane as behind it by rounding.
 _PLANE_SLACK = 1e-9
 # A triangle whose cross product is shorter than this has no face.
 _NO_AREA = 1e-14
@@ -111,6 +115,55 @@ def _cross(u: np.ndarray, v: np.ndarray) -> np.ndarray:
     return out
 
 
+def unique_rows(x, return_inverse: bool = False, return_counts: bool = False):
+    """`np.unique(x, axis=0, ...)` for a 2-D array, by one `np.lexsort`: the same rows in the same
+    order, with the same inverse and counts (values, shapes and dtypes).
+
+    `np.unique` with `axis=0` views each row as a structured value with one field per column and
+    sorts it field by field, so its order is lexicographic by column, as is a lexsort keyed last
+    column first; the structured compare is what makes it slow. A float input holding -0.0 or a
+    non-finite value goes to `np.unique` itself: -0.0 equals 0.0, so which of the two bit patterns
+    survives depends on numpy's sort, and NaN order is numpy's to define."""
+    x = np.asarray(x)
+    if x.ndim != 2 or len(x) == 0 or (x.dtype.kind == "f" and (
+            not np.isfinite(x).all() or (np.signbit(x) & (x == 0)).any())):
+        return np.unique(x, axis=0, return_inverse=return_inverse, return_counts=return_counts)
+    n = len(x)
+    order = np.lexsort(x.T[::-1])
+    s = x[order]
+    new = np.empty(n, dtype=bool)
+    new[0] = True
+    np.any(s[1:] != s[:-1], axis=1, out=new[1:])
+    out = (s[new],)
+    if return_inverse:
+        inverse = np.empty(n, dtype=np.intp)
+        inverse[order] = np.cumsum(new) - 1
+        out += (inverse,)
+    if return_counts:
+        out += (np.diff(np.append(np.flatnonzero(new), n)),)
+    return out[0] if len(out) == 1 else out
+
+
+def content(a) -> tuple:
+    """A memo key for an array's content: a digest of its bytes, its shape and its dtype. Two
+    arrays share a key only when they hold the same values in the same layout and type."""
+    a = np.ascontiguousarray(a)
+    return hashlib.sha1(a.data).digest(), a.shape, a.dtype.str
+
+
+def memo_arrays(table: str, key, compute):
+    """`memo.cached` for a function that returns an array or a tuple of arrays: the table keeps
+    the arrays `compute` made, and every caller gets its own copies, so a caller that writes to
+    its answer cannot change what the next caller reads. Outside a run it just computes."""
+    if not memo.active():
+        return compute()
+    held = memo.cached(table, key, compute)
+    if isinstance(held, np.ndarray):
+        return held.copy()
+    return type(held)(*(a.copy() for a in held)) if hasattr(held, "_fields") else tuple(
+        a.copy() for a in held)
+
+
 def _closest_on_segments(p, a, b) -> np.ndarray:
     ab = b - a
     len2 = _dot(ab, ab)
@@ -123,7 +176,25 @@ def _closest_on_triangles(p, a, b, c) -> np.ndarray:
 
     Zero-area triangles are handled as the segments they collapse to.
     """
-    ab, ac = b - a, c - a
+    return _region_points(p, a, b, c, b - a, c - a, None)
+
+
+def _flat_triangles(a, b, c, ab, ac) -> np.ndarray:
+    """Whether each triangle is zero-area or numerically flat: its cross product is no more than
+    `DEGENERATE_SHARE` of its longest edge squared."""
+    longest2 = np.maximum(np.maximum(_dot(ab, ab), _dot(ac, ac)), _dot(c - b, c - b))
+    cross = _cross(ab, ac)
+    return np.sqrt(_dot(cross, cross)) <= DEGENERATE_SHARE * longest2
+
+
+def _region_points(p, a, b, c, ab, ac, flat_tri) -> np.ndarray:
+    """The body of `_closest_on_triangles`, given `ab = b - a`, `ac = c - a` and the per-triangle
+    flat test (`_flat_triangles`; None forms it here), so a caller that holds them per triangle
+    (`core.bvh`) does not form them per row.
+
+    Ericson's six region tests run first, and the first that matches wins. Each region's point is
+    then formed only on the rows in that region, with the same expressions as forming it on every
+    row and choosing, so each row's answer is the same bit for bit."""
     ap, bp, cp = p - a, p - b, p - c
     d1, d2 = _dot(ab, ap), _dot(ac, ap)
     d3, d4 = _dot(ab, bp), _dot(ac, bp)
@@ -131,13 +202,8 @@ def _closest_on_triangles(p, a, b, c) -> np.ndarray:
     vc = d1 * d4 - d3 * d2
     vb = d5 * d2 - d1 * d6
     va = d3 * d6 - d5 * d4
-    with np.errstate(divide="ignore", invalid="ignore"):
-        face = a + (ab * (vb / (va + vb + vc))[:, None]) + (ac * (vc / (va + vb + vc))[:, None])
-        on_ab = a + ab * (d1 / (d1 - d3))[:, None]
-        on_ac = a + ac * (d2 / (d2 - d6))[:, None]
-        w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
-        on_bc = b + (c - b) * w[:, None]
-    # Ericson's region tests, first match wins.
+    # Ericson's region tests: corner a, corner b, edge ab, corner c, edge ac, edge bc. Set from
+    # the last down to the first, so the first that matches wins; 6 is the face.
     conds = [
         (d1 <= 0) & (d2 <= 0),
         (d3 >= 0) & (d4 <= d3),
@@ -146,16 +212,33 @@ def _closest_on_triangles(p, a, b, c) -> np.ndarray:
         (vb <= 0) & (d2 >= 0) & (d6 <= 0),
         (va <= 0) & (d4 - d3 >= 0) & (d5 - d6 >= 0),
     ]
-    # The first region that matches wins: `np.select` without its per-call broadcasting.
-    q = face
-    for k, choice in zip(reversed(conds), reversed([a, b, on_ab, c, on_ac, on_bc]), strict=True):
-        q = np.where(k[:, None], choice, q)
+    region = np.full(len(d1), 6, dtype=np.int8)
+    for k in range(5, -1, -1):
+        region[conds[k]] = k
+    q = np.empty((len(d1), 3))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r = np.flatnonzero(region == 6)
+        if len(r):
+            q[r] = (a[r] + (ab[r] * (vb[r] / (va[r] + vb[r] + vc[r]))[:, None])
+                    + (ac[r] * (vc[r] / (va[r] + vb[r] + vc[r]))[:, None]))
+        for k, corner in ((0, a), (1, b), (3, c)):
+            r = np.flatnonzero(region == k)
+            if len(r):
+                q[r] = corner[r]
+        r = np.flatnonzero(region == 2)
+        if len(r):
+            q[r] = a[r] + ab[r] * (d1[r] / (d1[r] - d3[r]))[:, None]
+        r = np.flatnonzero(region == 4)
+        if len(r):
+            q[r] = a[r] + ac[r] * (d2[r] / (d2[r] - d6[r]))[:, None]
+        r = np.flatnonzero(region == 5)
+        if len(r):
+            w = (d4[r] - d3[r]) / ((d4[r] - d3[r]) + (d5[r] - d6[r]))
+            q[r] = b[r] + (c[r] - b[r]) * w[:, None]
     # Zero-area (or numerically flat) triangles divide by nothing: use the nearest edge.
-    longest2 = np.maximum(np.maximum(_dot(ab, ab), _dot(ac, ac)), _dot(c - b, c - b))
-    cross = _cross(ab, ac)
-    flat = (np.sqrt(_dot(cross, cross)) <= DEGENERATE_SHARE * longest2) | ~np.isfinite(q).all(
-        axis=1
-    )
+    if flat_tri is None:
+        flat_tri = _flat_triangles(a, b, c, ab, ac)
+    flat = flat_tri | ~np.isfinite(q).all(axis=1)
     if flat.any():
         pf, af, bf, cf = p[flat], a[flat], b[flat], c[flat]
         cands = [
@@ -321,6 +404,9 @@ class Exit(NamedTuple):
     points: np.ndarray  # (M, 3) points inside it
     dirs: np.ndarray  # (K, 3) unit directions: way k is row k of every side's `dirs`
     leaves: np.ndarray | None = None  # (M, K) True where a point leaves at once (0 to go)
+    along: Callable[[np.ndarray, np.ndarray], np.ndarray] | None = None
+    """`exits` for one direction, from the mesh's own index (`SurfaceIndex.along`), when the caller
+    has one. Many points are then read through the tree and not against every triangle."""
 
 
 def shortest_exit(sides, reach: float) -> float:
@@ -334,26 +420,57 @@ def shortest_exit(sides, reach: float) -> float:
     Only the faces within `reach` of a side's points can end a way out that short, so the way out
     is read on those, and `reach` doubles until it holds the answer (or every face is read). The
     answer is inf when no way leaves the mesh.
+
+    Most ways lose, and a few points show it: a way is no shorter than any one of its points must
+    go. So the points furthest back along some way (`_furthest_back`) are read along every way
+    first, and then every point along only the ways those leave in the running, shortest first.
+    A side with an index (`Exit.along`) reads its many points through it. That reads every face, and
+    a way out within `reach` ends on a near one, so both readings settle on the same way.
     """
     sides = [s for s in sides if len(s.points)]
     if not sides:
         return 0.0
     boxes = [(s.points.min(axis=0), s.points.max(axis=0), s.tris.min(axis=1), s.tris.max(axis=1))
              for s in sides]
+    back = [_furthest_back(s) for s in sides]
     while True:
-        worst = np.zeros(len(sides[0].dirs))
-        every = True
-        for s, (lo, hi, t_lo, t_hi) in zip(sides, boxes, strict=True):
-            near = ((t_hi >= lo - reach) & (t_lo <= hi + reach)).all(axis=1)
-            out = exits(s.tris[near], s.points, s.dirs)
-            if s.leaves is not None:
-                out[s.leaves] = 0.0
-            worst = np.maximum(worst, out.max(axis=0))
-            every &= bool(near.all())
-        best = float(worst.min())
+        near = [((t_hi >= lo - reach) & (t_lo <= hi + reach)).all(axis=1)
+                for lo, hi, t_lo, t_hi in boxes]
+        faces = [s.tris[n] for s, n in zip(sides, near, strict=True)]
+        every = all(bool(n.all()) for n in near)
+        least = np.maximum.reduce([_furthest(f, s) for f, s in zip(faces, back, strict=True)])
+        best = np.inf
+        for k in np.argsort(least, kind="stable"):
+            # a way longer than `reach` cannot end the search, unless this is its last round
+            if not least[k] <= (best if every else min(best, reach)) * (1 + _BOUND_SLACK):
+                break
+            if np.isinf(least[k]):
+                break
+            best = min(best, max(float(_furthest(f, s, k)[0])
+                                 for f, s in zip(faces, sides, strict=True)))
         if best <= reach or every:
             return best
         reach *= 2.0
+
+
+def _furthest_back(side: Exit) -> Exit:
+    """The side with only the points that lie furthest back along one of its ways."""
+    rows = np.unique((side.points @ side.dirs.T).argmin(axis=0))
+    return Exit(side.tris, side.points[rows], side.dirs,
+                None if side.leaves is None else side.leaves[rows], side.along)
+
+
+def _furthest(faces: np.ndarray, side: Exit, way: int | None = None) -> np.ndarray:
+    """How far the point of `side` with the longest way out goes to leave `faces`, along each of
+    its ways, or along `way` alone (one row)."""
+    ways = slice(None) if way is None else slice(way, way + 1)
+    if way is not None and side.along is not None and len(side.points) * len(faces) > PAIR_BLOCK:
+        out = side.along(side.points, side.dirs[way])[:, None]
+    else:
+        out = exits(faces, side.points, side.dirs[ways])
+    if side.leaves is not None:
+        out[side.leaves[:, ways]] = 0.0
+    return out.max(axis=0)
 
 
 def _spread_bits(x: np.ndarray) -> np.ndarray:
@@ -466,6 +583,22 @@ class SurfaceIndex:
         self.last_pairs = tree.last_pairs
         return out
 
+    def along(self, pts, d) -> np.ndarray:
+        """How far each point goes along the unit direction `d` before it meets the surface, inf
+        where it meets nothing: the same answer as `exits` for one direction."""
+        tree = self._bvh()
+        out = tree.along(pts, d)
+        self.last_pairs = tree.last_pairs
+        return out
+
+    def sunk(self, pts, within: float):
+        """Which points are inside, how deep the deepest lies and which are within `within` of the
+        surface: the same answers as `inside` and `closest` on every point (see `Bvh.sunk`)."""
+        tree = self._bvh()
+        out = tree.sunk(pts, within)
+        self.last_pairs = tree.last_pairs
+        return out
+
     def deepest(self, pts, groups, floor: float = 0.0):
         """The deepest inside point of each group of `groups` deeper than `floor`: the same answer
         as `inside` and `closest` on every point and a maximum per group, without testing a point
@@ -538,15 +671,52 @@ def is_closed(tris) -> bool:
 
     Corners match by exact coordinates, so a triangle soup that repeats each vertex is fine.
     """
+    edges = _sorted_edges(tris)
+    if len(edges) == 0 or len(edges) % 2:
+        return False  # an odd count of edges cannot pair up
+    return bool((edges[0::2] == edges[1::2]).all() and (edges[1:-1:2] != edges[2::2]).all())
+
+
+def has_inside(tris) -> bool:
+    """True when every edge is shared by an even number of triangles, so that every point off the
+    surface is inside or outside (`inside`). A closed mesh has an inside, and so have closed boxes set
+    edge to edge in one soup, whose joint edges hold four."""
+    edges = _sorted_edges(tris)
+    if len(edges) == 0 or len(edges) % 2:
+        return False
+    return bool((edges[0::2] == edges[1::2]).all())
+
+
+def _sorted_edges(tris) -> np.ndarray:
+    """A whole number for each edge of each triangle, in order, the same for the same two corners;
+    corners matched by exact coordinates."""
     tris = _as_tris(tris)
     if len(tris) == 0:
-        return False
-    _, ids = np.unique(tris.reshape(-1, 3), axis=0, return_inverse=True)
-    ids = ids.reshape(-1, 3)
-    edges = np.concatenate([ids[:, [0, 1]], ids[:, [1, 2]], ids[:, [2, 0]]])
-    edges.sort(axis=1)
-    _, counts = np.unique(edges, axis=0, return_counts=True)
-    return bool((counts == 2).all())
+        return np.zeros(0, dtype=np.int64)
+    ids = _row_ids(tris.reshape(-1, 3)).reshape(-1, 3)
+    a, b = ids.reshape(-1), np.roll(ids, -1, axis=1).reshape(-1)
+    return np.sort(np.minimum(a, b) * (int(ids.max()) + 1) + np.maximum(a, b))
+
+
+def _row_ids(x: np.ndarray) -> np.ndarray:
+    """A whole number for each row of a finite float array, the same for equal rows and different
+    for different ones: `unique_rows`' inverse in another order, by one sort of a 64-bit mix of each
+    row and not one sort per column. Two rows whose mixes meet by chance go to `unique_rows`."""
+    bits = np.ascontiguousarray(x + 0.0).view(np.uint64)  # -0.0 + 0.0 is 0.0, its equal
+    mix = np.zeros(len(x), dtype=np.uint64)
+    for column in bits.T:
+        mix ^= column
+        mix *= np.uint64(0x9E3779B97F4A7C15)
+        mix ^= mix >> np.uint64(32)
+    order = np.argsort(mix)
+    s, m = bits[order], mix[order]
+    new = np.ones(len(x), dtype=bool)
+    new[1:] = m[1:] != m[:-1]
+    if ((s[1:] != s[:-1]).any(axis=1) & ~new[1:]).any():
+        return unique_rows(x, return_inverse=True)[1].reshape(-1)
+    ids = np.empty(len(x), dtype=np.int64)
+    ids[order] = np.cumsum(new) - 1
+    return ids
 
 
 def transform(points, m4x4) -> np.ndarray:
@@ -564,17 +734,18 @@ def _plane_basis(n: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return u, np.cross(n, u)
 
 
-def _cross2(o, x, y) -> np.ndarray:
-    return (x[..., 0] - o[..., 0]) * (y[..., 1] - o[..., 1]) - (
-        x[..., 1] - o[..., 1]) * (y[..., 0] - o[..., 0])
-
-
-def _segment_dist2_2d(p, a, b) -> np.ndarray:
-    ab = b - a
-    len2 = (ab * ab).sum(axis=-1)
-    t = np.where(len2 > 0, ((p - a) * ab).sum(axis=-1) / np.where(len2 > 0, len2, 1.0), 0.0)
-    q = a + np.clip(t, 0.0, 1.0)[..., None] * ab
-    return ((p - q) ** 2).sum(axis=-1)
+def _segment_dist2_2d(px, py, ax, ay, bx, by) -> np.ndarray:
+    """Squared 2-D distance from points (px, py) to segments (ax, ay)-(bx, by), by component.
+    Each dot product is written as its two terms (x0*y0 + x1*y1), which is what a sum over an axis
+    of length 2 computes, without the strided reduce."""
+    abx, aby = bx - ax, by - ay
+    len2 = abx * abx + aby * aby
+    pos = len2 > 0
+    t = np.where(pos, ((px - ax) * abx + (py - ay) * aby) / np.where(pos, len2, 1.0), 0.0)
+    t = np.clip(t, 0.0, 1.0)
+    dx = px - (ax + t * abx)
+    dy = py - (ay + t * aby)
+    return dx * dx + dy * dy
 
 
 def footprint_distance(tris, n, pts) -> np.ndarray:
@@ -594,25 +765,44 @@ def footprint_distance(tris, n, pts) -> np.ndarray:
         raise ValueError(f"n must be a non-zero 3-vector, got {n!r}")
     if len(tris) == 0:
         raise ValueError("footprint_distance needs at least one triangle")
+    # A gate run asks the same question again (bearing's seat, under coverage's real run).
+    return memo_arrays("geom.footprint_distance", (content(tris), content(n), content(pts)),
+                       lambda: _footprint_distance(tris, n, pts))
+
+
+def _footprint_distance(tris: np.ndarray, n: np.ndarray, pts: np.ndarray) -> np.ndarray:
+    """The body of `footprint_distance`, on checked input."""
     u, v = _plane_basis(n / np.linalg.norm(n))
-    flat = np.stack([tris @ u, tris @ v], axis=-1)  # (N, 3, 2)
-    at = np.stack([pts @ u, pts @ v], axis=-1)  # (M, 2)
-    a, b, c = flat[None, :, 0], flat[None, :, 1], flat[None, :, 2]
-    area = _cross2(a, b, c)
+    # Projected corners and points, one array per in-plane axis: (1, N) corners, (m, 1) points.
+    fu, fv = tris @ u, tris @ v  # (N, 3) each
+    ax, bx, cx = fu[None, :, 0], fu[None, :, 1], fu[None, :, 2]
+    ay, by, cy = fv[None, :, 0], fv[None, :, 1], fv[None, :, 2]
+    at_u, at_v = pts @ u, pts @ v
+    area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
     # Seen edge-on, a triangle's projected area is float noise: it counts as its segment only.
-    longest2 = np.max([((y - x) ** 2).sum(axis=-1) for x, y in ((a, b), (b, c), (c, a))], axis=0)
+    longest2 = np.maximum(np.maximum((bx - ax) ** 2 + (by - ay) ** 2,
+                                     (cx - bx) ** 2 + (cy - by) ** 2),
+                          (ax - cx) ** 2 + (ay - cy) ** 2)
     has_area = np.abs(area) > DEGENERATE_SHARE * longest2
     out = np.empty(len(pts))
     step = max(1, PAIR_BLOCK // len(tris))
     for start in range(0, len(pts), step):
-        p = at[start : start + step, None, :]  # (m, 1, 2)
-        d1, d2, d3 = _cross2(a, b, p), _cross2(b, c, p), _cross2(c, a, p)
+        px, py = at_u[start : start + step, None], at_v[start : start + step, None]  # (m, 1)
+        d1 = (bx - ax) * (py - ay) - (by - ay) * (px - ax)
+        d2 = (cx - bx) * (py - by) - (cy - by) * (px - bx)
+        d3 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx)
         within = has_area & (((d1 >= 0) & (d2 >= 0) & (d3 >= 0))
-                                | ((d1 <= 0) & (d2 <= 0) & (d3 <= 0)))
-        edge2 = np.minimum(np.minimum(_segment_dist2_2d(p, a, b), _segment_dist2_2d(p, b, c)),
-                           _segment_dist2_2d(p, c, a))
-        out[start : start + step] = np.where(within.any(axis=1), 0.0,
-                                             np.sqrt(edge2.min(axis=1)))
+                             | ((d1 <= 0) & (d2 <= 0) & (d3 <= 0)))
+        # A point inside a triangle is 0; only the others need their edge distances.
+        res = np.zeros(len(px))
+        rest = np.flatnonzero(~within.any(axis=1))
+        if len(rest):
+            qx, qy = px[rest], py[rest]
+            edge2 = np.minimum(np.minimum(_segment_dist2_2d(qx, qy, ax, ay, bx, by),
+                                          _segment_dist2_2d(qx, qy, bx, by, cx, cy)),
+                               _segment_dist2_2d(qx, qy, cx, cy, ax, ay))
+            res[rest] = np.sqrt(edge2.min(axis=1))
+        out[start : start + step] = res
     return out
 
 
@@ -664,6 +854,35 @@ def clip_to_box(tris: np.ndarray, box) -> np.ndarray:
     return drop_slivers(np.concatenate(out))
 
 
+def clip_convex(poly: np.ndarray, count: np.ndarray, normal: np.ndarray, offset: np.ndarray
+                ) -> tuple[np.ndarray, np.ndarray]:
+    """Each convex polygon cut to the side of a plane where `x . normal >= offset` (one
+    Sutherland-Hodgman step): (K, M, 3) corners, of which the first `count` are used, to (K, M + 1,
+    3) and the new counts. A convex polygon cut by a plane gains at most one corner. An edge that
+    lies along the plane may cross it more than twice by float rounding alone: its corners are then
+    read as on the plane, which keeps them."""
+    k, m = poly.shape[:2]
+    at = np.arange(m)[None, :]
+    used = at < count[:, None]
+    nxt = np.where(at + 1 < count[:, None], at + 1, 0)
+    side = np.einsum("kmj,kj->km", poly, normal) - offset[:, None]
+    side_next = np.take_along_axis(side, nxt, axis=1)
+    cross = used & ((side >= 0.0) != (side_next >= 0.0))
+    torn = np.nonzero(cross.sum(axis=1) > 2)[0]
+    if len(torn):
+        far = np.where(used[torn], np.abs(side[torn]), 0.0).max(axis=1, keepdims=True)
+        side[torn] = np.where(np.abs(side[torn]) <= NO_DIRECTION * far, 0.0, side[torn])
+        side_next = np.take_along_axis(side, nxt, axis=1)
+        cross = used & ((side >= 0.0) != (side_next >= 0.0))
+    keep = used & (side >= 0.0)
+    t = side / np.where(cross, side - side_next, 1.0)
+    cut = poly + t[..., None] * (np.take_along_axis(poly, nxt[..., None], axis=1) - poly)
+    corners = np.stack([poly, cut], axis=2).reshape(k, 2 * m, 3)
+    kept = np.stack([keep, cross], axis=2).reshape(k, 2 * m)
+    order = np.argsort(~kept, axis=1, kind="stable")[:, : m + 1]
+    return np.take_along_axis(corners, order[..., None], axis=1), kept.sum(axis=1)
+
+
 # --- cuts and gaps between two parts, and welding --------------------------------------------
 
 
@@ -700,11 +919,64 @@ def _tri_pairs(ia: SurfaceIndex, ib: SurfaceIndex, pad: float):
         yield ia._sorted[pa], ib._sorted[pb]
 
 
-def _plane_span(tris, n, p0, d):
+def near_pairs(a, b, within: float) -> np.ndarray:
+    """The rows (2, K) of every pair of triangles, one of each soup, whose boxes lie within `within`
+    of each other along every axis, in order of the first row, then the second."""
+    ia, ib = _as_index(a), _as_index(b)
+    rows = [np.zeros((2, 0), dtype=np.intp)]
+    rows += [np.stack([ia._order[pa], ib._order[pb]]) for pa, pb in _pair_rows(ia, ib, within)]
+    pairs = np.concatenate(rows, axis=1)
+    return pairs[:, np.lexsort((pairs[1], pairs[0]))]
+
+
+def heights_over(low, high):
+    """Where triangles of `high` lie over triangles of `low`, seen along y: chunks `(corners, count,
+    height)`, one row for each pair of triangles, one of each soup. `corners` (K, 7, 3) are the
+    corners, on the lower triangle, of the convex polygon where the two outlines overlap and the
+    upper one is not under the lower; the first `count` are used. `height` (K, 7) is how far over
+    each of them the upper one lies. Two planes part evenly, so over the polygon the greatest height
+    is at a corner: a corner of either triangle, or where an edge of one passes over an edge of the
+    other. An upright triangle covers nothing."""
+    low, high = _as_tris(low), _as_tris(high)
+    normals = [_unit_normals(s) for s in (low, high)]
+    rows = [np.nonzero(np.abs(n[:, 1]) > NO_DIRECTION)[0] for n in normals]
+    if not len(rows[0]) or not len(rows[1]):
+        return
+    flat = [SurfaceIndex(s[r] * [1.0, 0.0, 1.0]) for s, r in zip((low, high), rows, strict=True)]
+    slope = [-n[:, [0, 2]] / np.where(np.abs(n[:, 1:2]) > NO_DIRECTION, n[:, 1:2], 1.0)
+             for n in normals]
+    for pa, pb in _pair_rows(*flat, 0.0):
+        i, j = rows[0][flat[0]._order[pa]], rows[1][flat[1]._order[pb]]
+        over = high[j, :, 1].max(axis=1) > low[i, :, 1].min(axis=1) + NO_DIRECTION
+        i, j = i[over], j[over]
+        poly, count = low[i], np.full(len(i), 3)
+        for e in range(3):  # inside the upper triangle's outline
+            edge = high[j, (e + 1) % 3] - high[j, e]
+            inward = np.stack([edge[:, 2], np.zeros(len(j)), -edge[:, 0]], axis=1)
+            inward *= np.sign(normals[1][j, 1])[:, None]
+            poly, count = clip_convex(poly, count, inward,
+                                      np.einsum("kj,kj->k", high[j, e], inward))
+        # the height as a plane over (x, z), and the side of it that is not under
+        rise = np.insert(slope[1][j] - slope[0][i], 1, 0.0, axis=1)
+        base = (high[j, 0, 1] - np.einsum("kj,kj->k", slope[1][j], high[j, 0][:, [0, 2]])
+                - low[i, 0, 1] + np.einsum("kj,kj->k", slope[0][i], low[i, 0][:, [0, 2]]))
+        poly, count = clip_convex(poly, count, rise, -base)
+        keep = count >= 3
+        yield poly[keep], count[keep], np.maximum(
+            np.einsum("kmj,kj->km", poly[keep], rise[keep]) + base[keep][:, None], 0.0)
+
+
+def _plane_span(tris, n, p0, d, sin):
     """Where each triangle meets the plane through `p0` with unit normal `n`, as a span along
-    the unit direction `d`: (met, low t, high t, point at low t, point at high t)."""
+    the unit direction `d`: (met, low t, high t, point at low t, point at high t). `sin` is the
+    sine of the angle between the triangle's own plane and that one. A corner `s` off the plane
+    lies `s / sin` from the line where the two planes cross, and it counts as on that line within
+    `_PLANE_SLACK` of the line, not of the plane. On two nearly flush faces the plane is a loose
+    test: a corner a nanometre off it can lie a millimetre from the line. A span that ends at such
+    a corner made two faces that stand apart read as a cut, and gave a real cut no depth."""
     s = np.einsum("kvj,kj->kv", tris - p0[:, None, :], n)
-    above, below = s > _PLANE_SLACK, s < -_PLANE_SLACK
+    slack = (_PLANE_SLACK * sin)[:, None]
+    above, below = s > slack, s < -slack
     nxt = [1, 2, 0]
     straddle = (above & below[:, nxt]) | (below & above[:, nxt])  # edge i to i+1 crosses
     along = (tris[:, nxt] - tris) * (s / np.where(straddle, s - s[:, nxt], 1.0))[:, :, None]
@@ -729,8 +1001,8 @@ def _pair_spans(a, b):
     ld = np.linalg.norm(d, axis=1)
     live &= ld >= _PARALLEL
     d = d / np.where(live, ld, 1.0)[:, None]
-    met_a, *span_a = _plane_span(a, nb, b[:, 0], d)
-    met_b, *span_b = _plane_span(b, na, a[:, 0], d)
+    met_a, *span_a = _plane_span(a, nb, b[:, 0], d, ld)
+    met_b, *span_b = _plane_span(b, na, a[:, 0], d, ld)
     return na, nb, live & met_a & met_b, span_a, span_b
 
 
@@ -816,7 +1088,7 @@ def self_cuts(tris, graze: float = 0.0, ids=None, together=None
     if len(tris) < 2:
         return empty
     if ids is None:
-        ids = np.unique(tris.reshape(-1, 3), axis=0, return_inverse=True)[1].reshape(-1, 3)
+        ids = unique_rows(tris.reshape(-1, 3), return_inverse=True)[1].reshape(-1, 3)
     ids = np.asarray(ids)
     if ids.shape != (len(tris), 3):
         raise ValueError(f"ids must be ({len(tris)}, 3), got {ids.shape}")
@@ -868,9 +1140,9 @@ def self_crossings(tris, graze: float = 0.0, ids=None, together=None) -> np.ndar
     return self_cuts(tris, graze, ids, together)[0]
 
 
-def _segment_dist(p1, q1, p2, q2) -> np.ndarray:
-    """Distance between segments p1q1 and p2q2, row by row (Ericson, RTCD 5.1.9). A segment
-    shorter than `_NO_EDGE` squared is a point."""
+def _closest_of_segments(p1, q1, p2, q2) -> tuple[np.ndarray, np.ndarray]:
+    """The point of segment p1q1 and the point of p2q2 that lie nearest each other, row by row
+    (Ericson, RTCD 5.1.9). A segment shorter than `_NO_EDGE` squared is a point."""
     d1, d2, r = q1 - p1, q2 - p2, p1 - p2
     a, e = np.einsum("kj,kj->k", d1, d1), np.einsum("kj,kj->k", d2, d2)
     b, c = np.einsum("kj,kj->k", d1, d2), np.einsum("kj,kj->k", d1, r)
@@ -885,22 +1157,35 @@ def _segment_dist(p1, q1, p2, q2) -> np.ndarray:
                  np.where(t > 1.0, np.clip((b - c) / a_s, 0.0, 1.0), s))
     t = np.clip(t, 0.0, 1.0)
     s, t = np.where(a_pt, 0.0, s), np.where(e_pt, 0.0, t)
-    return np.linalg.norm((p1 + d1 * s[:, None]) - (p2 + d2 * t[:, None]), axis=1)
+    return p1 + d1 * s[:, None], p2 + d2 * t[:, None]
+
+
+def _meets(a, b):
+    """Where paired triangles come nearest each other: (points on `a`, points on `b`, how far apart
+    they are), row by row, one after another. The two ends of the line they cross in, 0 apart or
+    infinity when they do not cross; then the six corner-to-face and the nine edge-to-edge places."""
+    _, _, live, (a_lo, a_hi, a_p, a_q), (b_lo, b_hi, b_p, b_q) = _pair_spans(a, b)
+    cross = np.where(live & (np.minimum(a_hi, b_hi) >= np.maximum(a_lo, b_lo)), 0.0, np.inf)
+    for end in (np.where((a_lo >= b_lo)[:, None], a_p, b_p), np.where((a_hi <= b_hi)[:, None], a_q, b_q)):
+        yield end, end, cross
+    for i in range(3):
+        near = _closest_on_triangles(a[:, i], b[:, 0], b[:, 1], b[:, 2])
+        yield a[:, i], near, np.linalg.norm(a[:, i] - near, axis=1)
+    for i in range(3):
+        near = _closest_on_triangles(b[:, i], a[:, 0], a[:, 1], a[:, 2])
+        yield near, b[:, i], np.linalg.norm(b[:, i] - near, axis=1)
+    for i in range(3):
+        for j in range(3):
+            on_a, on_b = _closest_of_segments(a[:, i], a[:, (i + 1) % 3], b[:, j], b[:, (j + 1) % 3])
+            yield on_a, on_b, np.linalg.norm(on_a - on_b, axis=1)
 
 
 def _gaps(a, b) -> np.ndarray:
     """The distance between paired triangles: 0 when they cross, else the least of the six
     corner-to-face distances and the nine edge-to-edge distances."""
-    _, _, live, (a_lo, a_hi, _, _), (b_lo, b_hi, _, _) = _pair_spans(a, b)
-    out = np.where(live & (np.minimum(a_hi, b_hi) >= np.maximum(a_lo, b_lo)), 0.0, np.inf)
-    for x, y in ((a, b), (b, a)):
-        for i in range(3):
-            near = _closest_on_triangles(x[:, i], y[:, 0], y[:, 1], y[:, 2])
-            out = np.minimum(out, np.linalg.norm(x[:, i] - near, axis=1))
-    for i in range(3):
-        for j in range(3):
-            out = np.minimum(out, _segment_dist(a[:, i], a[:, (i + 1) % 3],
-                                                b[:, j], b[:, (j + 1) % 3]))
+    out = np.full(len(a), np.inf)
+    for _, _, far in _meets(a, b):
+        out = np.minimum(out, far)
     return out
 
 
@@ -918,8 +1203,63 @@ def surface_gap(a, b, within: float) -> float:
     return best
 
 
-def _near_labels(pts: np.ndarray, tol: float) -> np.ndarray:
-    """For distinct points, the index of the seed each one merges to. Going through the points
+def stays_near(a, b, move, within: float) -> bool:
+    """Whether `a` lies within `within` of `b` somewhere, and still does there once it is moved. `move`
+    gives a (K, 3) row for each of (K, 3) points of `a`: how far that place of it moves. It is asked at
+    the places where two triangles come so near (`_meets`: the corners of where they touch are among
+    them). `a` is still there when the moved place is near `b`, or when the moved `a` is near the place
+    of `b`, whatever triangles the two are cut into. Each soup may be an array or a `SurfaceIndex`."""
+    ia, ib = _as_index(a), _as_index(b)
+    for ta, tb in _tri_pairs(ia, ib, within):
+        places = [np.concatenate([on_a[near], on_b[near]], axis=1)
+                  for on_a, on_b, far in _meets(ta, tb) for near in [far <= within]]
+        places = unique_rows(np.concatenate(places))
+        if len(places):
+            way = move(places[:, :3])
+            if ((ib.closest(places[:, :3] + way).dist <= within).any()
+                    or (ia.closest(places[:, 3:] - way).dist <= within).any()):
+                return True
+    return False
+
+
+def nearest_gap(a, b, near: float) -> float:
+    """The exact distance between two triangle soups' surfaces, 0 where they cross or touch.
+
+    It calls `surface_gap` with a search distance that starts at `near` (or at the distance between
+    the two whole boxes, which no gap is under, when that is more) and doubles until a call
+    answers. An answer within the search distance is exact. A larger finite answer is an upper
+    bound, so one more call with it as the distance is exact. Once the distance covers the joint
+    box, every pair is tested and the answer is exact. So the work stays near the true gap, not
+    the whole joint box.
+
+    `near` that is 0, negative or not a number starts at the joint box's diagonal. Two soups very
+    far apart answer in two calls. A soup with no triangle raises `ValueError`, as `SurfaceIndex`
+    does. Soups may be arrays or `SurfaceIndex`es.
+    """
+    ia, ib = _as_index(a), _as_index(b)
+    lo, hi = np.minimum(ia._lo.min(0), ib._lo.min(0)), np.maximum(ia._hi.max(0), ib._hi.max(0))
+    size = float(np.linalg.norm(hi - lo))
+    apart = np.maximum(0.0, np.maximum(ia._lo.min(0) - ib._hi.max(0), ib._lo.min(0) - ia._hi.max(0)))
+    within = max(float(near), float(np.linalg.norm(apart)))
+    if not within > 0:
+        within = size
+    while True:
+        gap = surface_gap(ia, ib, within)
+        if gap <= within or not within < size:
+            return gap
+        if gap < float("inf"):
+            return surface_gap(ia, ib, gap)
+        within *= 2
+
+
+# A cell key (`_near_labels`) must fit an int64: the route changes the speed only, never a seed.
+_RANK_KEY_LIMIT = 2.0 ** 62
+
+
+def _near_labels_by_rows(pts: np.ndarray, tol: float) -> np.ndarray:
+    """`_near_labels` through row-wise `np.unique`: the route for no points (it raises there, as it
+    always has) and for cells too many to rank in an int64. For distinct points, the index of the
+    seed each one merges to. Going through the points
     in order, a point not yet merged becomes a seed and takes every unmerged point within `tol`
     of it; a point never joins through another point, so a row of corners cannot chain. Points
     are binned into cells of side `tol`, so two points within `tol` sit in the same cell or in
@@ -967,6 +1307,71 @@ def _near_labels(pts: np.ndarray, tol: float) -> np.ndarray:
     return seed
 
 
+def _near_labels(pts: np.ndarray, tol: float) -> np.ndarray:
+    """For distinct points, the index of the seed each one merges to. Going through the points
+    in order, a point not yet merged becomes a seed and takes every unmerged point within `tol`
+    of it; a point never joins through another point, so a row of corners cannot chain. Points
+    are binned into cells of side `tol`, so two points within `tol` sit in the same cell or in
+    cells next to each other.
+
+    A cell is one int64: each axis is ranked over its cell coordinates and their two neighbours,
+    so the cell one step along an axis is the next rank, and a neighbour is a `searchsorted` away.
+    The ranks of the lowest and highest values on an axis are never a point's cell, so a step
+    cannot wrap into the next row. The keys sort in the order row-wise `np.unique` gives, so the
+    cells, the pairs and the seeds are those of `_near_labels_by_rows`."""
+    cells = np.floor(pts / tol).astype(np.int64)
+    if not len(cells):
+        return _near_labels_by_rows(pts, tol)
+    axes = [np.unique(np.concatenate([c - 1, c, c + 1])) for c in cells.T]
+    size = [len(v) for v in axes]
+    if float(size[0]) * size[1] * size[2] >= _RANK_KEY_LIMIT:
+        return _near_labels_by_rows(pts, tol)
+    mul = np.array([size[1] * size[2], size[2], 1], dtype=np.int64)
+    rank = np.stack([np.searchsorted(v, c) for v, c in zip(axes, cells.T)], axis=1)
+    table_key, cell_of = np.unique(rank @ mul, return_inverse=True)
+    cell_of = cell_of.reshape(-1)
+    n_cells = len(table_key)
+    order = np.argsort(cell_of, kind="stable")
+    start = np.searchsorted(cell_of[order], np.arange(n_cells))
+    count = np.bincount(cell_of, minlength=n_cells)
+    ends_a: list[np.ndarray] = []
+    ends_b: list[np.ndarray] = []
+    for step in itertools.product((-1, 0, 1), repeat=3):
+        if step < (0, 0, 0):  # each pair of neighbouring cells once
+            continue
+        want = table_key + int(np.dot(step, mul))
+        at = np.minimum(np.searchsorted(table_key, want), n_cells - 1)
+        cell_a = np.nonzero(table_key[at] == want)[0]
+        cell_b = at[cell_a]
+        pairs = count[cell_a] * count[cell_b]
+        which = np.repeat(np.arange(len(cell_a)), pairs)
+        local = np.arange(pairs.sum()) - np.repeat(np.cumsum(pairs) - pairs, pairs)
+        a = order[start[cell_a][which] + local // count[cell_b][which]]
+        b = order[start[cell_b][which] + local % count[cell_b][which]]
+        keep = (a < b if step == (0, 0, 0) else slice(None))
+        a, b = a[keep], b[keep]
+        close = np.linalg.norm(pts[a] - pts[b], axis=1) <= tol
+        ends_a.append(a[close])
+        ends_b.append(b[close])
+    a, b = np.concatenate(ends_a), np.concatenate(ends_b)
+    swap = a > b
+    a, b = np.where(swap, b, a), np.where(swap, a, b)
+    order = np.argsort(a, kind="stable")
+    a, b = a[order], b[order]
+    first = np.searchsorted(a, np.arange(len(pts) + 1))
+    seed = np.full(len(pts), -1)
+    # In sort order, the first corner of a cluster is its seed. A point with no near point is its
+    # own seed and changes no other, so only points that have one are visited.
+    for i in np.flatnonzero(first[1:] > first[:-1]).tolist():
+        if seed[i] < 0:
+            seed[i] = i
+            near = b[first[i] : first[i + 1]]
+            seed[near[seed[near] < 0]] = i
+    alone = seed < 0
+    seed[alone] = np.flatnonzero(alone)
+    return seed
+
+
 def weld(tris, tol: float) -> tuple[np.ndarray, np.ndarray]:
     """Weld a triangle soup: merge corners that lie within `tol` of a seed corner, and share
     equal corners.
@@ -982,7 +1387,14 @@ def weld(tris, tol: float) -> tuple[np.ndarray, np.ndarray]:
     tris = _as_tris(tris)
     if not tol > 0:
         raise ValueError(f"weld tolerance must be above 0, got {tol!r}")
-    pts, inverse = np.unique(tris.reshape(-1, 3), axis=0, return_inverse=True)
+    # Several checks weld the same part in one gate run. The tolerance's type is in the key with
+    # its value: a float32 and a float64 of one value need not weld alike.
+    return memo_arrays("geom.weld", (content(tris), type(tol), content(np.asarray(tol))), lambda: _weld(tris, tol))
+
+
+def _weld(tris: np.ndarray, tol: float) -> tuple[np.ndarray, np.ndarray]:
+    """The body of `weld`, on checked input."""
+    pts, inverse = unique_rows(tris.reshape(-1, 3), return_inverse=True)
     heads, cluster = np.unique(_near_labels(pts, tol), return_inverse=True)
     return pts[heads], cluster.reshape(-1)[inverse.reshape(-1)].reshape(-1, 3)
 
@@ -1137,10 +1549,10 @@ def cut_loops(a, b, weld: float | None = None) -> list[np.ndarray]:
         weld = _CUT_WELD_OF_SIZE * float(np.linalg.norm(every.max(axis=0) - every.min(axis=0)))
     if not weld > 0:
         raise ValueError(f"weld tolerance must be above 0, got {weld!r}")
-    pts, inverse = np.unique(segments.reshape(-1, 3), axis=0, return_inverse=True)
+    pts, inverse = unique_rows(segments.reshape(-1, 3), return_inverse=True)
     heads, cluster = np.unique(_near_labels(pts, weld), return_inverse=True)
     ends = cluster.reshape(-1)[inverse.reshape(-1)].reshape(-1, 2)
-    ends = np.unique(np.sort(ends[ends[:, 0] != ends[:, 1]], axis=1), axis=0)
+    ends = unique_rows(np.sort(ends[ends[:, 0] != ends[:, 1]], axis=1))
     if len(ends) == 0:
         return []
     points = pts[heads]
@@ -1231,7 +1643,7 @@ def _lattice(tris: np.ndarray, spacing: float) -> np.ndarray:
     n3 = np.maximum(1, np.ceil(length[rows, last] / spacing)).astype(int)
     out = []
     shapes = np.stack([n1, n2, n3], axis=1)
-    for shape in np.unique(shapes, axis=0):
+    for shape in unique_rows(shapes):
         pick = (shapes == shape).all(axis=1)
         k1, k2, k3 = (int(s) for s in shape)
         u, v = np.meshgrid(np.arange(k1 + 1) / k1, np.arange(k2 + 1) / k2, indexing="ij")
@@ -1280,7 +1692,7 @@ def surface_samples(tris, spacing: float) -> np.ndarray:
     if len(tris) == 0:
         return np.zeros((0, 3))
     check_sample_budget(tris, spacing)
-    return np.unique(_lattice(tris, spacing), axis=0)
+    return unique_rows(_lattice(tris, spacing))
 
 
 def overlap_depth(points) -> float:
@@ -1299,28 +1711,45 @@ def overlap_depth(points) -> float:
     return float((along.max(axis=0) - along.min(axis=0)).min())
 
 
-def _ray_hits(tris: np.ndarray, origins: np.ndarray, dirs: np.ndarray) -> np.ndarray:
+def ray_hits(tris: np.ndarray, origins: np.ndarray, dirs: np.ndarray) -> np.ndarray:
     """For each ray, the distance to its nearest hit past the origin's own surface
-    (`_RAY_T_MIN`), inf for none. Moller-Trumbore, one unit direction per row."""
-    a = tris[:, 0]
-    e1, e2 = tris[:, 1] - a, tris[:, 2] - a
+    (`_RAY_T_MIN`), inf for none. Moller-Trumbore, one unit direction per row.
+
+    The exact test runs on the pairs it may count: the ray's line passes through the ball round the
+    triangle, or runs so nearly along its face that rounding could place it anywhere."""
+    a, b, c = tris[:, 0], tris[:, 1], tris[:, 2]
+    e1, e2 = b - a, c - a
+    scale = np.linalg.norm(e1, axis=1) * np.linalg.norm(e2, axis=1)
+    # A share far over the rounding of a double (about 1e-16) and far under a triangle.
+    loose = 1e-6
+    middle = _corner_mean(tris)
+    centre = middle.mean(axis=0)
+    ball = np.sqrt(np.maximum(np.maximum(_dot(a - middle, a - middle), _dot(b - middle, b - middle)),
+                              _dot(c - middle, c - middle)))
+    middle, seen = middle - centre, origins - centre
+    middle2, seen2 = _dot(middle, middle), _dot(seen, seen)
+    size = np.sqrt(max(middle2.max(), seen2.max(initial=0.0)))
+    round2 = (ball + loose * (ball + size)) ** 2 - middle2
+    normal, flat = _cross(e1, e2), loose * scale
     near = np.full(len(origins), np.inf)
     step = max(1, PAIR_BLOCK // len(tris))
     for start in range(0, len(origins), step):
-        o, d = origins[start : start + step], dirs[start : start + step]
-        pvec = np.cross(d[:, None, :], e2[None, :, :])  # (rays, tris, 3)
-        det = np.einsum("nk,rnk->rn", e1, pvec)
-        scale = np.linalg.norm(e1, axis=1) * np.linalg.norm(e2, axis=1)
-        live = np.abs(det) > 1e-12 * scale[None, :]
+        o, d, s = (x[start : start + step] for x in (origins, dirs, seen))
+        along = d @ middle.T - _dot(s, d)[:, None]
+        may = seen2[start : start + step, None] - 2.0 * (s @ middle.T) - along * along <= round2
+        may |= np.abs(d @ normal.T) <= flat
+        r, n = np.nonzero(may)
+        o, d, f1, f2 = o[r], d[r], e1[n], e2[n]
+        pvec = _cross(d, f2)
+        det = _dot(f1, pvec)
+        live = np.abs(det) > 1e-12 * scale[n]
         inv = 1.0 / np.where(live, det, 1.0)
-        tvec = o[:, None, :] - a[None, :, :]
-        qvec = np.cross(tvec, e1[None, :, :])
-        u = np.einsum("rnk,rnk->rn", tvec, pvec) * inv
-        v = np.einsum("rk,rnk->rn", d, qvec) * inv
-        t = np.einsum("nk,rnk->rn", e2, qvec) * inv
+        tvec = o - a[n]
+        qvec = _cross(tvec, f1)
+        u, v, t = _dot(tvec, pvec) * inv, _dot(d, qvec) * inv, _dot(f2, qvec) * inv
         hit = (live & (u >= -_RAY_EDGE_SLACK) & (v >= -_RAY_EDGE_SLACK)
                & (u + v <= 1 + _RAY_EDGE_SLACK) & (t > _RAY_T_MIN))
-        near[start : start + step] = np.where(hit, t, np.inf).min(axis=1)
+        np.minimum.at(near, start + r[hit], t[hit])
     return near
 
 
@@ -1358,7 +1787,7 @@ def local_thickness(tris, point) -> float:
                         + math.sin(a) * (math.cos(phi) * u + math.sin(phi) * v))
             angles.append(deg)
     dirs = np.array(dirs)
-    reach = _ray_hits(tris, np.broadcast_to(foot, dirs.shape), dirs)
+    reach = ray_hits(tris, np.broadcast_to(foot, dirs.shape), dirs)
     found = np.isfinite(reach)
     if not found.any():
         raise ValueError("local_thickness: no ray hit an opposite surface")

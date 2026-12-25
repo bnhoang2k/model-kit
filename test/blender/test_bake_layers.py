@@ -7,11 +7,13 @@ leaves them out and the slab is the only still piece.
 
 import json
 import math
+import re
 from pathlib import Path
 
 import numpy as np
 import pytest
 from bake_fixtures import make_scene, read_exr, write_stage
+from run_limits import HANG
 from test_bake_unwrap import corner_uv, normals, pixels, uv_areas, world_tris
 
 from model_kit import bake
@@ -41,7 +43,7 @@ def run(bar: Path, **stage) -> tuple[Path, dict]:
     stage["live"] = [*stage.get("live", ()), "doll"]
     stage_file = write_stage(bar / "stage.json", "box_on_slab", **stage)
     plan = bake.plan_bake(bar / "scene", stage_file)
-    out = bake.run_bake(plan, replace=True, timeout=300)
+    out = bake.run_bake(plan, replace=True, timeout=HANG)
     return out, json.loads((out / "bake.json").read_text())
 
 
@@ -76,6 +78,10 @@ def test_files_written(box_on_slab, capsys):
     layer = info["layers"]["lamp"]
     assert layer["picture"] == "lamp.exr"
     assert layer["lights"] == ["bulb"]
+    # the lights as placed, for a page's live lights (the mixer's `liveLights`)
+    assert [(light["id"], light["kind"], light["layer"]) for light in info["lights"]] == [
+        ("bulb", "point", "lamp")]
+    assert {"position", "direction", "cone_deg", "blend", "scale"} <= info["lights"][0].keys()
     assert (info["format"], info["units"], info["samples"], info["seed"]) == (
         "exr-half-zip", "irradiance/pi", 16, 1)
     assert layer["seed"] == 1 and info["blender"]
@@ -87,6 +93,9 @@ def test_files_written(box_on_slab, capsys):
     assert all(math.isfinite(v) and v >= 0 for v in layer["noise"].values())
     assert all(math.isfinite(v) and v >= 0 for v in layer["error"].values())
     assert f"PICTURE lamp.exr {(out / 'lamp.exr').stat().st_size} bytes" in printed
+    # the camera pass's lines reach the person: what the grid and the ring marked
+    assert re.search(r"^SEE grid-marked \d+", printed, re.MULTILINE), printed
+    assert re.search(r"^SEE ring added \d+ polygons", printed, re.MULTILINE), printed
 
 
 def test_indirect_has_no_direct(box_on_slab):
@@ -101,6 +110,19 @@ def test_indirect_has_no_direct(box_on_slab):
     assert full.max() > 10 * max(worst_noise(info, "sun"), 1e-9)
 
 
+def test_a_full_layer_of_an_indirect_stage_holds_its_direct_light(box_on_slab):
+    """Two suns over the slab, one per layer, in an `indirect` stage that names layer `top` in
+    `full_layers`: `sun` holds no light (nothing bounces onto the slab), `top` holds its sun's
+    own light, and the record marks only `top`'s light as not live."""
+    lights = SUN | {"high": SUN["sun"] | {"layer": "top"}}
+    out, info = run(box_on_slab, live=SLAB_ONLY, mode="indirect", layers=["sun", "top"],
+                    lights=lights, version=2, full_layers=["top"])
+    assert picture(out, info, "sun").max() <= 3 * worst_noise(info, "sun")
+    assert picture(out, info, "top").max() > 10 * max(worst_noise(info, "top"), 1e-9)
+    assert info["mode"] == "indirect" and info["full_layers"] == ["top"]
+    assert {li["id"]: li["live"] for li in info["lights"]} == {"sun": True, "high": False}
+
+
 def test_layers_add_up(box_on_slab, tmp_path):
     """Layer a and layer b, each baked at white and strength 1, scaled by their colour and
     strength and summed, match one bake of both lights at those values, within 3 x noise."""
@@ -112,7 +134,7 @@ def test_layers_add_up(box_on_slab, tmp_path):
     spec = bake.plan_bake(box_on_slab / "scene", stage_file).spec()
     spec["out"] = str(tmp_path / "ref")
     spec["light_values"] = {k: {"color": list(c), "strength": s} for k, (c, s) in VALUES.items()}
-    result = runner.run_blender(bake.SCRIPT, [json.dumps(spec)], timeout=300)
+    result = runner.run_blender(bake.SCRIPT, [json.dumps(spec)], timeout=HANG)
     assert result.ok, result.log[-2000:]
     ref_info = json.loads((tmp_path / "ref" / "bake.json").read_text())
     ref = read_exr(tmp_path / "ref" / "ab.exr")
@@ -137,11 +159,18 @@ def test_layers_add_up(box_on_slab, tmp_path):
 
 
 def test_same_seed_same_pictures(box_on_slab):
+    """Bit for bit on the CPU. The GPU does not always repeat exactly: over 3 repeats on Metal the
+    RMS difference was 0 or 0.03 % of the shipped noise, so it may differ by 1 % of that noise."""
     out, info = run(box_on_slab)
     first = picture(out, info, "lamp")
     out, info = run(box_on_slab)
+    again = picture(out, info, "lamp")
     assert first.max() > 0
-    assert np.array_equal(first, picture(out, info, "lamp"))
+    if bake.bake_device() == "CPU":
+        assert np.array_equal(first, again)
+    else:
+        shipped_noise = worst_noise(info, "lamp") / 2  # a shipped texel is the mean of 2 x 2
+        assert np.sqrt(np.mean((first - again) ** 2)) <= 0.01 * shipped_noise
 
 
 def test_white_unit_lights(box_on_slab):
@@ -199,11 +228,18 @@ def test_spot_cone_is_the_half_angle(box_on_slab):
     assert abs(radius - want) <= 2 / texels_per_m, (radius, want)
 
 
-def face_texels(out: Path, info: dict, node: str, facing: tuple[float, float, float]):
-    """(rows, columns) of the seen texels of the faces of `node` whose normal is `facing`."""
+def face_texels(out: Path, info: dict, node: str, facing: tuple[float, float, float], *,
+                inside: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None):
+    """(rows, columns) of the seen texels of the faces of `node` whose normal is `facing`.
+    `inside` is a world box (min corner, max corner): only triangles whose centroid lies in it
+    count."""
     glb, size = out / f"{info['layout']}.glb", info["size"]
     uv = corner_uv(glb, node, info["uv_channel"][node])
-    pick = (normals(world_tris(glb, node)) @ np.array(facing) > 0.9) & (uv_areas(uv) > 0)
+    tris = world_tris(glb, node)
+    pick = (normals(tris) @ np.array(facing) > 0.9) & (uv_areas(uv) > 0)
+    if inside is not None:
+        centre = tris.mean(axis=1)
+        pick &= np.all((centre >= np.array(inside[0])) & (centre <= np.array(inside[1])), axis=1)
     cells = pixels(uv[pick], size)
     assert cells, f"{node} has no seen face towards {facing}"
     return (np.array([y for _, y in cells]), np.array([x for x, _ in cells]))
@@ -286,13 +322,32 @@ def between_covered(cov: np.ndarray) -> np.ndarray:
                           for dy, dx in ((0, 1), (1, 0), (1, 1), (1, -1))], axis=0)
 
 
+# CHOICE: the fixture's camera moved 0.1 m along x and 0.07 m along glTF -z, still looking
+# straight down. Over the scene's middle its grid rays run along the image diagonals, and so does
+# each box corner edge at |x| = |z| = 0.25 m (and the slab's corners): a ray then meets such an
+# edge exactly and may report the box face behind it, a back face no camera sees, as seen.
+# Measured over every edge of the slab and both boxes, no grid ray of this camera comes nearer an
+# edge than 7.1e-5 m, some 300 times the float32 step of a coordinate at 3 m (2.4e-7 m).
+OFF_GRID_TOP = {"top": {"position": [0.1, 3, -0.07], "target": [0.1, 0, -0.07], "fov_deg": 60,
+                        "aspect": 1}}
+# CHOICE: a sky and a ground light beside the bulb, all in the one layer, so that every face
+# takes light and every island is lit: then each gap between two islands is a case for the test.
+# Under the bulb alone the slab's sides face away from every light and bake black, and with the
+# camera above every gap the packer leaves within 2 texels of two islands lies beside one of them.
+ALL_LIT = {"bulb": {"kind": "point", "position": [0, 2.5, 0], "layer": "lamp"},
+           "sky": {"kind": "hemisphere", "position": [0, 0, 0], "sky_ground": "sky",
+                   "layer": "lamp"},
+           "ground": {"kind": "hemisphere", "position": [0, 0, 0], "sky_ground": "ground",
+                      "layer": "lamp"}}
+
+
 def test_margin_holds_the_island_edge(box_on_slab):
     """Every empty texel within 2 texels of an island (no doubled texel of its block covered)
     holds a value inside the range of the covered texels round it (its 5 x 5 window): the margin
     is filled from the island's edge, so a bilinear read at the edge never averages in black. And
     an empty texel between two lit islands (a covered texel within 2 on both sides) is not black.
     Tolerance: one half-float step."""
-    out, info = run(box_on_slab)
+    out, info = run(box_on_slab, cameras=OFF_GRID_TOP, lights=ALL_LIT)
     pic = picture(out, info, "lamp").astype(np.float64)
     cov = covered_shipped(out, info) >= 0
     lo = window(np.where(cov[:, :, None], pic, np.inf), np.inf, np.minimum)

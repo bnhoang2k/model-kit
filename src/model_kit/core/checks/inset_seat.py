@@ -39,6 +39,14 @@ no line (item `meets <host> in 0 loops`). Weave: half of an inset part's rim is 
 host and half into it, each `CALIBRATION_FAIL` times the contact length past the surface. A rule
 that has parts of its kind and no fault to make for any of them stops the run (`BlindCheck`),
 unless the real run reports the rule's item.
+
+A piece with parts of one kind only shows the other rules on them too. An inset part taken out of
+its host and set beside it is a printed part that lifts off. A printed part is made a body, given a
+thickness where it is an open patch, and sunk into its host or woven through its surface as an inset
+part is. A thin or a strongly curved host can cancel a fault, so each unit that plants one has a
+dummy, tried last: a box and a block, the box over the block, wholly inside it, or with one side of
+its top out of it and the other in. A rule that no part of the piece can
+break is `not applicable`, with the reason.
 """
 
 from __future__ import annotations
@@ -64,6 +72,8 @@ from model_kit.core.tolerances import (
 )
 
 NAME = "inset-seat"
+# Its rules: a printed part lies on its host, an inset part cuts it in one loop, its rim does not weave.
+PRINTED, LOOPS, WEAVE = "printed", "loops", "weave"
 PRINCIPLE = ("A part printed on a surface or set into it meets that surface along one closed "
              "line, with its rim wholly on or inside the surface or wholly on or outside it and "
              "never weaving across it.")
@@ -123,7 +133,7 @@ def _lifts_off(item: str, host: str, near_dist: np.ndarray, touch: float) -> Fin
     return Finding(NAME, f"{item} lifts off {host}", (
         f"{int(over.sum())} of {len(near_dist)} corners are over {touch:.4f} from {host}'s "
         f"surface, the furthest {near_dist.max():.4f} (limit {touch:.4f}): the part floats above "
-        "its host or is sunk below it"))
+        "its host or is sunk below it"), PRINTED)
 
 
 def _loops(item: str, host: str, loops: list[np.ndarray]) -> Finding | None:
@@ -135,7 +145,7 @@ def _loops(item: str, host: str, loops: list[np.ndarray]) -> Finding | None:
     n = len(loops)
     return Finding(NAME, f"{item} meets {host} in {n} {'loop' if n == 1 else 'loops'}", (
         f"it cuts {host}'s surface in {n} {'line' if n == 1 else 'lines'}{how}; a part set into "
-        "a surface cuts it in exactly one closed loop"))
+        "a surface cuts it in exactly one closed loop"), LOOPS)
 
 
 def _outward(tris: np.ndarray) -> np.ndarray:
@@ -207,7 +217,7 @@ def _weave(item: str, host: str, loops: list[np.ndarray], edges: EdgeSet, hosts:
                 f"more than {reach:.4g} (the deepest {depth.max():.4g}) and {int(outward.sum())} "
                 f"outside it by more than that (the furthest {-depth.min():.4g}): the rim, "
                 "seen from outside the host, weaves across its surface; one arcminute at the "
-                "piece's nearest viewing distance is the reach"))
+                "piece's nearest viewing distance is the reach"), WEAVE)
     return None
 
 
@@ -270,15 +280,6 @@ def _read(ctx: SceneCtx, view: PieceView, part: PartMesh) -> _Reading:
 
 # The most steps the loops plant takes to sink a part under a curved host's surface.
 SINK_STEPS = 8
-RULES = ("printed", "loops", "weave")
-"""The three rules a plant can fail: a printed part's lift, an inset part's loops, its rim's weave."""
-
-
-def _rule_of(item: str) -> str:
-    return ("printed" if " lifts off " in item else "weave" if " weaves across " in item
-            else "loops")
-
-
 def _inward(points: np.ndarray, hosts: SurfaceIndex, host_closed: bool) -> np.ndarray:
     """A unit vector at each point pointing into the host: away from the nearest surface point
     for a point inside, toward it for a point outside (the nearest face's inward normal for a
@@ -336,7 +337,7 @@ def _moves(ctx: SceneCtx, view: PieceView, part: PartMesh, host: PartMesh,
     """The faulted copies of this part's mesh to try for the rule, as (how, triangles). `normal`
     is the host's outward unit normal at the part, if it has one."""
     hosts, closed = SurfaceIndex(host.tris), geom.is_closed(host.tris)
-    if rule == "loops":
+    if rule == LOOPS:
         # sink the part along the host's normal until every corner lies inside the host: it then
         # meets the surface along no line. Each step moves it by its furthest outside corner's
         # distance from the surface, and a little over (twice the weld of the cut); a curved
@@ -372,7 +373,7 @@ def _moves(ctx: SceneCtx, view: PieceView, part: PartMesh, host: PartMesh,
         return near.point + sign * _inward(edges.points[chosen], hosts, closed) * depth
 
     options: list[tuple[str, np.ndarray]] = []
-    if rule == "weave":
+    if rule == WEAVE:
         reach = touch_of(view)
         out, into = halves
         both = np.concatenate([out, into])
@@ -389,8 +390,15 @@ def _moves(ctx: SceneCtx, view: PieceView, part: PartMesh, host: PartMesh,
 
 
 # The item each rule's plant makes the check report, from the part's name and its host's.
-_FAULT = {"printed": "{item} lifts off {host}", "loops": "{item} meets {host} in 0 loops",
-          "weave": "{item} weaves across {host}"}
+_FAULT = {PRINTED: "{item} lifts off {host}", LOOPS: "{item} meets {host} in 0 loops",
+          WEAVE: "{item} weaves across {host}"}
+NONE_PRINTED = "no part printed on a surface"  # the reason a piece is left out of every rule
+# Why no part of a piece with printed parts can break a rule.
+NOT_JUDGED = {
+    PRINTED: "no printed part has a host it can be placed on",
+    LOOPS: "no printed part has a closed host with an outward direction there",
+    WEAVE: "no printed part has a closed host with an outward direction there and a rim",
+}
 
 
 def _weave_judged(ctx: SceneCtx, view: PieceView, part: PartMesh, normal: np.ndarray | None
@@ -407,7 +415,7 @@ def _unit(ctx: SceneCtx, view: PieceView, rule: str) -> PlantUnit | None:
     no fault to make still gives its unit, with no candidates: the gate skips it when the real
     run reports the item and stops the run when not. None when the piece has no part of the
     right kind. Read from the geometry alone."""
-    want = "printed" if rule == "printed" else "inset"
+    want = "printed" if rule == PRINTED else "inset"
     first = None  # the unit of the first part of the right kind, if no part gives a candidate
     for part in _printed_parts(view):
         host = _host_of(view, part)
@@ -418,16 +426,88 @@ def _unit(ctx: SceneCtx, view: PieceView, rule: str) -> PlantUnit | None:
         if inset is None or ("inset" if inset else "printed") != want:
             continue
         normal = _host_normal(part.tris, host.tris, hosts) if inset else None
-        if rule == "weave" and not _weave_judged(ctx, view, part, normal):
+        if rule == WEAVE and not _weave_judged(ctx, view, part, normal):
             continue  # the check reports this rule `Unmeasured` for the part: nothing to prove
         item = item_of(view, part.name)
         fault = _FAULT[rule].format(item=item, host=host.name)
-        planted = [Plant(f"{how} {host.name}: {item}", fault, _planted(ctx, view, part, moved))
+        planted = [Plant(f"{how} {host.name}: {item}", fault, _planted(ctx, view, part, moved),
+                         rule=rule)
                    for how, moved in _moves(ctx, view, part, host, normal, rule)]
         if planted:
-            return PlantUnit(fault, tuple(planted))
-        first = first or PlantUnit(fault, ())
+            return PlantUnit(fault, tuple(planted), dummy=_dummy(ctx, view, rule))
+        first = first or PlantUnit(fault, (), rules=(rule,))
     return first
+
+
+def _thickened(tris: np.ndarray, back: np.ndarray) -> np.ndarray:
+    """An open patch as a body: the patch, a copy of it moved by `back` and turned over, and a wall
+    along every open edge."""
+    a = tris.reshape(-1, 3)
+    b = tris[:, [1, 2, 0]].reshape(-1, 3)
+    points, ids = geom.unique_rows(np.concatenate([a, b]), return_inverse=True)
+    start, end = np.asarray(ids).reshape(2, -1)
+    low, high = np.minimum(start, end), np.maximum(start, end)
+    _, at, count = np.unique(low * len(points) + high, return_inverse=True, return_counts=True)
+    rim = count[at.reshape(-1)] == 1
+    a, b = a[rim], b[rim]
+    walls = [np.stack([b, a, a + back], axis=1), np.stack([b, a + back, b + back], axis=1)]
+    return np.concatenate([tris, tris[:, ::-1] + back, *walls])
+
+
+def _lent_unit(ctx: SceneCtx, view: PieceView, rule: str) -> PlantUnit:
+    """The unit for a rule that judges no part of the piece as it is, on the first part that can be
+    made to break it (see the module note)."""
+    for part in _printed_parts(view):
+        host = _host_of(view, part)
+        if host is None:
+            continue
+        fault = _FAULT[rule].format(item=item_of(view, part.name), host=host.name)
+        closed = geom.is_closed(host.tris)
+        if rule == PRINTED:
+            if not closed and geom.is_closed(part.tris):
+                continue  # neither in it nor on it: the check leaves the part unmeasured
+            beside = np.array([host.hi[0] - part.lo[0] + CALIBRATION_FAIL * touch_of(view), 0.0, 0.0])
+            return PlantUnit(fault, (Plant(f"set beside {host.name}: {fault}", fault, _planted(
+                ctx, view, part, part.tris + beside), rule=rule),),
+                dummy=_dummy(ctx, view, rule))
+        if not closed:
+            continue
+        normal = _host_normal(part.tris, host.tris, SurfaceIndex(host.tris))
+        if normal is None:
+            continue
+        body = part
+        if not geom.is_closed(part.tris):
+            body = dataclasses.replace(part, tris=_thickened(
+                part.tris, -normal * pieces.DUMMY_SIDE * touch_of(view)))
+        if rule == WEAVE and not _weave_judged(ctx, view, body, normal):
+            continue
+        return PlantUnit(fault, tuple(
+            Plant(f"made a body, {how} {host.name}: {fault}", fault,
+                  _planted(ctx, view, part, moved), rule=rule)
+            for how, moved in _moves(ctx, view, body, host, normal, rule)),
+            dummy=_dummy(ctx, view, rule))
+    return PlantUnit(view.key, (), not_applicable=NOT_JUDGED[rule], rules=(rule,))
+
+
+def _dummy(ctx: SceneCtx, view: PieceView, rule: str) -> Plant:
+    """A box and a block added beside the piece: the box twice its side over the block (printed),
+    wholly inside it (loops), or standing in its top face with one side of the box's top `CALIBRATION_FAIL` contact lengths out of it and the other as far in
+    (weave)."""
+    side = pieces.DUMMY_SIDE * touch_of(view)
+    name, host = pieces.dummy_names(view, "inset", "host")
+    lo = pieces.beside(view, side)
+    block = pieces.box_mesh(lo, lo + 3.0 * side)
+    box = pieces.box_mesh(lo + side, lo + 2.0 * side)
+    if rule == PRINTED:
+        box = box + np.array([0.0, 4.0 * side, 0.0])
+    if rule == WEAVE:
+        top = box[..., 1] == box[..., 1].max()
+        out = box[..., 0] == box[..., 0].max()
+        box[..., 1] = np.where(top, lo[1] + 3.0 * side + np.where(out, 1.0, -1.0)
+                               * CALIBRATION_FAIL * touch_of(view), box[..., 1])
+    fault = _FAULT[rule].format(item=item_of(view, name), host=host)
+    return Plant(f"dummy: {fault}", fault, pieces.with_dummy(
+        ctx, view, {host: block, name: box}, {name: {"on": host, "role": "eyes"}}), rule=rule)
 
 
 # --- the check --------------------------------------------------------------------------------
@@ -439,6 +519,7 @@ class InsetSeat:
     scope = "piece"
     principle = PRINCIPLE
     source = SOURCE
+    rules = (PRINTED, LOOPS, WEAVE)
 
     def _readings(self, ctx: SceneCtx, only: Collection[str] | None):
         """`(view, part, reading)` for each printed part the scope names. A scope item names a
@@ -450,9 +531,15 @@ class InsetSeat:
                     yield view, part, _read(ctx, view, part)
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
-        """One unit per rule per piece that has a part of the right kind to plant."""
-        return [unit for view in pieces.contact_pieces(ctx, self.kinds)
-                for rule in RULES if (unit := _unit(ctx, view, rule)) is not None]
+        """One unit per rule per piece with a printed part (see the module note)."""
+        units: list[PlantUnit] = []
+        for view in pieces.contact_pieces(ctx, self.kinds):
+            if _printed_parts(view):
+                units += [_unit(ctx, view, rule) or _lent_unit(ctx, view, rule)
+                          for rule in self.rules]
+            else:
+                units.append(PlantUnit(view.key, (), not_applicable=NONE_PRINTED, rules=self.rules))
+        return units
 
     def measured(self, ctx: SceneCtx) -> set[str]:
         """Every printed part with triangles of a measured piece."""
@@ -469,8 +556,7 @@ class InsetSeat:
         lines += pieces.unviewed(ctx, NAME, self.kinds)
         for view in pieces.contact_pieces(ctx, self.kinds):
             if not _printed_parts(view):
-                lines.append(f"{NAME}: not applicable (no part printed on a surface): "
-                             f"{view.key}")
+                lines.append(f"{NAME}: not applicable ({NONE_PRINTED}): {view.key}")
                 continue
             for part in _printed_parts(view):
                 lines += [Unmeasured(f"{NAME}: skipped ({why}): {item_of(view, part.name)}")

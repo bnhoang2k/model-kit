@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from model_kit.core.grow.shape import SEGMENT_EPS
+from model_kit.core.grow.shape import CELL_DECIMALS, SEGMENT_EPS
 
 
 class ShadowGrid:
@@ -55,6 +55,11 @@ class ShadowGrid:
 
     # --------------------------------------------------------------------------- the field
 
+    def _cell_of(self, points: np.ndarray) -> np.ndarray:
+        """(N, 3) the cell index of each point. A point on a face between two cells takes the upper
+        one, whichever side of the face float noise left it on (`shape.CELL_DECIMALS`)."""
+        return np.floor(np.round((points - self._lo) / self.cell, CELL_DECIMALS)).astype(int)
+
     def _build(self) -> np.ndarray:
         if self._field is not None:
             return self._field
@@ -71,7 +76,7 @@ class ShadowGrid:
         nx, ny, nz = shape
         xs, zs = np.arange(nx), np.arange(nz)
         for points, depth, a, b in self._batches:
-            idx = np.floor((points - self._lo) / self.cell).astype(int)
+            idx = self._cell_of(points)
             count = np.zeros(shape)
             np.add.at(count, (idx[:, 0], idx[:, 1], idx[:, 2]), 1.0)
             # Summed-area table over x and z in every layer, so a (2q+1)^2 block is four reads.
@@ -90,8 +95,7 @@ class ShadowGrid:
     def _cells(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """(N, 3) cell indexes of the points, and (N,) True where the point is inside the box."""
         field = self._build()
-        idx = np.floor((np.asarray(points, dtype=float).reshape(-1, 3) - self._lo) / self.cell)
-        idx = idx.astype(int)
+        idx = self._cell_of(np.asarray(points, dtype=float).reshape(-1, 3))
         inside = np.all((idx >= 0) & (idx < np.array(field.shape)), axis=1)
         return idx, inside
 

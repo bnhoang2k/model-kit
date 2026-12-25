@@ -17,6 +17,7 @@ A comparison bar for rigged pieces: a character, a creature, or any figure with 
 - Assemblies with no rig, such as furniture and props.
 - Branching pieces, such as plants and trees.
 - Realistic proportions. This figure is a chibi: a big head, short limbs.
+- A piece that must pass the gate: this bar does not. "Rebuild and check" names its findings.
 
 ## What is in the folder
 
@@ -44,7 +45,15 @@ Run from the repository root. To refresh the committed files, use `bars/03-chibi
     uv run model-kit sheet bars/03-chibi/chibi.pack.json --piece chibi \
         --style bars/03-chibi/style.json --bar none --out bars/03-chibi/sheet.png
 
-The gate passes. The piece checks (crossings, take-apart, floaters, topology) and the loop seam of `idle` are measured. The clip checks that need holds, key targets, props or a placed piece say `skipped` or `not applicable` in their coverage lines: `idle` is keyed, holds nothing and carries no prop.
+The gate reads `partial`, with 18 findings, and this bar keeps them:
+
+- `crossings`, 6: the thighs, shins and torso run into each other at the joints. The joins are designed: the parts overlap there so that a limb can bend.
+- `detail`, 8: the limbs, head and torso show their facets from 1.3 m.
+- `near-crease`, 4: a drawn line stops early on each arm, at two places.
+
+The rig also declares no supports and no joint ranges, so the checks that need them do not run. A new rigged piece should clear `detail` and `near-crease`, and write down each join it means to keep.
+
+The piece checks (crossings, take-apart, floaters, topology) and the loop seam of `idle` are measured. The clip checks that need holds, key targets, props or a placed piece say `skipped` or `not applicable` in their coverage lines: `idle` is keyed, holds nothing and carries no prop.
 
 ## Compare a new rigged piece against it
 

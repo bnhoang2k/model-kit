@@ -1,0 +1,459 @@
+{
+  "pack": "armchair",
+  "units_per_metre": 1.0,
+  "spacing": 3.0,
+  "pieces": {
+    "Armchair": {
+      "frame": {
+        "axes": "gltf",
+        "origin": "on the floor under the middle of the back's rear face at its foot; the sitter faces +z"
+      },
+      "recipe": {
+        "kind": "assembly",
+        "source": "bars/09-armchair/armchair_build.py"
+      },
+      "listed": [
+        {
+          "id": "l01",
+          "text": "Legs, four round tapered splayed wooden legs under the rail's corners",
+          "source": "A modelling choice read from the picture the owner picked; see bars/09-armchair/armchair_build.py. min_thickness is a leg's foot.",
+          "min_thickness": 0.026882591093117403
+        },
+        {
+          "id": "r01",
+          "text": "Seat rail, a boxed band on the legs",
+          "source": "A modelling choice read from the picture the owner picked; see bars/09-armchair/armchair_build.py. min_thickness is the rail's band.",
+          "min_thickness": 0.11425101214574895
+        },
+        {
+          "id": "a01",
+          "text": "Rolled arms with flat padded fronts, fixed to the rail's sides, piped under the roll and round the front",
+          "source": "A modelling choice read from the picture the owner picked; see bars/09-armchair/armchair_build.py. The frame of each arm is fixed to the seat rail's side by a thin cleat, so the row is bonded. The cords are sewn into the seams. min_thickness is a cord's diameter; the cleat, shut in between the arm and the rail, is thinner.",
+          "min_thickness": 0.005600539811066126,
+          "held": "bonded"
+        },
+        {
+          "id": "i01",
+          "text": "Lower back, a padded panel standing on the rail's rear between the arms",
+          "source": "A modelling choice read from the picture the owner picked; see bars/09-armchair/armchair_build.py. The panel stands upright, its foot flat on the seat rail's rear, and its frame is fixed to the rail's, as the lower rail of a wing chair's back frame is. The row is bonded. min_thickness is the panel's band.",
+          "min_thickness": 0.06720647773279351,
+          "held": "bonded"
+        },
+        {
+          "id": "b01",
+          "text": "Wing back, standing on the lower back and touching the arms, piped on its front seam",
+          "source": "A modelling choice read from the picture the owner picked; see bars/09-armchair/armchair_build.py. The wing back's frame stands on the lower back's frame, meets both arms' frames at their rear tops, and is fixed to all three, as a wing chair's frame is joined. It leans and its foot is square to it, so the foot's rear half sits into the lower back's top. Each wing only touches its arm near one point, so the joints hold it there. The row is bonded. min_thickness is the cord's diameter.",
+          "min_thickness": 0.005600539811066126,
+          "held": "bonded"
+        },
+        {
+          "id": "c01",
+          "text": "Loose box cushion on the rail, piped on both seams",
+          "source": "A modelling choice read from the picture the owner picked; see bars/09-armchair/armchair_build.py. min_thickness is the cord's diameter.",
+          "min_thickness": 0.005600539811066126
+        },
+        {
+          "id": "p01",
+          "text": "Knife-edge pillow standing on the cushion, leaning on the back",
+          "source": "A modelling choice read from the picture the owner picked; see bars/09-armchair/armchair_build.py. min_thickness is the cord's diameter.",
+          "min_thickness": 0.005600539811066126
+        }
+      ],
+      "parts": [
+        {
+          "name": "leg_fl",
+          "listed": "l01",
+          "shape": "lathe",
+          "on": null,
+          "group": "leg_fl",
+          "role": "solid",
+          "materials": [
+            "Oak"
+          ]
+        },
+        {
+          "name": "leg_fr",
+          "listed": "l01",
+          "shape": "lathe",
+          "on": null,
+          "group": "leg_fr",
+          "role": "solid",
+          "materials": [
+            "Oak"
+          ]
+        },
+        {
+          "name": "leg_bl",
+          "listed": "l01",
+          "shape": "lathe",
+          "on": null,
+          "group": "leg_bl",
+          "role": "solid",
+          "materials": [
+            "Oak"
+          ]
+        },
+        {
+          "name": "leg_br",
+          "listed": "l01",
+          "shape": "lathe",
+          "on": null,
+          "group": "leg_br",
+          "role": "solid",
+          "materials": [
+            "Oak"
+          ]
+        },
+        {
+          "name": "rail",
+          "listed": "r01",
+          "shape": "box",
+          "on": null,
+          "group": "rail",
+          "role": "solid",
+          "rests_on": [
+            "leg_fl",
+            "leg_fr",
+            "leg_bl",
+            "leg_br"
+          ],
+          "materials": [
+            "MustardVelvet"
+          ]
+        },
+        {
+          "name": "arm_l",
+          "listed": "a01",
+          "shape": "box",
+          "on": "rail",
+          "group": "arm_l",
+          "role": "solid",
+          "materials": [
+            "MustardVelvet",
+            "MustardCord"
+          ]
+        },
+        {
+          "name": "arm_r",
+          "listed": "a01",
+          "shape": "box",
+          "on": "rail",
+          "group": "arm_r",
+          "role": "solid",
+          "materials": [
+            "MustardVelvet",
+            "MustardCord"
+          ]
+        },
+        {
+          "name": "back_low",
+          "listed": "i01",
+          "shape": "box",
+          "on": "rail",
+          "group": "back_low",
+          "role": "solid",
+          "materials": [
+            "MustardVelvet"
+          ]
+        },
+        {
+          "name": "back",
+          "listed": "b01",
+          "shape": "box",
+          "on": null,
+          "group": "back",
+          "role": "solid",
+          "rests_on": [
+            "back_low",
+            "arm_l",
+            "arm_r"
+          ],
+          "materials": [
+            "MustardVelvet",
+            "MustardCord"
+          ]
+        },
+        {
+          "name": "cushion",
+          "listed": "c01",
+          "shape": "box",
+          "on": "rail",
+          "group": "cushion",
+          "role": "solid",
+          "materials": [
+            "MustardVelvet",
+            "MustardCord"
+          ]
+        },
+        {
+          "name": "pillow",
+          "listed": "p01",
+          "shape": "box",
+          "on": null,
+          "group": "pillow",
+          "role": "solid",
+          "rests_on": [
+            "cushion",
+            "back"
+          ],
+          "materials": [
+            "MustardVelvet",
+            "MustardCord"
+          ]
+        }
+      ],
+      "uses": [],
+      "holds": [],
+      "seats": [],
+      "mounts": [],
+      "done": "An upholstered wing-back lounge chair on four splayed oak legs: a wing back on a lower back that stands between two rolled arms, a boxed seat rail, a piped box cushion and a pillow, in mustard velvet with darker piping.",
+      "size_class": "piece",
+      "measured": {
+        "kind": "seat",
+        "zones": [
+          "d"
+        ],
+        "snap": "free",
+        "foot": {
+          "w": 0.8299,
+          "d": 0.8339
+        },
+        "bounds": {
+          "X0": -0.4149,
+          "X1": 0.4149,
+          "Z0": -0.1014,
+          "Z1": 0.7326
+        },
+        "heights": {
+          "top": 0.9577
+        },
+        "surfaces": [],
+        "slots": [
+          "MustardCord",
+          "MustardVelvet",
+          "Oak"
+        ],
+        "tris": 63080,
+        "export": {
+          "position_bits": null
+        }
+      },
+      "view": {
+        "nearest_m": 0.5,
+        "why": "A person who sits down in the chair rests a hand on the arm's roll: the eye is then about half a metre from the roll and the cushion's front, an arm's length. This is an estimate from that use, not a measured study.",
+        "hidden": [
+          "bottom"
+        ],
+        "hidden_why": "the chair stands on the floor, so its underside faces the floor and is never seen",
+        "farthest_m": 4.05,
+        "farthest_why": "A person walks up to the chair across a room like bar 07's, whose floor diagonal seen from a standing eye (1.6 m up) in one corner is 4.05 m. This is an estimate from that use, to be confirmed."
+      }
+    },
+    "Room": {
+      "frame": {
+        "axes": "gltf",
+        "origin": "the floor's top face (y 0), under the chair's origin"
+      },
+      "recipe": {
+        "kind": "assembly",
+        "source": "bars/09-armchair/armchair_build.py"
+      },
+      "listed": [
+        {
+          "id": "r01",
+          "text": "Floor, a plain slab under the chair",
+          "source": "A modelling choice. min_thickness is the slab.",
+          "min_thickness": 0.05
+        },
+        {
+          "id": "r02",
+          "text": "Wall, a plain slab standing on the floor behind the chair",
+          "source": "A modelling choice, as bar 10's wall: its height and thickness are choices. min_thickness is the slab.",
+          "min_thickness": 0.114
+        }
+      ],
+      "parts": [
+        {
+          "name": "floor",
+          "listed": "r01",
+          "shape": "box",
+          "on": null,
+          "group": "floor",
+          "role": "solid",
+          "materials": [
+            "RoomFloor"
+          ]
+        },
+        {
+          "name": "wall",
+          "listed": "r02",
+          "shape": "box",
+          "on": "floor",
+          "group": "wall",
+          "role": "solid",
+          "materials": [
+            "RoomWall"
+          ]
+        }
+      ],
+      "uses": [],
+      "holds": [],
+      "seats": [],
+      "mounts": [],
+      "done": "A dark wooden floor 2.4 m wide with a warm tan wall 2.44 m high along its rear edge, 0.91 m behind the chair.",
+      "size_class": "piece",
+      "measured": {
+        "kind": "floor",
+        "zones": [
+          "d"
+        ],
+        "snap": "free",
+        "foot": {
+          "w": 2.4,
+          "d": 2.3298
+        },
+        "bounds": {
+          "X0": -1.2,
+          "X1": 1.2,
+          "Z0": -1.1298,
+          "Z1": 1.2
+        },
+        "heights": {
+          "top": 2.4384
+        },
+        "surfaces": [],
+        "slots": [
+          "RoomFloor",
+          "RoomWall"
+        ],
+        "tris": 24,
+        "export": {
+          "position_bits": null
+        },
+        "hosts": [
+          "floor"
+        ]
+      },
+      "view": {
+        "nearest_m": 0.5,
+        "why": "A person who walks round the chair passes between it and the wall, a passage 0.91 m wide, so the eye comes to about half a metre from the wall. Someone standing at the chair looks down at the floor beside it from farther, about 1.6 m, so the wall sets the distance. This is an estimate from that use, not a measured study.",
+        "hidden": [
+          "bottom"
+        ],
+        "hidden_why": "the slab lies on the ground, so its underside is never seen",
+        "farthest_m": 4.05,
+        "farthest_why": "A person walks up to the chair across a room like bar 07's, whose floor diagonal seen from a standing eye (1.6 m up) in one corner is 4.05 m. This is an estimate from that use, to be confirmed."
+      }
+    }
+  },
+  "materials": {
+    "MustardVelvet": {
+      "base": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "metal": 0.0,
+      "roughness": 1.0,
+      "why": "read from the owner's picture: a deep golden mustard velvet. Its hue changes with brightness there, so the base takes the picture's mid-tone velvet (linear green over red 0.47, blue over red 0.006), and the sheen takes the hue of its brightest velvet, since a velvet's sheen is its own fibre's colour. The red (0.55), the roughness and the sheen roughness are look choices. They were picked beside two other versions, in pictures of the bake in the browser and in Blender; not fitted to a check or to Blender. The base is carried by the pattern, a brushed_pile. light and dark: 1.26 and 0.74 times that base, so the tile's mean is the colour picked. The spread, the 0.08 m patches and the nap's share are look choices, judged beside the owner's picture on the armchair against a stronger and a weaker version: a fine nap with patches one just notices. The tile is a look choice, six patches a side. px_per_m: 2000, four pixels to the 2 mm nap, the pattern's finest feature.",
+      "sheen": {
+        "color": [
+          0.9,
+          0.54,
+          0.008
+        ],
+        "roughness": 0.5
+      },
+      "pattern": {
+        "name": "brushed_pile",
+        "tile_m": [
+          0.5,
+          0.5
+        ],
+        "px_per_m": 2000.0,
+        "params": {
+          "light": [
+            0.693,
+            0.3276,
+            0.00416
+          ],
+          "dark": [
+            0.407,
+            0.1924,
+            0.00244
+          ],
+          "patch_m": 0.08
+        }
+      }
+    },
+    "MustardCord": {
+      "base": [
+        0.42,
+        0.198,
+        0.0025
+      ],
+      "metal": 0.0,
+      "roughness": 0.9,
+      "why": "read from the owner's picture: the piping cord reads a shade darker than the cover, so the base is MustardVelvet's times about 0.76 and every other value is MustardVelvet's. It was picked with the velvet, beside two other versions",
+      "sheen": {
+        "color": [
+          0.9,
+          0.54,
+          0.008
+        ],
+        "roughness": 0.5
+      }
+    },
+    "Oak": {
+      "base": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "metal": 0.0,
+      "roughness": 0.8,
+      "why": "read from the owner's picture: a warm mid oak, oiled. Light and dark are read along the lit front-right leg and scaled to a base by the velvet band beside it in the same light (MustardVelvet's red over the band's), then drawn toward their mean, because most of the spread across a round leg is shading, not grain. It was picked beside two other versions. The tile is one plank. The 0.16 m across the grain is wider than the thickest leg's girth (0.155 m), so no plank seam lies on a leg's face. The 0.25 m along the grain is longer than a front leg (0.235 m); a back leg is 0.2508 m long, so the grain repeats over its last 0.8 mm, at the top under the rail. 6875 px per metre is bar 08's: one pixel per 0.145 mm, the smallest gap the eye resolves (1 arcminute) at the nearest view, 0.5 m",
+      "pattern": {
+        "name": "wood_grain",
+        "tile_m": [
+          0.25,
+          0.16
+        ],
+        "px_per_m": 6875.0,
+        "params": {
+          "light": [
+            0.34,
+            0.16,
+            0.055
+          ],
+          "dark": [
+            0.21,
+            0.088,
+            0.028
+          ],
+          "plank_m": 0.16
+        }
+      }
+    },
+    "RoomWall": {
+      "base": [
+        0.42,
+        0.33,
+        0.26
+      ],
+      "metal": 0.0,
+      "roughness": 0.9,
+      "why": "the values of bar 10's RoomWall, a look choice (a warm tan matt paint), kept so the two bars' rooms read alike; the owner's picture shows a warm tan wall behind the chair"
+    },
+    "RoomFloor": {
+      "base": [
+        0.09,
+        0.04,
+        0.02
+      ],
+      "metal": 0.0,
+      "roughness": 0.6,
+      "why": "the values of bar 10's RoomFloor, a look choice (a dark brown wooden floor, a plain colour with no grain), kept so the two bars' rooms read alike; the owner's picture shows a dark wooden floor"
+    }
+  }
+}

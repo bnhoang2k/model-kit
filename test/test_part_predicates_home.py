@@ -151,6 +151,11 @@ def test_printed_and_solid_split_the_roles():
         assert part.printed != part.solid
 
 
+def test_only_a_lathe_is_turned():
+    for shape in SHAPES:
+        assert _part("solid", shape).turned == (shape == "lathe")
+
+
 def test_skips_outline_is_a_decal_or_a_no_outline_role():
     assert _part("eyes", "box").skips_outline
     assert _part("skip_outline", "box").skips_outline
@@ -170,7 +175,7 @@ def test_open_surface_is_a_leaf_a_cable_or_a_decal():
 def test_a_part_mesh_gives_the_same_answers_as_its_part():
     for role, shape in itertools.product(PART_ROLES, sorted(SHAPES)):
         part, mesh = _part(role, shape), _mesh(role, shape)
-        for name in ("printed", "solid", "skips_outline", "open_surface", "bends", "tube",
+        for name in ("printed", "solid", "skips_outline", "open_surface", "bends", "turned", "tube",
                      "skipped_as"):
             assert getattr(mesh, name) == getattr(part, name), (role, shape, name)
 

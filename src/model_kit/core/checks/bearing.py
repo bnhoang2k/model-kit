@@ -15,15 +15,46 @@ are `Unmeasured` and the run goes on. Faces that look away from each other, such
 sides of a flush cap and post, are not in contact.
 
 1. **Rest or hang** (statics). A part with an `on` host that is not a fastener rests on, or
-   hangs from, the host's contact patch. The patch is read as a whole: its area-weighted normal.
-   Looking up more than 45 degrees from sideways is a rest, down a hang; anything else (a patch
-   that faces sideways, or that faces up and down in equal measure, as a pocket or a clamp does)
-   holds the part by something other than gravity and prints a not-applicable line. A rest is
-   stable when the part's centre of mass (`geom.centre_of_mass`), projected to y 0, lies inside
-   the convex hull of the patch's upward faces, past float noise; a hang, when it also lies under
-   the patch's lowest point. Else the item `<pack>:<piece> <part> tips off <host>` (rest) or
-   `... swings off <host>` (hang). Not applicable to a part of a bonded row (`Listed.held`) and to every part of a rigged
-   piece, where a joint carries each part.
+   hangs from, the host's contact patch. The patch is where the part touches: of each part face
+   in contact, the piece that lies over a host face it looks at, inside that face's prism and
+   between the allowed sink behind its plane and the touch distance in front of it
+   (`contact_overlap`). The pieces are read by clipping one plane face with the other, the prism
+   to float noise (`WELD_OF_PIECE_SIZE` times the piece size) with the corners past an edge put
+   back on it, so a flat seat's patch ends at the host's edge to float noise, and a crowned
+   part's where its gap opens to the touch distance: a dome on a flat face touches a small patch.
+   A host face counts at the area of the part that touches it, never at its whole area (Baraff's
+   contact, as in rules 3 and 5): a host's side face that a rounded edge of the part only reaches
+   weighs what that edge touches. The patch is read as a whole: its host normals weighted by
+   those areas. Looking up more than 45 degrees from sideways is a rest, down a hang; anything
+   else (a patch that faces sideways, or that faces up and down in equal measure, as a pocket or
+   a clamp does) holds the part by something other than gravity and prints a not-applicable
+   line. A contact along a line or at a point (its area, as it lies on the host's faces, no more
+   than float noise times its own extent) is a support polygon with no width, judged like any
+   other. A part's height over a face is left out of that area, so the edge of an eased corner,
+   just past a host's side, is a line. Its normals are not averaged: at a host's edge the top and
+   the side both touch the line, and their mean lies on the 45 degree line. If a touched host face
+   looks up it is a rest, else if one looks down a hang. Where neither does and no piece, nor run
+   of joined pieces, is wider than float noise on the host, the part meets its host by an edge
+   alone: just past the edge of the face it should lie on, or along an upright edge. The faces are
+   then read again, each as far past its edges as a contact may be off it (the touch distance); the
+   edge of an upward face in that reach (else a downward one, else the upright edge itself, as a
+   rest) is the support, and the finding says "by an edge alone". An edge reading never passes:
+   with the centre of mass inside the outline its edges span (a board short of both supports) it
+   prints a not-applicable line that says so. A side contact wider than float noise, however small
+   and however finely its faces are cut, may be a joint and stays not applicable, unless an edge
+   made all of it: a host's side that leans away from a part past its top edge (a tapered leg, a
+   chamfer) lies within the touch distance over a strip as wide as the part's offset. When every
+   point of the patch is in reach of the upward (else downward) faces read past their edges, and no
+   side of the host and face of the part lie on each other, the part is judged on that edge, and
+   again never passed by it. A ball, a
+   cylinder on its side and a crowned cushion on a flat face touch within the touch distance over
+   an area and are read as a patch. A rest is stable when
+   the part's centre of mass (`geom.centre_of_mass`), projected to y 0, lies inside the convex
+   hull of the patch's pieces on upward host faces (the support polygon), past float noise; a
+   hang, when it also lies under the lowest point of those on downward faces. Else the item
+   `<pack>:<piece> <part> tips off <host>` (rest) or `... swings off <host>` (hang). Not
+   applicable to a part of a bonded row (`Listed.held`) and to every part of a rigged piece,
+   where a joint carries each part.
 2. **Fastener engagement.** A `fastener` part with an `on` host. Its axis is the principal axis
    of its vertices: the one whose eigenvalue lies furthest from the other two (the long axis of
    a bolt, the short axis of a disc head). Its diameter is twice the median wall radius about the
@@ -74,20 +105,50 @@ sides of a flush cap and post, are not in contact.
    host, so the narrow contact loses it, and rules 1 and 3 then read "no face bears"): the two
    limits meet with no gap. Its depth is the penetration depth of its points inside the host, the
    shortest move that takes them all out, over the contact direction and crossings' 13
-   directions both ways. Over the contact length the item is `<pack>:<piece> <part> sinks into
-   <host> <mm> mm`. It is judged by depth and not by the up/down test of rule 1, so a part on a
-   patch that faces sideways is judged too. A part sunk past crossings' limit is crossings'
-   finding too, and this rule never passes it. Not applicable to a part on a rigged piece whose
-   bones differ from its host's.
+   directions both ways (`_contact.exit_as_drawn`). Over the contact length the item is
+   `<pack>:<piece> <part> sinks into <host> <mm> mm`. It is judged by depth and not by the up/down
+   test of rule 1, so a part on a patch that faces sideways is judged too. A part sunk past
+   crossings' limit is crossings' finding too, and this rule never passes it. Not applicable to a
+   part on a rigged piece whose bones differ from its host's.
+
+Rules 3 and 5 read the facets as they are drawn. The mesh cannot say whether twelve sides are a
+coarse round or a prism, so no facet is excused: a cap as wide as the circle its post stands for
+overhangs the post's flats, and a ring or a sleeve that fits a round post exactly crosses it by the
+facets and can read as sunk by the way it must be pulled to come off. The record can say: when the
+part and its host are both declared turned (shape `lathe`) and their meshes are full rounds about
+one axis, a finding is dropped where the true rounds do not have the fault at all: rule 5's when
+they share no space, rule 3's when the seat's round lies wholly on the round it bears on
+(`_turned`). Every other finding stays as it was read. Check that such a contact is meant, and give
+it an allow line with that reason.
 
 A part with `rests_on` (two or more supports, a tabletop on its legs) is held by all of them
-together. Rule 1 reads its centre of mass over the support polygon, the convex hull of its upward
-contact points on every support (https://en.wikipedia.org/wiki/Support_polygon); the item is
+together. Rule 1 reads its centre of mass over the support polygon, the convex hull of its patch's
+upward pieces on every support (https://en.wikipedia.org/wiki/Support_polygon); the item is
 `<pack>:<piece> <part> tips off <s1>, <s2>, ...`, naming every support in `rests_on` order, touched
 or not. Rule 3 is not applicable (no single surface holds its whole seat). Rule 5 runs once per
 support, with `sinks into <support>`. A bonded row skips rules 1 and 5. A support with no geometry
 raises, as an `on` host does. The rest and sink plants run on the smallest such part, built
 from the geometry and the manifest as the one-host plants are.
+
+A part clamped between its `on` host and a part that retains it is held by the clamp, not by
+gravity or its seat alone. It is clamped when all three hold (`clamps_of`): the two touch it from
+opposite sides, the mean host normals of their patches (`contact_overlap`, by area) within 45
+degrees of opposite (`BEARING_WALL_COSINE`); the retainer's own chain of `on` hosts reaches the
+host without passing through the part, and every link of it is held to the part it is on by more
+than gravity (a row held `bonded`, or a fastener that engages its host by rule 2) and touches it,
+so the load the retainer takes goes back to the host; and the two patches overlap, seen along the
+host patch's normal, by more than float noise times the overlap's own extent (rule 1's reading of
+no area). A contact along a line has no area by that reading, so it never clamps. The clamp is
+then judged in place of rules 1 and 3: their lines read not applicable and name the host, the
+retainer and the area of the overlap; rules 2, 4 and 5 still run. If one of the three fails,
+nothing clamps it and the plain rules judge it. A clamped part has no rest or seat plant. The
+retainer's plant is only a move after which the clamp is gone (`_unclamps`), so the plain rules
+judge the part on the planted copy; for a clamp that outlives every move the unit has its dummy alone,
+and the gate says so.
+
+The kit assumes a clamp holds enough preload and friction, and measures neither. The 45 degree
+limit stands in for friction. A turning moment on a clamped part (its weight far out on an arm)
+is carried by that preload, and no rule checks it.
 
 Contact points (rules 3 and 5). Baraff's contact model: a contact is a point of one body on a face
 of the other, and its normal is that face's outward normal; the bodies are apart there by the
@@ -109,9 +170,12 @@ no contact length: every rule reads `Unmeasured` for it and it is judged on noth
 
 Plants, one unit per rule per piece where the rule applies, built from the geometry alone (a
 part's contact patch, centre of mass, axis, seat and outline; never a rule's verdict). Each unit
-takes the smallest part the rule can judge and moves it: slide a resting or hanging part over the
-edge of its patch until its centre of mass is `CALIBRATION_FAIL` touches past it (at most half the
-part's own extent, so that a narrow part keeps some contact); pull a fastener clear of its host
+takes the smallest part the rule can judge and moves it: slide a resting or hanging part past its
+hosts' own extent until its centre of mass is `CALIBRATION_FAIL` touches past it (at most half the
+part's own extent, so that a narrow part keeps some contact), then lower it until it touches its
+host again (raise it, for a hang), as a crowned part slid over a crowned host falls back onto it
+(`_contact.settle`); a slide past the patch's edge alone would tip nothing where the patch slides with the
+part, as a dome's does on a flat host; pull a fastener clear of its host
 along its axis, both ways, so that it holds 0.0 mm (the item names that engagement); slide a
 mounted part (a fastener's head too) along its seat until the seat face overhangs the host's
 outline by `CALIBRATION_FAIL` touches, or by half, a tenth or a fiftieth of the seat's own extent
@@ -120,12 +184,25 @@ what it retains by `CALIBRATION_FAIL` touches; push a resting part into its host
 contact direction to `CALIBRATION_FAIL` touches deep, or to `SINK_PLANT_OF_CROSS` times the depth
 crossings fails at of the thinner extent of the part and its host when that is less (the item
 names the depth it puts the part at; a seat with a small gap goes that gap further). The gate
-skips a unit whose part already fails and stops the run when no move is caught. A rule that no
-part is judged by has no unit.
+skips a unit whose part already fails.
+
+Rule 1 is three rules to the gate (`Finding.rule`), as one item cannot tell them apart: a resting part
+tips, a hanging part swings, and a hanging part whose centre of mass lies inside the outline hangs
+above its patch (its plant gives the part a weight of twice its volume over its host). A
+rule that no part of the scene is judged by has a not-applicable unit: the reason is the coverage line
+of the parts it left out, or that nothing hangs, rests or has a host.
+
+A real seat can cancel a move: a block slid along the wall that holds it still bears on it. So each
+unit carries a dummy, tried only when no move is caught: boxes added beside the piece, with the same
+rule's fault built in (a block whose centre of mass lies past its slab, a plate under a slab with a
+heavier block over it, a pin clear of its host, a seat wider than its host, a retainer off what it
+retains, a block sunk into its slab). The dummy is judged by the same rule, contact length, crease angle and units, so a blind rule misses it too. What
+it does not prove is that the rule reads that part's own seat, and the gate says so.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections import Counter
 from collections.abc import Collection
@@ -133,8 +210,10 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from model_kit.core import edges, geom
+from model_kit.core import edges, geom, memo
 from model_kit.core.checks import pieces
+from model_kit.core.checks._contact import Fit, exit_as_drawn, fit_of, settle
+from model_kit.core.checks._piece_key import view_identity
 from model_kit.core.checks.pieces import PartMesh, PieceView, item_of
 from model_kit.core.errors import ManifestError, TooManySamples, Unmeasurable
 from model_kit.core.metagate import Finding, Plant, PlantUnit, Unmeasured
@@ -165,7 +244,7 @@ SOURCE = (
     "It Stand: Balancing Shapes for 3D Fabrication', ACM Trans. Graph. 32(4), SIGGRAPH 2013, "
     "https://doi.org/10.1145/2461912.2461957 (the support polygon as the hull of contact is "
     "stated in Prevost et al. 2016, "
-    "https://cs.dartmouth.edu/wjarosz/publications/prevost16balancing.pdf, which this "
+    "https://cs.dartmouth.edu/~wjarosz/publications/prevost16balancing.pdf, which this "
     "rule follows; the 2013 text is not quoted here). "
     "Rule 2: Nord-Lock, 'The Experts: Thread engagement in a tapped hole' (2015), "
     "approximately 1 times the nominal diameter in steel, "
@@ -197,11 +276,23 @@ SOURCE = (
     "shared space (`geom.DEPTH_DIRECTIONS`). Rule 3's smooth surface is the style's own crease "
     "angle (`dials.edges.crease_deg`, with its `crease_why`): under it two faces shade as one "
     "surface, so the faceting of a curve is not an edge of the host. "
-    "The 45 degree split between up, down and sideways (`BEARING_WALL_COSINE`, rules 1 to 3) has "
-    "no source; it is a design call of this kit.")
+    "Clamped parts: a planar grasp by two point contacts with friction is force closure if and "
+    "only if the segment between them points out of one friction cone and into the other; "
+    "V.-D. Nguyen, 'Constructing "
+    "force-closure grasps', IEEE ICRA 1986, pp. 1368-1373, and Int. J. Robotics Research 7(3), "
+    "1988, as stated by Jabalameli, Ettehadi and Behal, 'Edge-Based Recognition of Novel Objects "
+    "for Robotic Grasping', section II, https://arxiv.org/abs/1802.08753 (Nguyen's text is not "
+    "quoted here). That statement is for planar grasps and for contacts with friction; the "
+    "kit's clamp is two patches in 3D. The kit assumes enough preload and friction and measures "
+    "neither: the 45 degree limit on the patches' normals stands in for the friction cones, and "
+    "a turning moment on a clamped part is carried by that preload, which no rule checks. "
+    "The 45 degree split between up, down and sideways (`BEARING_WALL_COSINE`, rules 1 to 3 and "
+    "the clamp) has no source; it is a design call of this kit.")
 
 REST, FASTENER, SEAT, RETAINER, SINK = "rest", "fastener", "seat", "retainer", "sink"
-RULES = (REST, FASTENER, SEAT, RETAINER, SINK)
+# What a finding names (`Finding.rule`): rule 1 finds three faults, each other rule one.
+TIPS, SWINGS, ABOVE = "tips", "swings", "hangs above"
+RULES = (TIPS, SWINGS, ABOVE, FASTENER, SEAT, RETAINER, SINK)
 
 # --- small geometry -------------------------------------------------------------------------
 
@@ -244,9 +335,12 @@ def hull_2d(points: np.ndarray) -> np.ndarray:
 
 def depth_in(hull: np.ndarray, point: np.ndarray) -> float:
     """How far inside a counter-clockwise hull a point lies: its distance to the nearest edge,
-    negative when outside. A hull of fewer than three corners holds nothing (-inf)."""
+    negative when outside. A hull of fewer than three corners (a line or a point) has no inside:
+    minus the distance to it."""
     if len(hull) < 3:
-        return -math.inf
+        along = hull[-1] - hull[0]
+        t = (point - hull[0]) @ along / max(float(along @ along), geom.NO_DIRECTION ** 2)
+        return -float(np.linalg.norm(point - hull[0] - np.clip(t, 0.0, 1.0) * along))
     worst = math.inf
     for i in range(len(hull)):
         a, b = hull[i], hull[(i + 1) % len(hull)]
@@ -324,6 +418,10 @@ class _Piece:
                                 f"geometry in the scene; the scene has {sorted(self.by_name)}")
         return host
 
+    def fit(self, part: PartMesh, host: PartMesh) -> Fit | None:
+        """The part's exact fit with its host, where both are rounds about one axis."""
+        return fit_of(part.tris, host.tris, part.turned and host.turned, self.crease, self.noise)
+
     def supports_of(self, part: PartMesh) -> tuple[PartMesh, ...]:
         """Every support the part names in `rests_on`, in that order."""
         out = []
@@ -397,26 +495,376 @@ def _contact(piece: _Piece, part: PartMesh, host: PartMesh) -> tuple[np.ndarray,
     return contact_patch(part.tris, host.tris, piece.touch, _sink(piece, part, host))
 
 
-def _rest_plan(piece: _Piece, part: PartMesh, hosts: tuple[PartMesh, ...], ht: np.ndarray
-               ) -> Entry:
+def contact_overlap(part: np.ndarray, host: np.ndarray, touch: float, sunk: float,
+                    noise: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Where two parts' faces touch: (the area of each touching piece of the part's
+    surface, (K,); the normal of the host face it touches, (K, 3); each piece's corners, put on
+    that host face's plane, (K, M, 3), NaN past a piece's last corner). `part` and `host` are the
+    faces in contact (`contact_patch`).
+
+    A piece is the part of one part face that lies over one host face it faces (their normals
+    opposed): inside the host face's prism (the three planes through its edges along its normal)
+    and between `sunk` behind its plane and `touch` in front of it. That is the module's contact
+    band, read as a polygon clip of plane faces. The prism is read to float `noise`: a part face
+    that stops within `noise` past the host face's edge (a board flush with a trestle's side, set
+    off by rounding) still meets it, and each corner's foot is then moved to the nearest point of
+    the host face, so the corners out there go back on the edge. A flat seat's patch so ends at the
+    host's edge to float noise, a crowned part's where its gap opens to `touch`, and a contact
+    along an edge is a line of no area. A point of the part further past every host face (in
+    reach of a host edge only) is in no piece."""
+    return faces_overlap(part, host, touch, sunk, noise)[:3]
+
+
+def faces_overlap(part: np.ndarray, host: np.ndarray, touch: float, sunk: float, noise: float
+                  ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """`contact_overlap`, and the normal of the part face each piece is of, (K, 3)."""
+    width = 8  # a triangle cut by the five planes has at most 3 + 5 corners
+    area, normal, corners = [np.zeros(0)], [np.zeros((0, 3))], [np.zeros((0, width, 3))]
+    own = [np.zeros((0, 3))]
+    pn, hn = normals(part), normals(host)
+    plo, phi = part.min(axis=1), part.max(axis=1)
+    hlo, hhi = host.min(axis=1) - touch, host.max(axis=1) + touch
+    if len(part) * len(host) <= geom.PAIR_BLOCK:
+        near = np.nonzero((pn @ hn.T < -geom.NO_DIRECTION) & (plo[:, None] <= hhi[None]).all(axis=2)
+                          & (hlo[None] <= phi[:, None]).all(axis=2))
+    else:  # the same pairs in the same order, without testing every face against every other
+        i, j = geom.near_pairs(part, host, touch + noise)
+        keep = ((np.einsum("kj,kj->k", pn[i], hn[j]) < -geom.NO_DIRECTION)
+                & (plo[i] <= hhi[j]).all(axis=1) & (hlo[j] <= phi[i]).all(axis=1))
+        near = i[keep], j[keep]
+    step = geom.PAIR_BLOCK // width
+    for lo in range(0, len(near[0]), step):
+        i, j = near[0][lo : lo + step], near[1][lo : lo + step]
+        n, face = hn[j], host[j]
+        base = np.einsum("kj,kj->k", face[:, 0], n)
+        poly, count = part[i], np.full(len(i), 3)
+        # no further off than `touch`
+        poly, count = geom.clip_convex(poly, count, -n, -(base + touch))
+        poly, count = geom.clip_convex(poly, count, n, base - sunk)  # no deeper than `sunk`
+        for e in range(3):  # inside the host face's prism, to float noise
+            inward = np.cross(n, face[:, (e + 1) % 3] - face[:, e])
+            inward /= np.linalg.norm(inward, axis=1, keepdims=True)
+            poly, count = geom.clip_convex(
+                poly, count, inward, np.einsum("kj,kj->k", face[:, e], inward) - noise)
+        # each corner's foot on the host plane, moved to the nearest point of the host face (the
+        # corners within noise past an edge go back onto it), and raised again to its own height
+        rise = (np.einsum("kmj,kj->km", poly, n) - base[:, None])[..., None] * n[:, None]
+        k = poly.shape[1]
+        flat = geom._closest_on_triangles(
+            (poly - rise).reshape(-1, 3), *(np.repeat(face[:, c], k, axis=0) for c in range(3))
+        ).reshape(poly.shape)
+        poly = flat + rise
+        used = np.arange(width)[None, :] < count[:, None]
+        fan = np.cross(poly[:, 1:-1] - poly[:, :1], poly[:, 2:] - poly[:, :1])
+        size = 0.5 * np.linalg.norm((fan * used[:, 2:, None]).sum(axis=1), axis=1)
+        live = count > 0  # a line or a point is contact too, of no area
+        area.append(size[live])
+        normal.append(n[live])
+        corners.append(np.where(used[live, :, None], flat[live], np.nan))
+        own.append(pn[i][live])
+    return tuple(np.concatenate(g) for g in (area, normal, corners, own))
+
+
+def _patch_direction(area: np.ndarray, n: np.ndarray) -> np.ndarray | None:
+    """The unit mean of a contact patch's host normals, weighted by the area of each piece (by
+    count when the patch is a line, of no area), or None when they cancel."""
+    weight = area if area.sum() > 0.0 else np.ones(len(area))
+    total = (weight[:, None] * n).sum(axis=0)
+    length = float(np.linalg.norm(total))
+    return total / length if length > geom.NO_DIRECTION * weight.sum() else None
+
+
+def _patch_overlap(first: np.ndarray, second: np.ndarray, axis: np.ndarray
+                   ) -> tuple[float, float]:
+    """(the area where two patches' pieces overlap, seen along `axis`; the extent of that
+    overlap's corners). Each is (K, M, 3) convex pieces, NaN past a piece's last corner
+    (`contact_overlap`). Each pair of pieces whose boxes meet in the plane is cut, one by the
+    other's edges (`geom.clip_convex`); a piece of fewer than three corners has no area and is left
+    out."""
+    u, v = _plane_basis(axis)
+
+    def flat(corners: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        count = (~np.isnan(corners).any(axis=2)).sum(axis=1)
+        keep = count >= 3
+        pts = np.nan_to_num(corners[keep])
+        return np.stack([pts @ u, pts @ v, np.zeros(pts.shape[:2])], axis=2), count[keep]
+
+    a, na = flat(first)
+    b, nb = flat(second)
+    if not len(a) or not len(b):
+        return 0.0, 0.0
+    used_a = np.arange(a.shape[1])[None, :] < na[:, None]
+    used_b = np.arange(b.shape[1])[None, :] < nb[:, None]
+    alo = np.where(used_a[..., None], a, np.inf).min(axis=1)
+    ahi = np.where(used_a[..., None], a, -np.inf).max(axis=1)
+    blo = np.where(used_b[..., None], b, np.inf).min(axis=1)
+    bhi = np.where(used_b[..., None], b, -np.inf).max(axis=1)
+    i, j = np.nonzero(((alo[:, None, :2] <= bhi[None, :, :2])
+                       & (blo[None, :, :2] <= ahi[:, None, :2])).all(axis=2))
+    if not len(i):
+        return 0.0, 0.0
+    poly, count = a[i], na[i]
+    cut, cut_count = b[j], nb[j]
+    centre = (cut * used_b[j][..., None]).sum(axis=1) / cut_count[:, None]
+    for e in range(cut.shape[1]):  # each edge of the cutting piece, inward
+        live = e < cut_count
+        start = cut[:, e]
+        end = np.take_along_axis(cut, ((e + 1) % np.maximum(cut_count, 1))[:, None, None]
+                                 .repeat(3, axis=2), axis=1)[:, 0]
+        inward = np.cross([0.0, 0.0, 1.0], end - start)
+        inward *= np.where(((centre - start) * inward).sum(axis=1) < 0.0, -1.0, 1.0)[:, None]
+        inward = np.where(live[:, None], inward, 0.0)
+        offset = np.where(live, (start * inward).sum(axis=1), -1.0)
+        poly, count = geom.clip_convex(poly, count, inward, offset)
+    used = np.arange(poly.shape[1])[None, :] < count[:, None]
+    fan = np.cross(poly[:, 1:-1] - poly[:, :1], poly[:, 2:] - poly[:, :1])
+    area = float((0.5 * np.linalg.norm((fan * used[:, 2:, None]).sum(axis=1), axis=1)).sum())
+    every = poly[used & (count >= 3)[:, None]]
+    extent = float(np.linalg.norm(np.ptp(every, axis=0))) if len(every) else 0.0
+    return area, extent
+
+
+def _patch(piece: _Piece, part: PartMesh, other: PartMesh
+           ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """`contact_overlap` of the part on another part: the pieces where they touch. Raises
+    `Unmeasurable` when the allowed sink cannot be read (`_sink`)."""
+    mine, theirs = _contact(piece, part, other)
+    return contact_overlap(part.tris[mine], other.tris[theirs], piece.touch,
+                           _sink(piece, part, other), piece.noise)
+
+
+def _held_on(piece: _Piece, link: PartMesh) -> bool:
+    """Whether a part is held to its own `on` host by more than gravity, as the kit already reads
+    held: a row held `bonded`, or a fastener that engages its host (rule 2 passes); and whether it
+    touches that host (`_contact`). A part whose seat thickness cannot be read is not held."""
+    host = piece.by_name.get(link.on)
+    if host is None or not len(host.tris):
+        return False
+    record = piece.records.get(link.name)
+    if record is not None and record.fastener:
+        plan = _fastener_plan(piece, link, host)
+        if plan.status != "ready" or _engage(piece, link, plan).status != "pass":
+            return False
+    elif not piece.bonded(link):
+        return False
+    try:
+        return bool(_contact(piece, link, host)[1].any())
+    except Unmeasurable:
+        return False
+
+
+def _holds_to(piece: _Piece, retainer: PartMesh, host: PartMesh, part: PartMesh) -> bool:
+    """Whether the retainer's own chain of `on` hosts reaches the host without passing through
+    the part, every link on the way held to the part it is on and touching it (`_held_on`): the
+    load the retainer takes goes back to the host, not round through the part, and no loose or
+    parted link lets it go."""
+    link, seen = retainer, set()
+    while link.on is not None and link.on not in seen and link.on != part.name:
+        if not _held_on(piece, link):
+            return False
+        if link.on == host.name:
+            return True
+        seen.add(link.on)
+        link = piece.by_name.get(link.on)
+        if link is None:
+            return False
+    return False
+
+
+def clamps_of(piece: _Piece, part: PartMesh) -> tuple[PartMesh, PartMesh, float] | None:
+    """(the part's `on` host, a part that retains it, the area where their patches overlap) when
+    the two clamp it (the module note's "Clamped parts"), else None. All three must hold: the
+    host's and the retainer's patches on the part (`contact_overlap`) look opposite ways, their
+    area-weighted mean normals within 45 degrees of opposite (`BEARING_WALL_COSINE`); the
+    retainer's chain of `on` hosts reaches the host without passing through the part, every link
+    held and touching (`_holds_to`); and the two patches overlap, seen along the host patch's normal, by more than
+    float noise times the overlap's own extent (rule 1's reading of no area). A patch whose
+    thickness cannot be read clamps nothing."""
+    if part.on is None:
+        return None
+    host = piece.host_of(part)
+    for other in piece.view.parts:
+        record = piece.records.get(other.name)
+        if (record is None or part.name not in record.retains or other is host
+                or not len(other.tris) or not _holds_to(piece, other, host, part)):
+            continue
+        try:
+            (ha, hn, hc), (ra, rn, rc) = (_patch(piece, part, h) for h in (host, other))
+        except Unmeasurable:
+            continue
+        if not len(ha) or not len(ra):
+            continue
+        axis, back = _patch_direction(ha, hn), _patch_direction(ra, rn)
+        if axis is None or back is None or axis @ back > -BEARING_WALL_COSINE:
+            continue
+        area, extent = _patch_overlap(hc, rc, axis)
+        if area > piece.noise * extent:
+            return host, other, area
+    return None
+
+
+def area_on_host(corners: np.ndarray) -> np.ndarray:
+    """The area of each piece of a patch as it lies on its host face, from `contact_overlap`'s
+    corners. A piece's own area also counts its height over that face, so the edge of an eased
+    corner, within float noise past a host's side face, has an area and lies on a line."""
+    at = np.where(np.isnan(corners), corners[:, :1], corners)  # an unused corner adds nothing
+    fan = np.cross(at[:, 1:-1] - at[:, :1], at[:, 2:] - at[:, :1])
+    return 0.5 * np.linalg.norm(fan.sum(axis=1), axis=1)
+
+
+def patch_extent(corners: np.ndarray) -> float:
+    """The diagonal of the box of a patch's corners."""
+    every = corners.reshape(-1, 3)
+    every = every[~np.isnan(every).any(axis=1)]
+    return float(np.linalg.norm(np.ptp(every, axis=0))) if len(every) else 0.0
+
+
+def wide(corners: np.ndarray, noise: float) -> np.ndarray:
+    """Which pieces of a patch each cover more of their host than float `noise` times their own
+    extent: the rest are lines and points."""
+    own = np.linalg.norm(np.nanmax(corners, axis=1) - np.nanmin(corners, axis=1), axis=1)
+    return area_on_host(corners) > noise * own
+
+
+def has_face(corners: np.ndarray, noise: float) -> bool:
+    """Whether a piece of the patch, or a run of joined pieces (corners within float `noise`),
+    covers more of its host than `noise` times its own extent. A run, for a round foot's cap is
+    cut into slivers; a piece too, so that a long edge joined to a small face does not hide it;
+    never the whole patch, whose extent spans the two feet of a long rail."""
+    if not len(corners):
+        return False
+    if wide(corners, noise).any():
+        return True
+    area = area_on_host(corners)
+    per = corners.shape[1] - 2
+    verts, faces = geom.weld(_fans(corners), noise)
+    for _, rows in geom.shells(faces, np.zeros(len(verts), dtype=int)):
+        run = np.unique(rows // per)
+        if area[run].sum() > noise * patch_extent(corners[run]):
+            return True
+    return False
+
+
+def _fans(corners: np.ndarray) -> np.ndarray:
+    """The triangles of a patch's pieces, `per` to a piece in the pieces' order, all on its first
+    corner: (K * per, 3, 3), those past a piece's last corner of no size."""
+    at = np.where(np.isnan(corners), corners[:, :1], corners)
+    per = at.shape[1] - 2
+    return np.stack([np.repeat(at[:, :1], per, axis=1), at[:, 1:-1], at[:, 2:]],
+                    axis=2).reshape(-1, 3, 3)
+
+
+def _within(corners: np.ndarray, others: np.ndarray, reach: float) -> bool:
+    """Whether every corner of one patch lies within `reach` of the pieces of another."""
+    if not len(others):
+        return False
+    pts = corners.reshape(-1, 3)
+    pts = pts[~np.isnan(pts).any(axis=1)]
+    lo, hi = np.nanmin(others, axis=(0, 1)) - reach, np.nanmax(others, axis=(0, 1)) + reach
+    return bool(((pts >= lo) & (pts <= hi)).all()
+                and (geom.SurfaceIndex(_fans(others)).closest(pts).dist <= reach).all())
+
+
+def _rest_plan(piece: _Piece, part: PartMesh, hosts: tuple[PartMesh, ...],
+               touched: list[tuple[PartMesh, np.ndarray, np.ndarray]]) -> Entry:
     """Rule 1's geometry for one part. `hosts` is every host the part names (one, or every support
-    in `rests_on` order, touched or not); `ht` is the contact triangles of those that touch, joined.
-    The patch is read as a whole: its area-weighted normal. The entry is `ready` with the patch's
-    hull, the part's centre of mass and whether it rests or hangs, or says why the rule cannot
-    judge the part."""
-    n, area = normals(ht), areas(ht)
-    net = float((area * n[:, Y]).sum() / area.sum())  # the patch's mean normal, y part
-    if abs(net) <= BEARING_WALL_COSINE:
-        return Entry(REST, part.name, "na", note="its patch faces neither up nor down as a whole")
-    resting = net > 0.0
-    pts = ht[n[:, Y] > 0 if resting else n[:, Y] < 0].reshape(-1, 3)
+    in `rests_on` order, touched or not); `touched` is (host, the part's contact faces, the host's
+    contact faces) for each that touches. The patch is the exact overlap of the touching faces
+    (`contact_overlap`), and it is read as a whole: the host faces' normals weighted by the area
+    of the part that touches each. The entry is `ready` with the hull of the patch's pieces that
+    look up (a rest) or down (a hang), the part's centre of mass and whether it rests or hangs, or
+    says why the rule cannot judge the part."""
+    def read(past: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        got = [contact_overlap(part.tris[mine], host.tris[theirs], piece.touch,
+                               _sink(piece, part, host), past) for host, mine, theirs in touched]
+        return tuple(np.concatenate(g) for g in zip(*got, strict=True))
+
+    def joined_beside() -> bool:
+        """Whether a side of a host and a face of the part lie on each other: they look at each
+        other, within 45 degrees, and each covers some of the other seen along its own normal. The
+        leaning side of a host and the upright face of a part past its edge do not: the part ends
+        where the side begins."""
+        got = []
+        for host, mine, theirs in touched:
+            sides = host.tris[theirs]
+            sides = sides[np.abs(normals(sides)[:, Y]) <= BEARING_WALL_COSINE]
+            _, face, ends, side = faces_overlap(sides, part.tris[mine], piece.touch,
+                                                _sink(piece, part, host), piece.noise)
+            got.append(ends[np.einsum("kj,kj->k", face, side)
+                            < -BEARING_WALL_COSINE - geom.NO_DIRECTION])
+        return has_face(np.concatenate(got), piece.noise)
+
+    def over_an_edge() -> tuple[np.ndarray, np.ndarray, bool] | None:
+        """What holds the part when its patch faces sideways as a whole and the edge of a face that
+        looks up (else down) made all of that: (normals, corners, whether the part lies on that
+        face at all). None when some of it is a joint, or may be one.
+
+        A part that hangs over such an edge, or stands just past it, is off a leaning side of the
+        host by a gap that is 0 at the edge and grows from there. Up to the touch distance that
+        side is in contact, over a strip whose width says how far the part is from the edge and not
+        that it is joined there. The strip reaches no further down the side than the touch distance
+        and no further out than that over the cosine of 45 degrees, the steepest a side can lean.
+        A part set lower, its own side on the host's, is joined beside it. Such a reading only finds
+        a part that tips or swings; it never passes one."""
+        _, past, ends = read(piece.touch / BEARING_WALL_COSINE)
+        for way in (1.0, -1.0):
+            held = way * past[:, Y] > BEARING_WALL_COSINE
+            if _within(corners, ends[held], piece.touch + piece.noise) and not joined_beside():
+                on = way * n[:, Y] > BEARING_WALL_COSINE
+                lies = has_face(corners[on], piece.noise)
+                return (n[on], corners[on], True) if lies else (past[held], ends[held], False)
+        return None
+
+    sideways = Entry(REST, part.name, "na", note="its patch faces neither up nor down as a whole")
+    area, n, corners = read(piece.noise)
+    up, down = n[:, Y] > BEARING_WALL_COSINE, n[:, Y] < -BEARING_WALL_COSINE
+    # A line, a point or nothing on the host's faces, to float noise.
+    line = area_on_host(corners).sum() <= piece.noise * patch_extent(corners)
+    by, strip = "", False
+    alone = line and not (up.any() or down.any())  # no face that looks up or down is touched
+    # A patch that faces sideways: small faces far apart (`line` reads the whole patch's extent), or
+    # a wide one by its mean normal. It may be a joint, unless an edge made all of it.
+    if (has_face(corners, piece.noise) if alone else not line and len(n)
+            and abs(float((area * n[:, Y]).sum() / area.sum())) <= BEARING_WALL_COSINE):
+        if (made := over_an_edge()) is None:
+            return sideways
+        n, corners, lies = made
+        line, strip, by = True, True, "" if lies else " by an edge alone"
+        up, down = n[:, Y] > 0.0, n[:, Y] < 0.0
+    elif alone:
+        # Read each face as far past its edges as a contact may be off it, so that a part just
+        # past the edge of the face it is meant to lie on meets that edge. With no face that looks
+        # up or down in that reach (an upright edge), the edge it meets is the whole support.
+        _, n, corners = read(piece.touch)
+        up, down = n[:, Y] > BEARING_WALL_COSINE, n[:, Y] < -BEARING_WALL_COSINE
+        if up.any() or down.any():
+            n, corners = (g[up if up.any() else down] for g in (n, corners))
+        by = " by an edge alone"
+    if not len(n):
+        return Entry(REST, part.name, "na", note="no point of it lies over a face of its host it "
+                     "touches (it meets the host only past the faces' edges)")
+    if line:
+        # A support polygon with no width. Its normals are not averaged (at a host's edge the top
+        # and the side both touch, and their mean lies on the 45 degree line): a face that looks
+        # up bears it, else one that looks down hangs it.
+        resting = bool(up.any() or not down.any())
+    else:
+        resting = float((area * n[:, Y]).sum()) > 0.0  # the patch's mean normal
+    pts = (corners if by else corners[n[:, Y] > 0 if resting else n[:, Y] < 0]).reshape(-1, 3)
+    pts = pts[~np.isnan(pts).any(axis=1)]
     try:
         com = geom.centre_of_mass(part.tris)
     except ValueError:
         return Entry(REST, part.name, "unmeasured", note="not a closed solid, no centre of mass")
+    hull = hull_2d(pts[:, [0, 2]])
+    if strip and depth_in(hull, com[[0, 2]]) >= piece.noise:
+        return sideways
+    if by and depth_in(hull, com[[0, 2]]) >= piece.noise:  # an edge reading never passes
+        return Entry(REST, part.name, "na", note="it meets its host by edges alone, on both sides "
+                     "of its centre of mass: no face of the host lies under it or over it")
     return Entry(REST, part.name, "ready", plan={
-        "hosts": tuple(h.name for h in hosts), "pts": pts, "hull": hull_2d(pts[:, [0, 2]]),
-        "com": com, "resting": resting})
+        "hosts": tuple(h.name for h in hosts), "pts": pts, "hull": hull, "com": com,
+        "resting": resting, "by": by})
 
 
 def _rest(piece: _Piece, part: PartMesh, entry: Entry) -> Entry:
@@ -426,18 +874,19 @@ def _rest(piece: _Piece, part: PartMesh, entry: Entry) -> Entry:
     named = ", ".join(hosts)
     depth = depth_in(hull, com[[0, 2]])
     verb, how = ("rests", "tips off") if resting else ("hangs", "swings off")
-    why = None
+    why, rule = None, TIPS if resting else SWINGS
     if depth < piece.noise:
         shown = "outside" if depth < 0 else "on the edge of"
-        gap = abs(depth) * piece.mm if math.isfinite(depth) else 0.0
-        why = (f"{verb} on {named}, and its centre of mass is {shown} the patch's outline "
-               f"{gap:.2f} mm (it must lie inside)")
+        gap = abs(depth) * piece.mm
+        why = (f"{verb} on {named}{plan['by']}, and its centre of mass is {shown} the patch's "
+               f"outline {gap:.2f} mm (it must lie inside)")
     elif not resting and com[Y] > float(pts[:, Y].min()):
+        rule = ABOVE
         why = (f"hangs from {named}, and its centre of mass is above the patch's lowest point "
                f"by {(com[Y] - pts[:, Y].min()) * piece.mm:.2f} mm")
     if why is None:
         return Entry(REST, part.name, "pass", plan=plan)
-    return Entry(REST, part.name, "fail", Finding(NAME, piece.item(part, how, named), why),
+    return Entry(REST, part.name, "fail", Finding(NAME, piece.item(part, how, named), why, rule),
                  plan=plan)
 
 
@@ -527,7 +976,7 @@ def _engage(piece: _Piece, part: PartMesh, entry: Entry) -> Entry:
     item = piece.item(part, "engages", f"{host.name} {engaged * piece.mm:.1f} mm")
     why = (f"sits {engaged * piece.mm:.2f} mm along its axis inside {host.name}; its shank "
            f"diameter is {2 * radius * piece.mm:.2f} mm, so it needs {need * piece.mm:.2f} mm")
-    return Entry(FASTENER, part.name, "fail", Finding(NAME, item, why), plan=plan)
+    return Entry(FASTENER, part.name, "fail", Finding(NAME, item, why, FASTENER), plan=plan)
 
 
 def _rays_meet(points: np.ndarray, tris: np.ndarray) -> np.ndarray:
@@ -690,7 +1139,7 @@ def _contact_direction(touch: _Touch) -> np.ndarray | None:
 def _seat_face(piece: _Piece, part: PartMesh, host: PartMesh, seat_faces: np.ndarray,
                rule: str) -> tuple[np.ndarray, float, np.ndarray] | Entry:
     """The seat of one part on its host, for rule 3: (the contact direction, the seat's offset
-    along it, the seat faces), or the `rule` entry that says why the part has no seat.
+    along it, the rows of its seat faces), or the `rule` entry that says why the part has no seat.
 
     The contact direction is `_contact_direction`'s, from the part's contact points (`_touch`).
     It says which of the part's contact faces bear: those within 45 degrees of it
@@ -732,7 +1181,7 @@ def _seat_face(piece: _Piece, part: PartMesh, host: PartMesh, seat_faces: np.nda
     flat = square & (np.abs(faces @ n - offset) <= piece.touch).all(axis=1)
     if not flat.any():
         return Entry(rule, part.name, "na", note="no face of it lies in the contact plane")
-    return n, offset, faces[flat]
+    return n, offset, np.flatnonzero(seat_faces)[flat]
 
 
 def _bearing_surface(piece: _Piece, host: PartMesh, touch: _Touch, n: np.ndarray) -> np.ndarray:
@@ -791,7 +1240,8 @@ def _seat_plan(piece: _Piece, part: PartMesh, host: PartMesh, seat_faces: np.nda
     got = _seat_face(piece, part, host, seat_faces, SEAT)
     if isinstance(got, Entry):
         return got
-    n, _, seat = got
+    n, _, rows = got
+    seat = part.tris[rows]
     lit = _bearing_surface(piece, host, _touch(piece, part, host), n)
     if not lit.any():
         return Entry(SEAT, part.name, "na", note="its host has no face in the contact plane")
@@ -806,7 +1256,8 @@ def _seat_plan(piece: _Piece, part: PartMesh, host: PartMesh, seat_faces: np.nda
     level = outline.reshape(-1, 3) @ up
     reach = piece.touch + piece.noise
     return Entry(SEAT, part.name, "ready", plan={
-        "host": host, "normal": n, "u": u, "v": v, "seat": seat, "patch": outline, "frame": frame,
+        "host": host, "normal": n, "u": u, "v": v, "seat": seat, "rows": rows, "patch": outline,
+        "bears": np.flatnonzero(lit), "frame": frame,
         "lo": lo, "hi": hi, "deep": deep, "up": up,
         "band": (float(level.min()) - reach, float(level.max()) + reach)})
 
@@ -839,29 +1290,16 @@ def _seat(piece: _Piece, part: PartMesh, entry: Entry) -> Entry:
         flat2 = np.stack([u, v], axis=1)
         hole = _rays_meet(counted[off] @ flat2, outline @ flat2).all(axis=1)
         over = float(dist[off][~hole].max()) if (~hole).any() else 0.0
+    if over > piece.noise and (fit := piece.fit(part, host)) is not None and fit.seated(
+            plan["rows"], plan["bears"], n):
+        over = 0.0  # the rounds the facets stand for do not overhang
     if not over > piece.noise:
         return Entry(SEAT, part.name, "pass", plan=plan)
     why = (f"its seat face on {host.name} reaches at least {over * piece.mm:.2f} mm past the "
            f"surface it bears on, in the contact plane (read over that surface's extent, padded by "
            f"the contact length)")
     return Entry(SEAT, part.name, "fail", Finding(NAME, piece.item(part, "overhangs", host.name),
-                                                  why), plan=plan)
-
-
-def _penetration(piece: _Piece, host: PartMesh, touch: _Touch, n: np.ndarray) -> float:
-    """How far a part has gone into its host, from its points inside it: the shortest move that
-    takes them all out (the penetration depth of collision detection), over the moves along the
-    contact direction `n` and along crossings' 13 directions both ways (`geom.DEPTH_DIRECTIONS`,
-    the same stand-in for every direction). Along each, the way out is the furthest any point must
-    go to leave the host (`geom.exits`). So a fret sunk into a board's top and hanging over its
-    end reads its depth below the top, not its run along the board."""
-    ways = np.vstack([-n, geom.DEPTH_WAYS])
-    pts, into = touch.pts[touch.held], touch.into[touch.held]
-    # A point inside the host by no more than float noise lies on its surface, and it leaves at
-    # once along a way out through the face it lies on (one that looks out of the host there).
-    leaves = (touch.depth[touch.held] <= piece.noise)[:, None] & (-into @ ways.T > 0.0)
-    reach = max(2.0 * float(touch.depth[touch.held].max()), piece.touch)
-    return geom.shortest_exit([geom.Exit(host.tris, pts, ways, leaves)], reach)
+                                                  why, SEAT), plan=plan)
 
 
 def _sink_plan(piece: _Piece, part: PartMesh, host: PartMesh) -> Entry:
@@ -869,7 +1307,7 @@ def _sink_plan(piece: _Piece, part: PartMesh, host: PartMesh) -> Entry:
 
     The part's contact points (`_touch`, rule 3's) say where it has gone into its host: those
     inside its solid. Its depth is their penetration depth
-    (`_penetration`): Baraff's separation (eq. 9-1) is read along a contact normal, and the
+    (`_contact.exit_as_drawn`): Baraff's separation (eq. 9-1) is read along a contact normal, and the
     shortest way out is the one along the normal of the face the part went in by, so a fret on a
     board's top that hangs over the board's end is as deep as it lies under the top, and a heel
     pushed into a pocket's end wall as deep as it lies past that wall. 0 when no point is inside.
@@ -889,7 +1327,11 @@ def _sink_plan(piece: _Piece, part: PartMesh, host: PartMesh) -> Entry:
         return Entry(SINK, part.name, "na", note="its contact points look opposite ways, it is "
                      "held between surfaces")
     if touch.held.any():
-        depth = level = _penetration(piece, host, touch, n)
+        held = touch.held
+        depth = level = exit_as_drawn(host.tris, touch.pts[held], touch.depth[held],
+                                      touch.into[held], n, piece.noise, piece.touch)
+        if depth > piece.touch and (fit := piece.fit(part, host)) is not None and fit.apart():
+            depth = level = 0.0  # the rounds the facets stand for share no space
     else:
         depth = 0.0
         level = float(touch.depth[touch.into @ n > BEARING_WALL_COSINE].max(initial=-np.inf))
@@ -911,7 +1353,7 @@ def _sinks(piece: _Piece, part: PartMesh, entry: Entry) -> Entry:
     why = (f"it sits {depth * piece.mm:.2f} mm inside {host.name} (the shortest move out of it); a "
            f"resting part lies on the host's surface, and a gap under "
            f"{piece.touch * piece.mm:.2f} mm (the contact length) is all it may sink")
-    return Entry(SINK, part.name, "fail", Finding(NAME, item, why), plan=plan)
+    return Entry(SINK, part.name, "fail", Finding(NAME, item, why, SINK), plan=plan)
 
 
 def _retainer_plans(piece: _Piece, part: PartMesh) -> list[Entry]:
@@ -935,10 +1377,10 @@ def _retain(piece: _Piece, part: PartMesh, entry: Entry) -> Entry:
     gap = geom.surface_gap(a, b, piece.noise)
     if gap <= piece.noise:
         return Entry(RETAINER, part.name, "pass", plan=entry.plan)
-    size = float(np.linalg.norm(np.maximum(part.hi, held.hi) - np.minimum(part.lo, held.lo)))
-    gap = geom.surface_gap(a, b, max(piece.touch, size))
+    gap = geom.nearest_gap(a, b, piece.touch)
     why = f"{gap * piece.mm:.2f} mm from {name}, which it retains (it must touch)"
-    return Entry(RETAINER, part.name, "fail", Finding(NAME, piece.item(part, "off", name), why),
+    return Entry(RETAINER, part.name, "fail", Finding(NAME, piece.item(part, "off", name), why,
+                                                      RETAINER),
                  plan=entry.plan)
 
 
@@ -975,11 +1417,11 @@ def _bridge_plans(piece: _Piece, part: PartMesh) -> list[Entry]:
     entries = [Entry(SEAT, part.name, "na", note="rests on several supports: no single surface "
                      "holds its whole seat")]
     supports = piece.supports_of(part)
-    patches: list[np.ndarray | None] = []
+    patches: list[tuple[np.ndarray, np.ndarray] | None] = []
     lost: list[str | None] = []
     for s in supports:
         try:
-            patches.append(_contact(piece, part, s)[1])
+            patches.append(_contact(piece, part, s))
             lost.append(None)
         except Unmeasurable as err:
             patches.append(None)
@@ -991,12 +1433,12 @@ def _bridge_plans(piece: _Piece, part: PartMesh) -> list[Entry]:
                              "bond, not gravity, holds it"))
     elif lost_notes:
         entries.append(Entry(REST, part.name, "unmeasured", note=lost_notes[0]))
-    elif not any(patch.any() for patch in patches):
+    elif not any(theirs.any() for _, theirs in patches):
         entries.append(Entry(REST, part.name, "na", note="no face of it bears on its supports "
                              "(floaters reports a part off its support)"))
     else:
-        ht = np.concatenate([s.tris[patch] for s, patch in zip(supports, patches) if patch.any()])
-        entries.append(_rest_plan(piece, part, supports, ht))
+        entries.append(_rest_plan(piece, part, supports, [
+            (s, mine, theirs) for s, (mine, theirs) in zip(supports, patches) if theirs.any()]))
     entries += [_sink_entry(piece, part, s, note) for s, note in zip(supports, lost)]
     return entries
 
@@ -1016,6 +1458,11 @@ def _plan_part(piece: _Piece, part: PartMesh) -> list[Entry]:
             seat_faces = patch = None
             lost = (f"no seat thickness (the first part is the part, the second its host "
                     f"{host.name}): {err}")
+        clamp = clamps_of(piece, part) if lost is None and patch.any() else None
+        if clamp:
+            clamped = (f"clamped between {clamp[0].name} and {clamp[1].name}, whose contact "
+                       f"patches overlap {clamp[2] * piece.mm ** 2:.2f} mm2 along the clamp's "
+                       f"axis: the clamp is judged in place of rules 1 and 3")
         if not fastener:
             if piece.bonded(part):
                 entries.append(Entry(REST, part.name, "na", note="its parts-list row is held "
@@ -1025,13 +1472,17 @@ def _plan_part(piece: _Piece, part: PartMesh) -> list[Entry]:
                                      "carries each part, not gravity"))
             elif lost:
                 entries.append(Entry(REST, part.name, "unmeasured", note=lost))
+            elif clamp:
+                entries.append(Entry(REST, part.name, "na", note=clamped))
             elif patch.any():
-                entries.append(_rest_plan(piece, part, (host,), host.tris[patch]))
+                entries.append(_rest_plan(piece, part, (host,), [(host, seat_faces, patch)]))
         if piece.rigged and piece.bones(part) != piece.bones(host):
             entries.append(Entry(SEAT, part.name, "na", note="a joint carries it: its bones "
                                  "differ from its host's"))
         elif lost:
             entries.append(Entry(SEAT, part.name, "unmeasured", note=lost))
+        elif clamp:
+            entries.append(Entry(SEAT, part.name, "na", note=clamped))
         elif patch.any():
             entries.append(_seat_plan(piece, part, host, seat_faces))
         if lost is None and not patch.any():
@@ -1088,18 +1539,42 @@ def _margin(touch: float, room: float, share: float = 0.5) -> float:
     return min(CALIBRATION_FAIL * touch, share * room)
 
 
+def _speaks(rule: str, entry: Entry) -> bool:
+    """Whether a `ready` entry is judged by this rule of the gate's (`RULES`)."""
+    if entry.rule == REST:
+        return rule == TIPS if entry.plan["resting"] else rule in (SWINGS, ABOVE)
+    return entry.rule == rule
+
+
+def _weighted(piece: _Piece, part: PartMesh, entry: Entry) -> np.ndarray:
+    """A hanging part with a cube of twice its volume added to it, straight over its centre of mass
+    and clear over its hosts: its contact stays, and its centre of mass rises above its patch."""
+    com, low = entry.plan["com"], float(entry.plan["pts"][:, Y].min())
+    half = 0.5 * (2.0 * abs(geom.signed_volume(part.tris))) ** (1.0 / 3.0)
+    top = max(float(piece.by_name[name].hi[Y]) for name in entry.plan["hosts"])
+    # at least as far over the patch as the part's own centre lies under it: twice the volume wins
+    base = max(top + pieces.DUMMY_SIDE * piece.touch, 2.0 * low - float(com[Y]))
+    centre = np.array([com[0], base + half, com[2]])
+    return np.concatenate([part.tris, pieces.box_mesh(centre - half, centre + half)])
+
+
 def _moves(piece: _Piece, part: PartMesh, entry: Entry) -> list[np.ndarray]:
     """Displacements to try on a part, most likely first, read from the entry's geometry."""
     touch = piece.touch
     plan = entry.plan
     out: list[np.ndarray] = []
     if entry.rule == REST:
-        hull, com = plan["hull"], plan["com"]
+        # past the hosts' own extent, then settled onto them: a crowned part's patch slides with
+        # it over a flat host, and a slide past the patch's edge alone would tip nothing
+        host = np.concatenate([piece.by_name[name].tris for name in plan["hosts"]])
+        reach_of = host.reshape(-1, 3)[:, [0, 2]]
         for d2 in ([1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]):
             d = np.array([d2[0], 0.0, d2[1]])
-            reach = float((hull @ np.array(d2)).max() - com[[0, 2]] @ np.array(d2))
+            reach = float((reach_of @ np.array(d2)).max() - plan["com"][[0, 2]] @ np.array(d2))
             half = 0.5 * float(np.ptp(part.tris.reshape(-1, 3) @ d))
-            out.append(d * (reach + _margin(touch, half)))
+            move = settle(part.tris, host, d * (reach + _margin(touch, half)), plan["resting"])
+            if move is not None:
+                out.append(move)
     elif entry.rule == FASTENER:
         # clear of the host along the axis, so that nothing of the shank is surrounded
         axis, point = plan["axis"], plan["point"]
@@ -1164,22 +1639,154 @@ def _unit(ctx: SceneCtx, view: PieceView, piece: _Piece, rule: str,
     The sink rule is planted on the smallest part whose push can be deeper than the contact length
     (`_sink_push`); failing that, on the part with the deepest push, which the gate then reports
     blind. A part whose plan has no finite `level` (no contact normal lies within 45 degrees of
-    its contact direction) is not planted: its push would be infinite."""
+    its contact direction) is not pushed: its push would be infinite. With no other part to push, the
+    unit holds the dummy alone."""
     ready = [(part, entry) for part, entries in planned for entry in entries
-             if entry.rule == rule and entry.status == "ready"
-             and (rule != SINK or np.isfinite(entry.plan["level"]))]
-    if rule == SINK and ready:
-        deep = [pe for pe in ready if _sink_push(piece, pe[1].plan) > piece.touch]
-        ready = deep or [max(ready, key=lambda pe: _sink_push(piece, pe[1].plan))]
+             if entry.status == "ready" and _speaks(rule, entry)]
     if not ready:
         return None
+    if rule == SINK:
+        pushed = [pe for pe in ready if np.isfinite(pe[1].plan["level"])]
+        deep = [pe for pe in pushed if _sink_push(piece, pe[1].plan) > piece.touch]
+        ready = deep or [max(pushed or ready, key=lambda pe: _sink_push(piece, pe[1].plan))]
     part, entry = ready[0]
+    if rule == ABOVE:
+        planted = [_weighted(piece, part, entry)]
+    elif rule == SINK and not np.isfinite(entry.plan["level"]):
+        planted = []
+    else:
+        moves = _moves(piece, part, entry)
+        if rule == RETAINER:
+            moves = [m for m in moves if _unclamps(ctx, view, piece, part, entry.plan["held"], m)]
+        planted = [part.tris + move for move in moves]
     item = _fault_item(piece, part, entry)
     geometry = {p.name: p.tris for p in view.parts}
     return PlantUnit(item, tuple(
         Plant(f"{rule}: {item}", item,
-              pieces.with_geometry(ctx, view, geometry | {part.name: part.tris + move}))
-        for move in _moves(piece, part, entry)))
+              pieces.with_geometry(ctx, view, geometry | {part.name: tris}),
+              rule=rule)
+        for tris in planted), dummy=_dummy(ctx, view, piece, entry, rule))
+
+
+def _dummy(ctx: SceneCtx, view: PieceView, piece: _Piece, entry: Entry, rule: str) -> Plant:
+    """The fault of `rule` on boxes added beside the piece, in contact lengths, so that
+    it is a fault whatever the real part's seat is like. A hanging part gets a hanging dummy, and a
+    part with several supports one with two."""
+    fault, side = CALIBRATION_FAIL * piece.touch, pieces.DUMMY_SIDE * piece.touch
+    hosts, over = 1, None
+    facts: dict = {}
+    if rule == ABOVE:  # a plate under the slab, and clear over the slab a block of three times it
+        slab, block = (0.0, side, 3 * side, side), (side, 0.0, side, side)
+        over = (side, 3 * side, side, 3 * side)
+    elif rule in (TIPS, SWINGS):  # its centre of mass lies `fault` past the edge of what holds it
+        hosts = min(len(entry.plan["hosts"]), 2)
+        slab, block = (0.0, 0.0, 3 * side, side), (2 * side + fault, side, 2 * side, side)
+        if hosts == 2:  # it reaches back over both slabs
+            block = (0.5 * side + fault, side, 5 * side, side)
+        if rule == SWINGS:
+            slab, block = (slab[0], side, *slab[2:]), (block[0], 0.0, *block[2:])
+    elif rule == FASTENER:  # a pin that stands clear of its host, on its axis
+        slab, block = (0.0, 0.0, 3 * side, side), (side, side + fault, side, 3 * side)
+        facts = {"fastener": True}
+    elif rule == SEAT:  # it reaches `fault` past the host's edge
+        slab, block = (0.0, 0.0, 3 * side, side), (side, side, 2 * side + fault, side)
+    elif rule == RETAINER:
+        slab, block = (0.0, 0.0, side, side), (side + fault, 0.0, side, side)
+    else:
+        # The item names the depth to a tenth of a millimetre: a whole number of tenths, so that
+        # rounding cannot part the plant's item from the finding's.
+        fault = math.ceil(fault * piece.mm * 10.0) / 10.0 / piece.mm
+        side = pieces.DUMMY_SIDE * fault
+        slab, block = (0.0, 0.0, 3 * side, side), (side, side - fault, side, side)
+    name, *others = pieces.dummy_names(view, "part", "host", "host_2")
+    host, second = others
+    lo = pieces.beside(view, side)
+
+    def mesh(x: float, y: float, wide: float, high: float) -> np.ndarray:
+        at = lo + np.array([x, y, 0.0])
+        return pieces.box_mesh(at, at + np.array([wide, high, side]))
+
+    meshes = {host: mesh(*slab), name: mesh(*block)}
+    if over is not None:
+        meshes[name] = np.concatenate([meshes[name], mesh(*over)])
+    if hosts == 2:  # the slab in two, with a gap between
+        x, y, wide, high = slab
+        third = wide / 3.0
+        meshes[host] = mesh(x, y, third, high)
+        meshes[second] = mesh(x + 2 * third, y, third, high)
+        facts = {"rests_on": (host, second)}
+    elif rule != RETAINER:
+        facts["on"] = host
+    else:
+        facts["retains"] = (host,)
+    held = f"{host}, {second}" if hosts == 2 else host
+    item = {
+        TIPS: lambda: f"tips off {held}",
+        SWINGS: lambda: f"swings off {held}",
+        ABOVE: lambda: f"swings off {held}",
+        FASTENER: lambda: f"engages {host} 0.0 mm",
+        SEAT: lambda: f"overhangs {host}",
+        RETAINER: lambda: f"off {host}",
+        SINK: lambda: f"sinks into {host} {fault * piece.mm:.1f} mm",
+    }[rule]()
+    item = f"{item_of(view, name)} {item}"
+    return Plant(f"dummy, {rule}: {item}", item,
+                 pieces.with_dummy(ctx, view, meshes, {name: facts}), rule=rule)
+
+
+def _left_out(view: PieceView, entries: list[Entry]) -> list[tuple[str, str, str, bool]]:
+    """(rule, reason, the piece and its parts, whether data is missing) for each rule and reason that
+    leaves parts of the piece unjudged. The coverage lines and the not-applicable units both read
+    it, so the gate prints one line for the two."""
+    by_note: dict[tuple[str, str, bool], set[str]] = {}
+    for e in entries:
+        if e.status in ("na", "unmeasured"):
+            by_note.setdefault((e.rule, e.note, e.status == "unmeasured"), set()).add(e.part)
+    out = [(rule, f"{note}; {rule} rule", f"{view.key} {', '.join(sorted(names))}", lost)
+           for (rule, note, lost), names in sorted(by_note.items())]
+    return out + [(rule, f"{why}; {rule} rule", view.key, False)
+                  for rule, why in NOT_APPLICABLE.items()
+                  if not any(e.rule == rule for e in entries)]
+
+
+def _idle_units(pieces_planned: list[tuple[PieceView, list[Entry]]], named: Collection[str]
+                ) -> list[PlantUnit]:
+    """A not-applicable unit for each rule in `RULES` that no part of the scene is judged by. The
+    reasons are the ones `coverage` prints; where it prints none, the scene has no such part."""
+    units = []
+    for judge, rules in ((REST, (TIPS, SWINGS, ABOVE)), *((r, (r,)) for r in _JUDGE if r != REST)):
+        rules = tuple(rule for rule in rules if rule not in named)
+        if not rules:
+            continue
+        said = [row for view, entries in pieces_planned for row in _left_out(view, entries)
+                if row[0] == judge]
+        idle = [(why, item) for _, why, item, lost in said if not lost]
+        label = ", ".join(f"{rule} rule" for rule in rules)
+        if any(e.rule == judge and e.status == "ready" for _, es in pieces_planned for e in es):
+            # rule 1 judges a part, and none that this rule speaks for
+            idle = [("no part it judges rests on its host" if TIPS in rules
+                     else "no part it judges hangs from its host", label)]
+        elif not idle:
+            idle = [(f"the {judge} rule can be read on no part" if said else NO_HOST[judge], label)]
+        units += [PlantUnit(item, (), not_applicable=why, rules=rules) for why, item in idle]
+    return units
+
+
+def _unclamps(ctx: SceneCtx, view: PieceView, piece: _Piece, retainer: PartMesh, held: str,
+              move: np.ndarray) -> bool:
+    """Whether a retainer's plant move frees the part it retains: when the retainer clamps that
+    part as built (`clamps_of`), the moved copy must not, so that the plain rules judge the part
+    again. A move that leaves the clamp in place is no plant, and a retainer whose every move
+    does leaves its unit the dummy alone. A retainer that clamps nothing keeps every move."""
+    clamp = clamps_of(piece, piece.by_name[held])
+    if clamp is None or clamp[1].name != retainer.name:
+        return True
+    moved = dataclasses.replace(view, parts=tuple(
+        dataclasses.replace(p, tris=p.tris + move) if p.name == retainer.name else p
+        for p in view.parts))
+    after = _Piece(ctx, moved)
+    clamp = clamps_of(after, after.by_name[held])
+    return clamp is None or clamp[1].name != retainer.name
 
 
 # --- the check ------------------------------------------------------------------------------
@@ -1188,9 +1795,23 @@ NOT_APPLICABLE = {
     FASTENER: "no part is a fastener",
     RETAINER: "no part retains another",
 }
+# Why a rule left no part out and judged none either.
+NO_HOST = {
+    REST: "no part but a fastener has a host",
+    SEAT: "no part has a host",
+    SINK: "no part but a fastener has a host",
+}
 
 
 _Planned = tuple[_Piece, list[tuple[PartMesh, list[Entry]]]]
+
+
+def _piece_memo(table: str, ctx: SceneCtx, view: PieceView, compute):
+    """`compute()` once per gate run for the piece's inputs (`view_identity`) and the style's
+    crease angle and units, the only parts of the scene a `_Piece` reads."""
+    key, hold = view_identity(view)
+    return memo.cached(table, (key, ctx.style.crease_deg, ctx.style.units_per_metre), compute,
+                       hold=hold)
 
 
 class Bearing:
@@ -1199,6 +1820,7 @@ class Bearing:
     scope = "piece"
     principle = PRINCIPLE
     source = SOURCE
+    rules = RULES
 
     def __init__(self) -> None:
         self._seen: tuple[SceneCtx, dict[str, list[Entry]]] | None = None
@@ -1207,27 +1829,35 @@ class Bearing:
     def _plans(self, ctx: SceneCtx) -> dict[str, _Planned]:
         """Every solid part's plan (`_plan_part`), per piece in `view.parts` order, kept for the
         scene it was made for. The real run and the plants both read it, so a part is planned
-        once. No judge changes an entry or its plan, so the one plan serves both."""
+        once. No judge changes an entry or its plan, so the one plan serves both. A piece reads
+        only its view and the style's crease and units, so it is planned once per gate run for
+        the same inputs (`_piece_memo`): coverage's planted copy of the scene reuses it."""
         if self._kept is None or self._kept[0] is not ctx:
             plans: dict[str, _Planned] = {}
             for view in pieces.contact_pieces(ctx, self.kinds):
-                piece = _Piece(ctx, view)
-                plans[view.key] = (piece, [(p, _plan_part(piece, p)) for p in view.parts
-                                           if p.solid and len(p.tris)])
+                def plan(view: PieceView = view) -> _Planned:
+                    piece = _Piece(ctx, view)
+                    return (piece, [(p, _plan_part(piece, p)) for p in view.parts
+                                    if p.solid and len(p.tris)])
+                plans[view.key] = _piece_memo("bearing.plans", ctx, view, plan)
             self._kept = (ctx, plans)
         return self._kept[1]
 
     def _entries(self, ctx: SceneCtx) -> dict[str, list[Entry]]:
-        """Every entry of every piece, kept for the scene it was made for."""
+        """Every entry of every piece, kept for the scene it was made for, and once per gate run
+        for the same piece inputs (`_piece_memo`)."""
         if self._seen is None or self._seen[0] is not ctx:
+            planned = self._plans(ctx)
             self._seen = (ctx, {
-                key: [_JUDGE[e.rule](piece, part, e) if e.status == "ready" else e
-                      for part, planned in parts for e in planned]
-                for key, (piece, parts) in self._plans(ctx).items()})
+                view.key: _piece_memo("bearing.entries", ctx, view, lambda piece=planned[
+                    view.key][0], parts=planned[view.key][1]: [
+                        _JUDGE[e.rule](piece, part, e) if e.status == "ready" else e
+                        for part, plan in parts for e in plan])
+                for view in pieces.contact_pieces(ctx, self.kinds)})
         return self._seen[1]
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
-        units = []
+        units: list[PlantUnit] = []
         for view in pieces.contact_pieces(ctx, self.kinds):
             piece, parts = self._plans(ctx)[view.key]
             planned = sorted(parts, key=lambda pe: _size(pe[0]))
@@ -1239,10 +1869,12 @@ class Bearing:
                     units.append(unit)
                 # a bridging part adds its own rest and sink units; any other rule is planted on
                 # it only when no other part carries the rule
-                if bridging and (rule in (REST, SINK) or unit is None) and (
+                if bridging and (rule in (TIPS, SWINGS, ABOVE, SINK) or unit is None) and (
                         extra := _unit(ctx, view, piece, rule, bridging)):
                     units.append(extra)
-        return units
+        measured = [(view, [e for _, entries in self._plans(ctx)[view.key][1] for e in entries])
+                    for view in pieces.contact_pieces(ctx, self.kinds)]
+        return units + (_idle_units(measured, {u.rule for u in units}) if measured else [])
 
     def measured(self, ctx: SceneCtx) -> set[str]:
         """Every part with a verdict under some rule: a rule that is not applicable or could
@@ -1271,16 +1903,7 @@ class Bearing:
         lines += pieces.unviewed(ctx, NAME, self.kinds)
         for view in pieces.contact_pieces(ctx, self.kinds):
             entries = self._entries(ctx)[view.key]
-            by_note: dict[tuple[str, str, bool], list[str]] = {}
-            for e in entries:
-                if e.status in ("na", "unmeasured"):
-                    by_note.setdefault((e.rule, e.note, e.status == "unmeasured"), []
-                                       ).append(e.part)
-            for (rule, note, lost), names in sorted(by_note.items()):
-                text = (f"{NAME}: {'skipped' if lost else 'not applicable'} ({note}; {rule} rule): "
-                        f"{view.key} {', '.join(sorted(set(names)))}")
+            for _, why, item, lost in _left_out(view, entries):
+                text = f"{NAME}: {'skipped' if lost else 'not applicable'} ({why}): {item}"
                 lines.append(Unmeasured(text) if lost else text)
-            for rule, why in NOT_APPLICABLE.items():
-                if not any(e.rule == rule for e in entries):
-                    lines.append(f"{NAME}: not applicable ({why}; {rule} rule): {view.key}")
         return lines

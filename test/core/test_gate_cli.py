@@ -54,12 +54,15 @@ def test_checks_is_optional_and_means_every_check(tmp_path, capsys):
 
 
 def test_allowlist_lets_a_finding_through_with_its_reason(tmp_path, capsys):
+    """The finding does not fail the run. It is the scene's one reach target, so no plant was tried:
+    the run says that and is partial, not a pass."""
     save_scene(make_ctx(at=(1.2, 0.0, 0.0)), tmp_path / "far")
     allow = tmp_path / "proof.allow"
     allow.write_text("reach | * -> kit:Plate.top_R | the plate is out of reach on purpose\n")
-    assert gate.main([str(tmp_path / "far"), "--checks", "reach", "--allow", str(allow)]) == 0
+    assert gate.main([str(tmp_path / "far"), "--checks", "reach", "--allow", str(allow)]) == 1
     out, err = capsys.readouterr()
-    assert out == "passed\n"
+    assert out == "partial\n"
+    assert "reach: self-test not run (every part it could plant on already has an allowed" in err
     assert "(reason: the plate is out of reach on purpose)" in err
 
 

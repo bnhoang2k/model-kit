@@ -41,6 +41,7 @@ from model_kit.core.scene import SceneCtx
 NAME = "markings"
 SOLID = FINISHES[0]
 DECAL = "decal"
+SOLID_MARK, SOLID_ROW = "solid marking", "decal of a solid row"  # its rules
 
 PRINCIPLE = ("A print, a paint film, an inlay or a screen image changes the colour of a surface "
              "and is not an object, because ink and paint films are microns thick and an inlay "
@@ -83,7 +84,7 @@ def _rule1(view: PieceView, judge: _Judge, only: Collection[str] | None):
         if finish != SOLID and record.shape != DECAL and (only is None or item in only):
             yield Finding(NAME, item, f"row {record.listed!r} is a {finish}, so the part is "
                                       f"shape decal, not {record.shape!r}: build it as a decal "
-                                      f"on its host")
+                                      f"on its host", SOLID_MARK)
 
 
 def _rule2(view: PieceView, judge: _Judge, only: Collection[str] | None):
@@ -93,7 +94,7 @@ def _rule2(view: PieceView, judge: _Judge, only: Collection[str] | None):
             yield Finding(NAME, item, f"row {record.listed!r} says finish solid, but the part "
                                       f"is printed (role {record.role!r}, shape "
                                       f"{record.shape!r}): give the row the finish it is made with "
-                                      f"({', '.join(FINISHES[1:])})")
+                                      f"({', '.join(FINISHES[1:])})", SOLID_ROW)
 
 
 def _findings(view: PieceView, only: Collection[str] | None):
@@ -132,32 +133,36 @@ def _plant_units(ctx: SceneCtx, view: PieceView) -> list[PlantUnit]:
             return [
                 _unit(f"built solid: {record.name}", view, f"is a solid {finish}", record.name,
                       _with_record(ctx, view, record, dataclasses.replace(
-                          record, shape="box", form=None))),
+                          record, shape="box", form=None)), SOLID_MARK),
                 _unit(f"decal of a solid row: {record.name}", view, "decal of a solid row",
                       record.name, _with_record(ctx, view, record, record,
-                                                _with_finish(view, record.listed, SOLID)))]
+                                                _with_finish(view, record.listed, SOLID)), SOLID_ROW)]
     solids = [r for r in parts if r.shape != DECAL and judge.mesh[r.name].solid]
     if not solids:
-        return [PlantUnit(view.key, (), not_applicable="no solid part to plant a marking fault on")]
+        return [PlantUnit(view.key, (), not_applicable="no solid part to plant a marking fault on",
+                          rules=Markings.rules)]
     record = min(solids, key=lambda r: float(np.linalg.norm(judge.mesh[r.name].hi
                                                             - judge.mesh[r.name].lo)))
     return [
         _unit(f"made a print: {record.name}", view, "is a solid print", record.name,
-              _with_record(ctx, view, record, record, _with_finish(view, record.listed, "print"))),
+              _with_record(ctx, view, record, record, _with_finish(view, record.listed, "print")),
+              SOLID_MARK),
         _unit(f"made a decal: {record.name}", view, "decal of a solid row", record.name,
               _with_record(ctx, view, record, dataclasses.replace(record, role="decal"),
-                           _with_finish(view, record.listed, SOLID)))]
+                           _with_finish(view, record.listed, SOLID)), SOLID_ROW)]
 
 
-def _unit(label: str, view: PieceView, tail: str, part: str, ctx: SceneCtx) -> PlantUnit:
+def _unit(label: str, view: PieceView, tail: str, part: str, ctx: SceneCtx,
+          rule: str) -> PlantUnit:
     item = f"{item_of(view, part)} {tail}"
-    return PlantUnit(item, (Plant(f"{label}: {item}", item, ctx),))
+    return PlantUnit(item, (Plant(f"{label}: {item}", item, ctx, rule=rule),))
 
 
 class Markings:
     name = NAME
     kinds: frozenset[str] = frozenset({"assembly"})
     scope = "piece"
+    rules = (SOLID_MARK, SOLID_ROW)
     principle = PRINCIPLE
     source = SOURCE
 

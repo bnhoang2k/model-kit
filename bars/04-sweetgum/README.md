@@ -28,19 +28,16 @@ Triangle counts and grow times are report-only: no target, no pass or fail.
 
 | Piece | Grown as | Years | Triangles | Grow time | Leaves | Spread / height |
 | --- | --- | --- | --- | --- | --- | --- |
-| `Sweetgum` (the bar) | 3.87 m, seed 7, full | 6 | 48,794 | 8.4 s | 1,296 | 0.778 |
-| `Sweetgum_Lite` | 3.17 m, seed 6, lite | 5 | 14,580 | 3.6 s | 531 | 0.669 |
+| `Sweetgum` (the bar) | 3.87 m, seed 6, full | 6 | 76,992 | 15.1 s | 2,119 | 0.809 |
+| `Sweetgum_Lite` | 3.17 m, seed 6, lite | 5 | 16,676 | 7.4 s | 591 | 0.707 |
 
-Before the tubes took their resolution from the view (the fixed 12, 9, 7, 5, 4 sides per level;
-full / lite): 31,534 / 10,584 triangles. After: 48,490 / 14,580. After every kink that shows was
-rounded: 48,794 / 14,580. By part, now (before the view in brackets), `Sweetgum`:
-trunk and roots 5,844 (1,120), leaders 5,538 (2,832), branches 11,064 (6,770), twigs 9,142
-(4,582), shoots 1,654 (678), leaves 15,552 (15,552). `Sweetgum_Lite`: 916 (632), 1,068 (626),
-3,372 (2,890), 4,120 (2,210), 1,918 (1,040) and 3,186 (3,186).
+By part, in triangles, `Sweetgum`: trunk and roots 5,932, leaders 5,894, branches 13,626, twigs
+17,460, shoots 8,652, leaves 25,428. `Sweetgum_Lite`: 1,026, 1,816, 3,136, 3,828, 3,324 and
+3,546.
 
 Grow time is the wall time of `grow_buds` in the build (system Python, one run). `sweetgum.glb`
-is 409 kB with Draco. `Sweetgum` has 5 trunk and root limbs, 15 leaders, 52 branches, 49 twigs
-and 9 shoots; its crown base is at 0.27 of the height (reported; no cited range).
+is 607 kB with Draco. `Sweetgum` has 5 trunk and root limbs, 12 leaders, 57 branches, 92 twigs
+and 52 shoots; its crown base is at 0.20 of the height (reported; no cited range).
 
 Viewing distance, for the detail check:
 
@@ -81,10 +78,9 @@ beech and ash QSM medians [DM], other species, and their rows say so.
 The tube sides are not inputs. The rules file has no `tubes.sides` or `lite.tube_sides`: the mesh
 chooses a tube's sides and axis rings when it is cut, from the piece's `view.nearest_m`. A kink
 that would show is rounded by an arc that may take the whole of a band its neighbour does not
-need (the 50 degree bend on a `Sweetgum` branch limb, which half a band could not round), so the
-detail check is quiet and the bar has no pinned output. A bend whose bands leave no room for an
-arc wider than the tube would stay the skeleton's sharp crease, as a limb can turn sharply, and
-detail would judge it like any other edge; neither sweetgum piece has one.
+need, so the detail check is quiet and the bar has no pinned output. A bend whose bands leave no
+room for an arc wider than the tube would stay the skeleton's sharp crease where it does not show,
+as a limb can turn sharply; neither sweetgum piece has one.
 
 ## Ranges and the fit
 
@@ -100,9 +96,9 @@ to 4 at 3.87 m:
 
 | apical.control | seed 1 | seed 2 | seed 3 | seed 4 |
 | --- | --- | --- | --- | --- |
-| 0.48 | 0.722 | 0.546 | 0.593 | 0.853 (out) |
-| 0.50 | 0.790 | 0.722 | 0.786 | 0.677 |
-| 0.52 | 0.726 | 0.649 | 0.683 | 0.656 |
+| 0.48 | 0.722 | 0.777 | 0.593 | 0.884 (out) |
+| 0.50 | 0.813 | 0.794 | 0.828 | 0.771 |
+| 0.52 | 0.642 | 0.644 | 0.663 | 0.666 |
 
 0.50 passes on all four seeds with a scale of 0.76; 0.52 also passes but scales the tree by
 0.56, which shrinks each leaf to 56% of its cited size. So 0.50.
@@ -111,14 +107,14 @@ Held-out seeds 5 to 8 at 0.50 (spread / height):
 
 | Seed | Full, 3.87 m | Lite, 3.17 m |
 | --- | --- | --- |
-| 5 | 0.754 | 0.802 |
-| 6 | 0.802 | 0.669 |
-| 7 | 0.778 | 0.766 |
-| 8 | 0.903 (out) | 0.819 |
+| 5 | 0.915 (out) | 0.863 (out) |
+| 6 | 0.809 | 0.707 |
+| 7 | 0.766 | 0.802 |
+| 8 | 0.765 | 0.683 |
 
-Seed 8 full misses the band's top. Seeds 5 and 8 also grow a trunk whose ring dips 0.011 to
-0.029 units below the soil past its base, which `floor-organic` fails. That is a grower matter,
-not a species one, so the bar uses seeds 7 (full) and 6 (lite), which pass every check.
+Seed 5 misses the band's top at both sizes. The full trees of seeds 6, 7 and 8 pass every check.
+The bar uses seed 6, the first of them, for both sizes. The two are
+different trees: the full one grows 6 years and the lite one 5, with the coarser lite inputs.
 
 ## What the page camera shows
 

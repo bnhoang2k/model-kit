@@ -121,7 +121,7 @@ def test_a_part_with_no_triangles_is_still_an_exported_part():
 def test_the_part_plant_is_a_mesh_no_manifest_lists_and_is_caught():
     ctx = piece_ctx(post_on_base())
     check = Coverage([Floaters(), Topology()])
-    (unit,) = check.plants(ctx)
+    (unit,) = [u for u in check.plants(ctx) if u.candidates]
     (plant,) = unit.candidates
     assert plant.item.startswith("kit:")
     assert plant.ctx.pieces.keys() > ctx.pieces.keys()  # one more exported mesh
@@ -142,7 +142,8 @@ def test_no_geometry_means_no_exported_part():
     ctx = piece_ctx(post_on_base())
     bare = dataclasses.replace(ctx, pieces={})
     assert findings(bare, []) == []
-    (unit,) = Coverage([]).plants(bare)  # the check can still be shown to see a mesh
+    (unit,) = [u for u in Coverage([]).plants(bare) if u.candidates]
+    # the check can still be shown to see a mesh
     (plant,) = unit.candidates
     assert [f.item for f in Coverage([]).run(plant.ctx, only=plant.scope)] == [plant.item]
 

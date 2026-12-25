@@ -59,18 +59,21 @@ from model_kit.core.checks.lightmap_density import LightmapDensity
 from model_kit.core.checks.lightmap_overlap import LightmapOverlap
 from model_kit.core.checks.markings import Markings
 from model_kit.core.checks.markings_flush import MarkingsFlush
+from model_kit.core.checks.material_export import MaterialExport
 from model_kit.core.checks.mirror_exact import MirrorExact
 from model_kit.core.checks.mirror_pair import MirrorPair
 from model_kit.core.checks.must_touch import MustTouch
 from model_kit.core.checks.near_crease import NearCrease
 from model_kit.core.checks.no_fallback import NoFallback
 from model_kit.core.checks.overlap import Overlap
+from model_kit.core.checks.pattern_blank import PatternBlank
 from model_kit.core.checks.reach import Reach
 from model_kit.core.checks.receiver import Receiver
 from model_kit.core.checks.seam_jump import SeamJump
 from model_kit.core.checks.seat_fit import SeatFit
 from model_kit.core.checks.sides import Sides
 from model_kit.core.checks.solver_error import SolverError
+from model_kit.core.checks.standing import Standing
 from model_kit.core.checks.stress_poses import StressPoses
 from model_kit.core.checks.take_apart import TakeApart
 from model_kit.core.checks.topology import Topology
@@ -89,6 +92,7 @@ CHECKS: dict[str, Callable[[], Check]] = {
               MirrorExact,
               SeatFit,
               Clearance,
+              Standing,
               StressPoses,
               Markings,
               NearCrease,
@@ -102,6 +106,8 @@ CHECKS: dict[str, Callable[[], Check]] = {
               LightmapOverlap,
               LightmapDensity,
               SeamJump,
+              MaterialExport,
+              PatternBlank,
               Coverage)
 }
 

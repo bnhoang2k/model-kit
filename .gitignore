@@ -3,3 +3,6 @@ __pycache__/
 dist/
 bake.partial/
 bake.old/
+bars/*/compare/
+# web pictures a bake writes beside its .exr pictures; write them again with `model-kit bake-web`
+bars/*/scene/bake/*.png

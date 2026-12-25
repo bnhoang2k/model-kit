@@ -10,69 +10,187 @@
 <body>
 <canvas id="view"></canvas>
 <script type="module">
-// Renders each stage camera of a bake as three.js shows it, for `model-kit bake --compare`.
+// Renders each stage camera of a bake as three.js shows it on an opaque black page, for
+// `model-kit bake --compare`.
 // `window.renderCompare(config)` returns one RGBA PNG data URL per camera id, the area lights it
-// has no stand-in for, and how many of the bake's parts got a light map (`applied` of `baked`).
-//   config: {bake: url of bake.json, values: {layer: {color, strength}}, lights: [stage lights],
+// has no stand-in for, how many of the bake's parts got a light map (`applied` of `baked`), and
+// `edge_on`: per camera id, the meshes that stand in the camera's eye plane (`edgeOn`).
+//   config: {bake: url of bake.json, values: {layer: {color, strength, glow}}, lights: [stage lights],
 //            cameras: [{id, position, target, fov_deg, width, height}]}
 import * as THREE from 'three';
-import { STRENGTH_PER_THREE, applyBake, loadBake, loadBakeScene } from './bake-mixer.js';
+import { applyBake, glowParts, liveLights, loadBake, loadBakeScene } from './bake-mixer.js';
 
-// Each live stand-in is lit at the three.js intensity of its layer's Blender strength, by the
-// mixer's own factors (STRENGTH_PER_THREE: sun measured, point matched to 1%, spot and
-// hemisphere derived). An area light has no live stand-in here and is listed in `skipped`.
-const three = (kind, strength) => strength / STRENGTH_PER_THREE[kind];
+// How near a vertex stands to the camera's eye plane (the plane through the camera at right angles
+// to its view), as a share of its triangle's longest edge, for `edgeOn` to name the mesh.
+// The software renderer (ANGLE on SwiftShader, `CHROMIUM_ARGS` in compare.py) draws a triangle
+// wrongly when a vertex lies in that plane and the triangle reaches into the view. Measured with
+// about 12,000 software draws of a box and a panel, each compared with a reference draw (a GPU was
+// clean at every gap): wrong on every draw with a vertex within about 3e-6 of the plane, wrong on
+// some draws, with no smooth pattern, out to 3.55e-4 behind it and 2.8e-4 in front of it, and
+// never wrong at 1e-3 or more, on either side. The flip point scales with the size of the scene
+// and not with the camera's near or far, the picture's size or the field of view. The largest
+// gap seen, divided by the triangle's longest edge, was 1.9e-4, and nothing was wrong at five
+// times that. The bound below uses each triangle's own longest edge, while the measurement showed
+// the limit scaling with the whole scene, so a small triangle in a large scene is unmeasured and
+// may not be named.
+// CHOICE: 1e-3, five times the largest ratio seen. The measurement covers one renderer build and
+// one family of scenes, and the fault is hit or miss inside its range, so the margin is a
+// judgment, not a measured edge. It says where to look, never a pass or a fail.
+const EDGE_ON_RATIO = 1e-3;
 
-function liveLights(lights, values) {
-  const made = [];
-  const skipped = [];
-  for (const light of lights) {
-    const { color = [1, 1, 1], strength = 1 } = values[light.layer] || {};
-    const c = new THREE.Color().setRGB(color[0], color[1], color[2], THREE.LinearSRGBColorSpace);
-    const at = new THREE.Vector3(...light.position);
-    const aim = light.direction ? new THREE.Vector3(...light.direction) : null;
-    let one = null;
-    if (light.kind === 'sun') {
-      one = new THREE.DirectionalLight(c, three('sun', strength));
-    } else if (light.kind === 'point') {
-      one = new THREE.PointLight(c, three('point', strength), 0, 2);
-    } else if (light.kind === 'spot') {
-      one = new THREE.SpotLight(c, three('spot', strength), 0, THREE.MathUtils.degToRad(light.cone_deg), light.blend, 2);
-    } else if (light.kind === 'hemisphere') {
-      const black = new THREE.Color(0, 0, 0);
-      const sky = light.sky_ground === 'sky';
-      one = new THREE.HemisphereLight(sky ? c : black, sky ? black : c, three('hemisphere', strength));
-    } else {
-      skipped.push(light.id);
+// The names of the drawn meshes with a triangle that has (a) a vertex at most `EDGE_ON_RATIO`
+// times the triangle's longest edge from the camera's eye plane, in front of it or behind it, and
+// (b) a world-space bounding box that meets the camera's view (its frustum). A mesh is named by
+// `userData.name`, the kit's name with its `/` (GLTFLoader strips it from `name`). A mesh hidden
+// by itself or by an ancestor is skipped. Meshes are read at their rest positions: a skin, a
+// morph target, an instance matrix and a draw range all change what is drawn and are not read.
+function edgeOn(root, camera) {
+  root.updateMatrixWorld(true);
+  camera.updateMatrixWorld(true);
+  const frustum = new THREE.Frustum().setFromProjectionMatrix(
+    new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+  const names = new Set();
+  const view = new THREE.Matrix4();
+  const box = new THREE.Box3();
+  root.traverseVisible((object) => {
+    if (!object.isMesh) return;
+    const position = object.geometry.getAttribute('position');
+    if (!position) return;
+    view.multiplyMatrices(camera.matrixWorldInverse, object.matrixWorld);
+    const at = (k) => new THREE.Vector3(position.getX(k), position.getY(k), position.getZ(k));
+    const index = object.geometry.index;
+    const count = index ? index.count : position.count;
+    for (let t = 0; t + 2 < count; t += 3) {
+      const ids = [0, 1, 2].map((k) => (index ? index.getX(t + k) : t + k));
+      const points = ids.map((id) => at(id));
+      const seen = points.map((p) => p.clone().applyMatrix4(view));
+      const longest = Math.max(seen[0].distanceTo(seen[1]), seen[1].distanceTo(seen[2]),
+                               seen[2].distanceTo(seen[0]));
+      // z in camera space is minus the depth: the distance from the eye plane is its size
+      if (!seen.some((p) => Math.abs(p.z) <= EDGE_ON_RATIO * longest)) continue;
+      box.setFromPoints(points.map((p) => p.applyMatrix4(object.matrixWorld)));
+      if (frustum.intersectsBox(box)) {
+        names.add((object.userData && object.userData.name) || object.name);
+        break;
+      }
     }
-    if (!one) continue;
-    if (light.kind !== 'hemisphere') one.position.copy(at);
-    if (one.target) {
-      one.target.position.copy(at).add(aim);
-      made.push(one.target);
-    }
-    made.push(one);
-  }
-  return { made, skipped };
+  });
+  return [...names].sort();
 }
 
-window.renderCompare = async (config) => {
-  const canvas = document.getElementById('view');
-  // No background: a pixel the scene does not cover stays alpha 0, as Blender's transparent film
-  // leaves it, so the comparison measures only pixels both sides cover.
-  const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, preserveDrawingBuffer: true });
-  renderer.setClearColor(0x000000, 0);
+// The see-through materials (`transmission` above 0) under `root`.
+function seeThrough(root) {
+  const found = new Set();
+  root.traverse((object) => {
+    if (!object.isMesh) return;
+    for (const m of [object.material].flat()) if (m.transmission > 0) found.add(m);
+  });
+  return [...found];
+}
+
+// The four places in a pixel where `draw` looks when the renderer smooths no edges itself, in
+// pixels from the pixel's middle. They are the standard sample locations for four samples of the
+// Vulkan specification (its "Multisampling" section counts them from the pixel's corner in the
+// first row and column: 0.375, 0.125; 0.875, 0.375; 0.125, 0.625; 0.625, 0.875). WebGL's first row
+// is the bottom one, so y runs up here.
+const PLACES = [[-0.125, -0.375], [0.375, -0.125], [-0.375, 0.125], [0.125, 0.375]];
+
+/**
+ * The renderer that draws the pictures. With `smooth` the browser smooths the edges, as it does on
+ * a visitor's page. Without, `draw` smooths them: the software renderer's own smoothing lets a
+ * hidden layer close behind another (a cloth's back, 1.5 mm behind its front) show through at
+ * steep folds, and with the smoothing off it does not.
+ */
+function pageRenderer(canvas, smooth) {
+  const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: smooth });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.NoToneMapping;
+  return renderer;
+}
+
+// One picture of `root` as straight RGBA, 0 to 255, bottom row first, on a black page of `alpha`.
+// Where the renderer smooths no edges it is the plain mean of four draws, each moved to one of
+// `PLACES`. The mean is of the sRGB bytes, not of linear light, because the browser's own edge
+// smoothing takes it so: the bytes it averages are already sRGB. The picture keeps its size in
+// every draw, so what three.js takes from the size (the blur behind a rough see-through surface)
+// does not change.
+function draw(renderer, root, camera, alpha) {
+  const gl = renderer.getContext();
+  const { drawingBufferWidth: width, drawingBufferHeight: height } = gl;
+  const places = gl.getContextAttributes().antialias ? [[0, 0]] : PLACES;
+  const data = new Float32Array(width * height * 4);
+  const one = new Uint8Array(data.length);
+  renderer.setClearColor(0x000000, alpha);
+  for (const [x, y] of places) {
+    camera.setViewOffset(width, height, x, -y, width, height);
+    renderer.render(root, camera);
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, one);
+    for (let i = 0; i < data.length; i++) data[i] += one[i] / places.length;
+  }
+  camera.clearViewOffset();
+  return { width, height, data };
+}
+
+/**
+ * The camera's picture as a PNG data URL: the colour a visitor sees on an opaque black page, and
+ * in alpha how much of the pixel the scene covers (0 where the page is empty, as Blender's
+ * transparent film leaves it), so the comparison can leave the empty page out.
+ *
+ * It takes two pictures. On a page with a clear colour of alpha under 1, three.js (r170,
+ * `renderTransmissionPass`) fills the picture that a see-through surface shows with half white, so
+ * clear glass before the empty page turns cream. So the colour is drawn on an opaque page. The
+ * cover is drawn on a clear one, with the see-through surfaces solid: they cover their pixels too.
+ *
+ * Clear glass before the empty page shows black in Blender as well, but for the stage's lights:
+ * Blender's film hides the sky and the ground from the camera, but glass still shows them, and it
+ * shows area lights and every other light that has a size too. three.js draws no light as a thing
+ * to be seen. REFERENCE.md ("`bake --compare`") lists what each shows.
+ */
+function picture(renderer, root, camera) {
+  const colour = draw(renderer, root, camera, 1);
+  const glass = seeThrough(root).map((m) => [m, m.transmission]);
+  for (const [m] of glass) m.transmission = 0;
+  const cover = draw(renderer, root, camera, 0);
+  for (const [m, transmission] of glass) m.transmission = transmission;
+  const { width, height } = colour;
+  const out = new ImageData(width, height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const from = ((height - 1 - y) * width + x) * 4, to = (y * width + x) * 4;
+      const a = cover.data[from + 3];
+      // the draw blends an edge with the black page; the PNG holds the scene's own colour
+      for (let c = 0; c < 3; c++) out.data[to + c] = a ? (colour.data[from + c] * 255) / a : 0;
+      out.data[to + 3] = a;
+    }
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = width; canvas.height = height;
+  canvas.getContext('2d').putImageData(out, 0, 0);
+  return canvas.toDataURL('image/png');
+}
+
+window.EDGE_ON_RATIO = EDGE_ON_RATIO;
+window.pageRenderer = pageRenderer;
+window.picture = picture;
+window.edgeOn = edgeOn;
+window.liveLights = liveLights;
+window.renderCompare = async (config) => {
+  const canvas = document.getElementById('view');
+  const renderer = pageRenderer(canvas, config.gpu);
   const bake = await loadBake(config.bake, renderer);
   const placed = await loadBakeScene(config.bake, bake);
   const { made, skipped } = liveLights(config.lights, config.values);
   const root = new THREE.Scene();
   root.add(placed, ...made);
+  // A glow part (an object a light lists in its `glow`) shows its layers' colour times `glow`
+  // times its own base colour, and lights nothing: the mixer's own `glowParts`, as a page that
+  // uses the mixer calls it.
+  glowParts(root, config.lights, config.values);
   bake.values = config.values;
   const applied = applyBake(root, bake);
   const baked = Object.keys(bake.info.uv_channel).length;
   const pictures = {};
+  const edge_on = {};
   for (const cam of config.cameras) {
     renderer.setSize(cam.width, cam.height, false);
     const camera = new THREE.PerspectiveCamera(cam.fov_deg, cam.width / cam.height, 0.01, 1000);
@@ -81,10 +199,11 @@ window.renderCompare = async (config) => {
     // looking straight up or down: the Blender side takes -Z as up there, so does this side
     camera.up.set(...(Math.abs(forward.y) > 0.999 ? [0, 0, -1] : [0, 1, 0]));
     camera.lookAt(...cam.target);
-    renderer.render(root, camera);
-    pictures[cam.id] = canvas.toDataURL('image/png');
+    pictures[cam.id] = picture(renderer, root, camera);
+    const at = edgeOn(root, camera);
+    if (at.length) edge_on[cam.id] = at;
   }
-  return { pictures, skipped, applied, baked };
+  return { pictures, skipped, applied, baked, edge_on };
 };
 window.compareReady = true;
 </script>

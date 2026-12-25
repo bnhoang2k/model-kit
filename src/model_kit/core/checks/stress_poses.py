@@ -98,7 +98,7 @@ from model_kit.core.tolerances import (
 )
 
 NAME = "stress-poses"
-KINDS = ("C", "self", "inverted")
+KINDS = ("C", "self", "inverted")  # its rules
 PRINCIPLE = ("A body never passes through itself anywhere in its range of motion: skin meets skin "
              "at the end of a range, and meeting is not passing through.")
 SOURCE = (
@@ -420,7 +420,7 @@ def _measure(fixed: _Fixed, scene: SceneCtx, rig: RigData, only: Collection[str]
         for c in contacts:
             if "C" in wanted.get(c.sample, ()):
                 found.append(Finding(NAME, f"{head[c.sample]} C {c.a} x {c.b}",
-                                     f"depth {c.depth:.4f} over budget {c.budget:.4f}"))
+                                     f"depth {c.depth:.4f} over budget {c.budget:.4f}", "C"))
     for s, kinds in wanted.items():
         for part in fixed.parts:
             if "self" in kinds:
@@ -429,14 +429,14 @@ def _measure(fixed: _Fixed, scene: SceneCtx, rig: RigData, only: Collection[str]
                     found.append(Finding(
                         NAME, f"{head[s]} self {part}",
                         f"faces {cut[1]} and {cut[2]} cut {cut[0]:.4f} deep, over budget "
-                        f"{fixed.skin:.4f}"))
+                        f"{fixed.skin:.4f}", "self"))
             if "inverted" in kinds:
                 turned = _inverted(fixed, data, rig, s, part)
                 if turned is not None:
                     found.append(Finding(
                         NAME, f"{head[s]} inverted {part}",
                         f"face {turned[1]} turned {turned[0]:.1f} deg from its bone's rest "
-                        f"normal, over {INVERTED_FACE_DEG:g}"))
+                        f"normal, over {INVERTED_FACE_DEG:g}", "inverted"))
     return [f for f in found if only is None or f.item in only]
 
 
@@ -634,17 +634,18 @@ def _units(rig: _Rig) -> list[PlantUnit]:
 
     for kind in KINDS:
         if kind == "C":
-            if body_unreadable(scene, clip):
-                continue  # coverage says why: a line for missing data
+            if (why := body_unreadable(scene, clip)):  # coverage says it: missing data
+                out.append(PlantUnit(f"{fixed.key} C", (), not_applicable=why, rules=(kind,)))
+                continue
             if not has_body_test(scene, clip):
                 out.append(PlantUnit(f"{fixed.key} C", (), not_applicable=(
-                    "fewer than two closed body shells")))
+                    "fewer than two closed body shells"), rules=(kind,)))
                 continue
         made: list[PlantUnit] = []
         for s in poses:
             item, copies = first(s, kind)
             if item is not None and copies:
-                made.append(unit(item, [(kind, moved, {s}) for moved in copies]))
+                made.append(unit(item, [(kind, moved, {s}) for moved in copies], rule=kind))
         if made:
             out += made
             continue
@@ -653,8 +654,8 @@ def _units(rig: _Rig) -> list[PlantUnit]:
                            for a, b, _ in body_contact_plants(scene, clip, s)), None)
         else:
             judged = next((q for s in poses if (q := _judged_item(fixed, scene, kind, s))), None)
-        out.append(unit(judged, []) if judged is not None else PlantUnit(
-            f"{fixed.key} {kind}", (), not_applicable=_NO_ITEM[kind]))
+        out.append(PlantUnit(judged, (), rules=(kind,)) if judged is not None else PlantUnit(
+            f"{fixed.key} {kind}", (), not_applicable=_NO_ITEM[kind], rules=(kind,)))
     return out
 
 
@@ -681,6 +682,8 @@ def _is_stress_scene(ctx: SceneCtx, key: str, poses: list[StressPose]) -> bool:
 class StressPoses:
     name = NAME
     kinds: frozenset[str] = frozenset()  # it measures a rig's body, not a piece's recipe
+    reads = "rigs"
+    rules = KINDS
     principle = PRINCIPLE
     source = SOURCE
 

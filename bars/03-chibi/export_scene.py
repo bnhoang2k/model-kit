@@ -21,7 +21,7 @@ import bpy
 
 from model_kit.blender import export, runner
 from model_kit.core.manifest import load_clips, load_pack
-from model_kit.core.scene import stage_manifests, write_nodes
+from model_kit.core.scene import stage_manifests, write_materials, write_nodes
 from model_kit.core.units import load_style
 
 HERE = Path(__file__).resolve().parent
@@ -50,6 +50,7 @@ def main() -> None:
         export.export_samples(armature, bpy.data.actions[CLIP], pack, PIECE, clip, temp,
                               step=0.5)
         write_nodes(temp, pack.name, pack_path.with_name(f"{pack.name}.glb"))
+        write_materials(temp, pack.name, pack_path.with_name(f"{pack.name}.glb"))
         (temp / "sources").mkdir()
         shutil.copyfile(HERE / "build.py", temp / "sources" / "build.py")
         if out.exists():

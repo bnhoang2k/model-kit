@@ -61,7 +61,7 @@ DONE_CARDS = ("At the page camera the same loose dome of leaf clusters, drawn as
               "limbs showing between them. Every card sits on a leaf ball over its shoots.")
 
 # name, height in metres, seed, lite, size class, what done looks like. Seeds 5 to 8 all pass
-# reference-range (README); 6 and 5 are picked so the two pieces are different trees.
+# reference-range (README); 6 and 7 are picked so the two pieces are different trees.
 PIECES = [
     ("Redbud", 5.0, 6, False, "hero", DONE_FULL),
     ("Redbud_Lite", 5.0, 7, True, "piece", DONE_LITE),

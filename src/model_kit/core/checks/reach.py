@@ -155,6 +155,7 @@ def _plant(ctx: SceneCtx, job: _Job) -> PlantUnit:
 class Reach:
     name = NAME
     kinds: frozenset[str] = frozenset()  # a clip check: it measures no piece's recipe
+    reads = "clips"
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
         return [_plant(ctx, job) for job in _jobs(ctx) if isinstance(job, _Job)]

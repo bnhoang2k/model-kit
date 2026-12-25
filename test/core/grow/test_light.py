@@ -114,6 +114,25 @@ def test_bad_shadow_numbers_raise(args, words):
         ShadowGrid(1.0).add_shadow(SOURCE, *args)
 
 
+def test_float_noise_at_a_cell_face_moves_no_bud():
+    # The lowest bud, and every bud a whole number of cells from it, lies on a cell face: a few
+    # last bits either way must leave it in the same cell, with the same shade and way to light.
+    steps = np.array([[0, 0, 0], [1, 7, 0], [0, 3, 2], [4, 5, 1], [2, 9, 6]], dtype=float)
+    points = np.array([0.013, 0.0, -0.027]) + 0.035 * steps
+    rng = np.random.default_rng(0)
+
+    def read(at):
+        g = ShadowGrid(0.035)
+        g.add_shadow(at, 4, A, B)
+        return g.light(at, C), g.toward_light(at)
+
+    light, toward = read(points)
+    for _ in range(50):
+        got = read(points + rng.integers(-4, 5, points.shape) * np.spacing(1.0) / 8)
+        np.testing.assert_array_equal(got[0], light)
+        np.testing.assert_array_equal(got[1], toward)
+
+
 def test_one_a_per_grid():
     g = grid()
     with pytest.raises(ValueError, match="shadow a"):

@@ -136,8 +136,9 @@ def two_pieces(sink: float = 0.0, decal: bool = False) -> SceneCtx:
 
 
 def caught(check, plant) -> bool:
-    """The check, run on just the plant's scope, reports on the plant's item."""
-    return any(f.item == plant.item for f in check.run(plant.ctx, only=plant.scope))
+    """The check, run on just the plant's scope, reports the plant's rule on the plant's item."""
+    return any(f.item == plant.item and plant.rule in ("", f.rule)
+               for f in check.run(plant.ctx, only=plant.scope))
 
 
 def accepted(check, unit):
@@ -154,9 +155,21 @@ def tried_and_caught(check, ctx) -> list[str]:
     for unit in check.plants(ctx):
         if unit.not_applicable or unit.item in failing:
             continue
-        assert any(caught(check, p) for p in unit.candidates), f"not caught: {unit.item}"
+        plants = unit.candidates if unit.dummy is None else (*unit.candidates, unit.dummy)
+        assert any(caught(check, p) for p in plants), f"not caught: {unit.name}"
         out.append(unit.item)
     return out
+
+
+def gated_and_tried(check, ctx) -> list[str]:
+    """`tried_and_caught` through ONE gate pass: `run_gate` runs the real run and every plant once
+    and raises BlindCheck when a tried unit is not caught. The items it tried are the applicable
+    plant units whose item the real run does not report (read from the verdict's own lines)."""
+    from model_kit.core.metagate import run_gate
+
+    verdict = run_gate([check], ctx, None)
+    failing = {line.split(" | ")[1] for line in verdict.lines}
+    return [u.item for u in check.plants(ctx) if not u.not_applicable and u.item not in failing]
 
 
 def chosen(check, ctx) -> list:
@@ -176,12 +189,13 @@ def chosen(check, ctx) -> list:
 
 def plants_caught(check, ctx) -> bool:
     """Every plant of the check that applies is caught as `run_gate` would catch it. A plant unit
-    passes when its item already fails in the real run or one of its candidates is caught. At
-    least one plant applies."""
+    passes when its item already fails in the real run, or one of its candidates or its dummy is
+    caught. At least one plant applies."""
     plants = [u for u in check.plants(ctx) if not u.not_applicable]
     assert plants
     failing = {f.item for f in check.run(ctx)}
-    return all(u.item in failing or any(caught(check, p) for p in u.candidates) for u in plants)
+    return all(u.item in failing or any(caught(check, p) for p in (
+        u.candidates if u.dummy is None else (*u.candidates, u.dummy))) for u in plants)
 
 
 def refuses_the_core(monkeypatch, module, *names):

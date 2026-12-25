@@ -51,7 +51,8 @@ HEAD_INK = (60, 60, 60)
 LABEL_INK = (30, 30, 30)
 SCRIPT = Path(__file__).resolve().parent / "blender" / "sheet_render.py"
 RENDER_TIMEOUT = 600
-NEEDS_PILLOW = "model-kit sheet needs the sheet extra: pip install 'model-kit[sheet]'"
+NEEDS_PILLOW = ("model-kit sheet needs Pillow (the `model-kit[sheet]` extra): run `uv add pillow` "
+                "in a uv project, or install the uv tool again with `--with pillow`")
 
 
 @dataclass(frozen=True)

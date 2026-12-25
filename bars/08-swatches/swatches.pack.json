@@ -1,0 +1,444 @@
+{
+  "pack": "swatches",
+  "units_per_metre": 1.0,
+  "spacing": 4.0,
+  "pieces": {
+    "Board": {
+      "frame": {
+        "axes": "gltf",
+        "origin": "centre of the rail's underside, on the floor (y 0)"
+      },
+      "recipe": {
+        "kind": "assembly",
+        "source": "bars/08-swatches/swatches_build.py"
+      },
+      "listed": [
+        {
+          "id": "w01",
+          "text": "Rail, a slab with one slot for each panel",
+          "source": "A modelling choice: see the bar's README. Each slot is as thick as its panel and 0.3 mm longer at each end, so the slot's long walls touch the panel and its end walls do not. min_thickness is the rail under the slots' floor.",
+          "min_thickness": 0.01
+        },
+        {
+          "id": "w02",
+          "text": "Sample panels, each standing in its own slot",
+          "source": "A modelling choice: see the bar's README. Each panel is pushed into a slot exactly as thick as itself, so the slot's two long walls grip its foot and hold it upright; the slot is 0.3 mm longer than the panel at each end, so the end walls do not touch it. It is held by that grip, not by resting on one patch, so the row is bonded. min_thickness is the panel.",
+          "min_thickness": 0.006,
+          "held": "bonded"
+        }
+      ],
+      "parts": [
+        {
+          "name": "rail",
+          "listed": "w01",
+          "shape": "box",
+          "on": null,
+          "group": "rail",
+          "role": "solid"
+        },
+        {
+          "name": "panel_Velvet",
+          "listed": "w02",
+          "shape": "extrude",
+          "on": "rail",
+          "group": "panel_Velvet",
+          "role": "solid",
+          "materials": [
+            "Velvet"
+          ]
+        },
+        {
+          "name": "panel_Woven",
+          "listed": "w02",
+          "shape": "extrude",
+          "on": "rail",
+          "group": "panel_Woven",
+          "role": "solid",
+          "materials": [
+            "Woven"
+          ]
+        },
+        {
+          "name": "panel_Sheer",
+          "listed": "w02",
+          "shape": "extrude",
+          "on": "rail",
+          "group": "panel_Sheer",
+          "role": "solid",
+          "materials": [
+            "Sheer"
+          ]
+        },
+        {
+          "name": "panel_Oak",
+          "listed": "w02",
+          "shape": "extrude",
+          "on": "rail",
+          "group": "panel_Oak",
+          "role": "solid",
+          "materials": [
+            "Oak"
+          ]
+        },
+        {
+          "name": "panel_Brass",
+          "listed": "w02",
+          "shape": "extrude",
+          "on": "rail",
+          "group": "panel_Brass",
+          "role": "solid",
+          "materials": [
+            "Brass"
+          ]
+        },
+        {
+          "name": "panel_DarkMetal",
+          "listed": "w02",
+          "shape": "extrude",
+          "on": "rail",
+          "group": "panel_DarkMetal",
+          "role": "solid",
+          "materials": [
+            "DarkMetal"
+          ]
+        },
+        {
+          "name": "panel_WallPaint",
+          "listed": "w02",
+          "shape": "extrude",
+          "on": "rail",
+          "group": "panel_WallPaint",
+          "role": "solid",
+          "materials": [
+            "WallPaint"
+          ]
+        },
+        {
+          "name": "panel_Ceramic",
+          "listed": "w02",
+          "shape": "extrude",
+          "on": "rail",
+          "group": "panel_Ceramic",
+          "role": "solid",
+          "materials": [
+            "Ceramic"
+          ]
+        },
+        {
+          "name": "panel_Glass",
+          "listed": "w02",
+          "shape": "extrude",
+          "on": "rail",
+          "group": "panel_Glass",
+          "role": "solid",
+          "materials": [
+            "Glass"
+          ]
+        },
+        {
+          "name": "panel_Vinyl",
+          "listed": "w02",
+          "shape": "extrude",
+          "on": "rail",
+          "group": "panel_Vinyl",
+          "role": "solid",
+          "materials": [
+            "Vinyl"
+          ]
+        },
+        {
+          "name": "panel_Paper",
+          "listed": "w02",
+          "shape": "extrude",
+          "on": "rail",
+          "group": "panel_Paper",
+          "role": "solid",
+          "materials": [
+            "Paper"
+          ]
+        }
+      ],
+      "uses": [],
+      "holds": [],
+      "seats": [],
+      "mounts": [],
+      "done": "A slotted dark rail 2.8 m long holding eleven thin sample panels, each flat for its lower 0.25 m and curled back through a quarter turn at its top.",
+      "size_class": "piece",
+      "measured": {
+        "kind": "board",
+        "zones": [
+          "d"
+        ],
+        "snap": "free",
+        "foot": {
+          "w": 2.8,
+          "d": 0.083
+        },
+        "bounds": {
+          "X0": -1.4,
+          "X1": 1.4,
+          "Z0": -0.063,
+          "Z1": 0.02
+        },
+        "heights": {
+          "top": 0.346
+        },
+        "surfaces": [],
+        "slots": [
+          "Brass",
+          "Ceramic",
+          "DarkMetal",
+          "Glass",
+          "Oak",
+          "Paper",
+          "Rail",
+          "Sheer",
+          "Velvet",
+          "Vinyl",
+          "WallPaint",
+          "Woven"
+        ],
+        "tris": 2200,
+        "export": {
+          "position_bits": null
+        },
+        "hosts": [
+          "rail"
+        ]
+      },
+      "view": {
+        "nearest_m": 0.5,
+        "why": "The board's first users are the rooms built at one unit per metre (bar 07 and the room after it). Their nearest look at a piece is about an arm's length, 0.5 m, as for a person who reaches for it. A sample panel is picked up and held at about that distance. This is an estimate from that use, not a measured study.",
+        "farthest_m": 4.05,
+        "farthest_why": "Taken from bar 07's room, whose floor diagonal seen from a standing eye (1.6 m up) in one corner is 4.05 m; the board's first users are rooms like it, so their farthest look is used. The board is smaller than that room: it is 2.8 m long, and every part lies inside that distance. This is an estimate from that use, to be confirmed."
+      }
+    },
+    "Floor": {
+      "frame": {
+        "axes": "gltf",
+        "origin": "the floor's top face (y 0), at the centre of the rail"
+      },
+      "recipe": {
+        "kind": "assembly",
+        "source": "bars/08-swatches/swatches_build.py"
+      },
+      "listed": [
+        {
+          "id": "f01",
+          "text": "Floor, a plain slab under and behind the board",
+          "source": "A modelling choice: see the bar's README. min_thickness is the slab.",
+          "min_thickness": 0.05
+        }
+      ],
+      "parts": [
+        {
+          "name": "floor",
+          "listed": "f01",
+          "shape": "box",
+          "on": null,
+          "group": "floor",
+          "role": "solid"
+        }
+      ],
+      "uses": [],
+      "holds": [],
+      "seats": [],
+      "mounts": [],
+      "done": "A plain grey slab, 3.4 m wide and 1.8 m deep, under the board and 0.9 m on each side of it: behind, where the panels' shadows fall, and in front, where a viewer stands.",
+      "size_class": "piece",
+      "measured": {
+        "kind": "floor",
+        "zones": [
+          "d"
+        ],
+        "snap": "free",
+        "foot": {
+          "w": 3.4,
+          "d": 1.8
+        },
+        "bounds": {
+          "X0": -1.7,
+          "X1": 1.7,
+          "Z0": -0.9,
+          "Z1": 0.9
+        },
+        "heights": {
+          "top": 0.0
+        },
+        "surfaces": [],
+        "slots": [
+          "Floor"
+        ],
+        "tris": 12,
+        "export": {
+          "position_bits": null
+        },
+        "hosts": [
+          "floor"
+        ]
+      },
+      "view": {
+        "nearest_m": 0.5,
+        "why": "The board's first users are the rooms built at one unit per metre (bar 07 and the room after it). Their nearest look at a piece is about an arm's length, 0.5 m, as for a person who reaches for it. A sample panel is picked up and held at about that distance. This is an estimate from that use, not a measured study.",
+        "hidden": [
+          "bottom"
+        ],
+        "hidden_why": "the slab lies on the ground, so its underside is never seen",
+        "farthest_m": 4.05,
+        "farthest_why": "Taken from bar 07's room, whose floor diagonal seen from a standing eye (1.6 m up) in one corner is 4.05 m; the board's first users are rooms like it, so their farthest look is used. The board is smaller than that room: it is 2.8 m long, and every part lies inside that distance. This is an estimate from that use, to be confirmed."
+      }
+    }
+  },
+  "materials": {
+    "Velvet": {
+      "base": [
+        0.3,
+        0.04,
+        0.07
+      ],
+      "metal": 0.0,
+      "roughness": 0.9,
+      "why": "a look choice, judged in the swatch picture",
+      "sheen": {
+        "color": [
+          0.8,
+          0.5,
+          0.55
+        ],
+        "roughness": 0.5
+      }
+    },
+    "Woven": {
+      "base": [
+        0.45,
+        0.38,
+        0.28
+      ],
+      "metal": 0.0,
+      "roughness": 0.95,
+      "why": "a look choice, judged in the swatch picture"
+    },
+    "Sheer": {
+      "base": [
+        0.9,
+        0.9,
+        0.88
+      ],
+      "metal": 0.0,
+      "roughness": 0.5,
+      "why": "a look choice, judged in the swatch picture",
+      "transmission": 0.8
+    },
+    "Oak": {
+      "base": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "metal": 0.0,
+      "roughness": 1.0,
+      "why": "a look choice, judged in the swatch picture",
+      "pattern": {
+        "name": "wood_grain",
+        "tile_m": [
+          0.2,
+          0.25
+        ],
+        "px_per_m": 6875.0,
+        "params": {
+          "light": [
+            0.55,
+            0.38,
+            0.2
+          ],
+          "dark": [
+            0.25,
+            0.14,
+            0.07
+          ],
+          "plank_m": 0.05
+        }
+      }
+    },
+    "Brass": {
+      "base": [
+        0.9,
+        0.65,
+        0.25
+      ],
+      "metal": 1.0,
+      "roughness": 0.3,
+      "why": "a look choice, judged in the swatch picture"
+    },
+    "DarkMetal": {
+      "base": [
+        0.05,
+        0.05,
+        0.06
+      ],
+      "metal": 0.0,
+      "roughness": 0.4,
+      "why": "a look choice, judged in the swatch picture"
+    },
+    "WallPaint": {
+      "base": [
+        0.45,
+        0.42,
+        0.38
+      ],
+      "metal": 0.0,
+      "roughness": 0.9,
+      "why": "a look choice, judged in the swatch picture"
+    },
+    "Ceramic": {
+      "base": [
+        0.85,
+        0.85,
+        0.8
+      ],
+      "metal": 0.0,
+      "roughness": 0.4,
+      "why": "a look choice, judged in the swatch picture",
+      "clear_coat": {
+        "amount": 1.0,
+        "roughness": 0.1
+      }
+    },
+    "Glass": {
+      "base": [
+        0.95,
+        0.97,
+        0.96
+      ],
+      "metal": 0.0,
+      "roughness": 0.05,
+      "why": "ior: 'Typical crown glass' 1.52, HyperPhysics, Index of Refraction, https://hyperphysics.gsu.edu/hbase/tables/indrf.html; the other values: a look choice, judged in the swatch picture",
+      "transmission": 1.0,
+      "ior": 1.52
+    },
+    "Vinyl": {
+      "base": [
+        0.1,
+        0.1,
+        0.12
+      ],
+      "metal": 0.0,
+      "roughness": 0.35,
+      "why": "a look choice, judged in the swatch picture",
+      "anisotropy": {
+        "strength": 0.6,
+        "rotation_deg": 0.0
+      }
+    },
+    "Paper": {
+      "base": [
+        0.9,
+        0.88,
+        0.82
+      ],
+      "metal": 0.0,
+      "roughness": 0.95,
+      "why": "a look choice, judged in the swatch picture"
+    }
+  }
+}

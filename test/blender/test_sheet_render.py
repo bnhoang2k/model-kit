@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 
 import pytest
+from run_limits import HANG
 from test_grow_blender import (  # noqa: F401  (cards_built is a fixture)
     CARD,
     CARD_DIALS,
@@ -55,7 +56,7 @@ def build_pack(tmp_path: Path, folder: Path, name: str, piece: str, units: float
     script = tmp_path / f"build_{name}.py"
     script.write_text(BUILD)
     result = run_blender(script, [name, piece, str(units), str(width), str(height), str(folder)],
-                         timeout=240)
+                         timeout=HANG)
     assert "Traceback" not in result.log, result.log
     assert result.ok, result.log
     style = json.loads((FIXTURES / "shop.style.json").read_text())

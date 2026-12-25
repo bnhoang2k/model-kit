@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from PIL import Image
+from run_limits import HANG
 
 from model_kit.blender.runner import run_blender
 from model_kit.core.checks.branching.skeleton_match import SkeletonMatch
@@ -29,7 +30,6 @@ from model_kit.core.scene import SKELETON_SUFFIX, load_scene, stage_manifests
 from model_kit.core.sight import Sight, view_floor
 from model_kit.core.units import Style, load_style
 
-TIMEOUT = 600
 UPM = 0.5
 MIN_THICKNESS_M = 0.018
 PACK = "grove"
@@ -153,7 +153,7 @@ def _build(tmp_path: Path, *, draco: bool, scene: bool = False, sk=None):
     args = [str(skeleton), str(RULES), str(out), str(scene_dir) if scene else "-",
             "draco" if draco else "plain", str(BAR_STYLE),
             str(LITE_NEAREST_M if tree.lite else FULL_NEAREST_M)]
-    result = run_blender(script, args, timeout=TIMEOUT)
+    result = run_blender(script, args, timeout=HANG)
     assert "Traceback" not in result.log, result.log
     assert result.ok, result.log
     return out, scene_dir, result.log
@@ -338,7 +338,7 @@ def test_refusals_raise_and_leave_nothing(tmp_path):
     script.write_text(REFUSE)
     other = REPO / "test" / "core" / "grow" / "fixtures" / "tiny.rules.json"
     result = run_blender(script, [str(skeleton), str(RULES), str(other), str(tmp_path / "out")],
-                         timeout=TIMEOUT)
+                         timeout=HANG)
     assert "Traceback" not in result.log, result.log
     assert result.ok, result.log
     lines = result.log.splitlines()
@@ -431,7 +431,7 @@ def test_add_grown_with_bad_view_leaves_no_objects(tmp_path):
     script = tmp_path / "script.py"
     script.write_text(FIRST)
     result = run_blender(script, [str(skeleton), str(RULES), str(tmp_path / "out")],
-                         timeout=TIMEOUT)
+                         timeout=HANG)
     assert "Traceback" not in result.log, result.log
     assert result.ok, result.log
     lines = result.log.splitlines()
@@ -492,7 +492,7 @@ def test_leaf_parts_sit_on_their_own_level(tmp_path):
     save_skeleton(_redbud(), skeleton)
     script = tmp_path / "script.py"
     script.write_text(LEVELS)
-    result = run_blender(script, [str(skeleton)], timeout=TIMEOUT)
+    result = run_blender(script, [str(skeleton)], timeout=HANG)
     assert "Traceback" not in result.log, result.log
     assert result.ok, result.log
     line = next(ln for ln in result.log.splitlines() if ln.startswith("LEVELS "))
@@ -665,7 +665,7 @@ def cards_built(tmp_path_factory):
     out, scene = folder / "out", folder / "scene"
     style = _card_style(folder)
     result = run_blender(script, [str(skeleton), str(RULES), str(out), str(scene),
-                                  str(style)], timeout=TIMEOUT)
+                                  str(style)], timeout=HANG)
     assert "Traceback" not in result.log, result.log
     assert result.ok, result.log
     return out, scene, style, result.log
@@ -680,7 +680,7 @@ def test_two_card_pieces_in_one_pack(tmp_path):
     script.write_text(CARD_TWO_BUILD)
     out = tmp_path / "out"
     result = run_blender(script, [str(skeleton), str(RULES), str(out),
-                                  str(_card_style(tmp_path))], timeout=TIMEOUT)
+                                  str(_card_style(tmp_path))], timeout=HANG)
     assert "Traceback" not in result.log, result.log
     assert result.ok and "TWO_DONE" in result.log, result.log
     assert "CARD_MATS ['First_Cards_Leaf_Cards', 'Second_Cards_Leaf_Cards']" in result.log
@@ -767,7 +767,7 @@ def cards_spec_built(tmp_path_factory):
     path = folder / "spec.json"
     path.write_text(json.dumps(spec))
     result = run_blender(REPO / "src" / "model_kit" / "blender" / "grow_build.py", [str(path)],
-                         timeout=TIMEOUT)
+                         timeout=HANG)
     assert "Traceback" not in result.log, result.log
     assert result.ok, result.log
     return folder / "out", result.log

@@ -5,10 +5,11 @@ each part of a branching piece (item `<pack>:<piece> <part>`), against `grown_pa
 sight)`, with `tol` = `SKELETON_MATCH_OF_THICKNESS` x the piece's tube thickness base:
 - a shipped part the skeleton does not grow;
 - a triangle count that differs (a part the skeleton grows and the scene lacks has 0);
-- a shipped triangle that matches no triangle of the skeleton's part, or the reverse. Two
-  triangles match when each corner of one lies within `tol` of a corner of the other, both
-  ways, and their normals point the same way (a positive dot product), so re-wired, flipped or
-  zero-area triangles over the right vertices fail;
+- a shipped triangle whose corners match no triangle of the skeleton's part, or one whose corners
+  match but whose normal does not (flipped, or zero-area). Corners match when each corner of one
+  triangle lies within `tol` of a corner of the other, both ways; normals match when their dot
+  product is positive. So re-wired, flipped or zero-area triangles over the right vertices fail;
+- a triangle of the skeleton's part that no shipped triangle matches in both;
 - a shipped vertex more than `tol` from every vertex of the skeleton's part (in the mesh, not
   the skeleton's), or the reverse (missing from the shipped mesh).
 A branching piece with a skeleton but no geometry in the scene is `Unmeasured`.
@@ -26,14 +27,23 @@ the piece is `Unmeasured`; the older meshes do not read the sight and are compar
 Nearest points are found on a grid of cells one tolerance wide, so each point is compared only
 with the points of its own and the 26 cells around it.
 
-Plant, one unit per grown piece with geometry, built from the two meshes' vertices alone (never
-`_part_findings`, `matched` or `_far`): on the first part both hold, one shipped vertex whose
-nearest other vertex of the skeleton's part lies over `PLANT_CLEAR_OF_TOL` x the tolerance away,
-moved `CALIBRATION_FAIL` x the tolerance along +Y (every copy of it in that part). If no vertex
-of that part is so far from the skeleton's, a second candidate moves the part's first vertex
-along +Y by the part's bounding box diagonal, which no skeleton vertex lies within. A card piece
-is planted the same way on the first part both its card copy and the scene hold, and again on its
-first `Cards_<shade>` part (a second unit), so the leaf cards are planted too.
+Plants, on each grown piece with geometry, built from the two meshes' vertices alone (never
+`_part_findings`, `matched` or `_far`), one unit for each rule. On the first part both hold:
+- one shipped vertex whose nearest other vertex of the skeleton's part lies over
+  `PLANT_CLEAR_OF_TOL` x the tolerance away, moved `CALIBRATION_FAIL` x the tolerance along +Y (every
+  copy of it in that part). If no vertex of that part is so far from the skeleton's, a second
+  candidate moves the part's first vertex along +Y by the part's bounding box diagonal, which no
+  skeleton vertex lies within. That second move need not leave a hole where the vertex was, so the
+  rules that look for one move the whole part instead. Four units share these copies: the shipped
+  triangle, the skeleton's triangle, the extra vertex and the lost vertex;
+- one shipped triangle with two corners swapped: the largest, else the middle or the last. Its
+  corners all match, so only the rule that reads its normal can report it. Where the tolerance spans
+  whole triangles a flipped one matches a neighbour, so the last candidate joins the two corners of
+  the part's shortest edge: a triangle with no normal faces no way;
+- the first shipped triangle given twice, which changes nothing but the count.
+A part the skeleton does not grow is a copy of that part under a free name. A card piece is planted
+the same way on the first part both its card copy and the scene hold, and again on its first
+`Cards_<shade>` part, so the leaf cards are planted too.
 """
 
 from __future__ import annotations
@@ -44,12 +54,15 @@ from collections.abc import Collection
 
 import numpy as np
 
+from model_kit.core import memo
 from model_kit.core.checks.branching._pieces import KINDS, Grown, coverage, grown, tube_base
+from model_kit.core.checks.entries import unit
+from model_kit.core.checks.pieces import free_name
 from model_kit.core.errors import ManifestError
 from model_kit.core.grow.buds import MESH_VERSION
 from model_kit.core.grow.cards import CARDS_PREFIX, card_dials, card_parts
 from model_kit.core.grow.mesh import grown_parts, leaf_lean, needs_sight
-from model_kit.core.metagate import Finding, Plant, PlantUnit, Unmeasured
+from model_kit.core.metagate import Finding, PlantUnit, Unmeasured
 from model_kit.core.scene import PieceGeom, SceneCtx
 from model_kit.core.sight import Sight, sight_for
 from model_kit.core.tolerances import (
@@ -59,6 +72,11 @@ from model_kit.core.tolerances import (
 )
 
 NAME = "skeleton-match"
+# Its rules, in the order `_part_findings` reports them.
+NOT_GROWN, COUNT, SHIPPED_TRIANGLE, FLIPPED, GROWN_TRIANGLE, EXTRA_VERTEX, LOST_VERTEX = (
+    "part not grown", "triangle count", "shipped triangle", "flipped triangle", "grown triangle",
+    "extra vertex", "lost vertex")
+RULES = (NOT_GROWN, COUNT, SHIPPED_TRIANGLE, FLIPPED, GROWN_TRIANGLE, EXTRA_VERTEX, LOST_VERTEX)
 _OFFSETS = np.array(list(itertools.product((-1, 0, 1), repeat=3)))
 
 
@@ -99,19 +117,23 @@ def _normals(tris: np.ndarray) -> np.ndarray:
     return np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
 
 
-def matched(a: np.ndarray, b: np.ndarray, tol: float) -> tuple[np.ndarray, np.ndarray]:
+def matched(a: np.ndarray, b: np.ndarray, tol: float
+            ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Which triangles of a match some triangle of b, and the reverse: each corner of one within
-    `tol` of a corner of the other, both ways, and normals with a positive dot product."""
+    `tol` of a corner of the other, both ways, and normals with a positive dot product. The third
+    says which of a match one by its corners, whatever its normal."""
     ok_a, ok_b = np.zeros(len(a), dtype=bool), np.zeros(len(b), dtype=bool)
+    placed = np.zeros(len(a), dtype=bool)
     ia, ib = close_pairs(a.mean(axis=1), b.mean(axis=1), tol)
     if len(ia):
         d = np.sqrt(((a[ia][:, :, None, :] - b[ib][:, None, :, :]) ** 2).sum(axis=-1))
         corners = (d.min(axis=2) <= tol).all(axis=1) & (d.min(axis=1) <= tol).all(axis=1)
         facing = (_normals(a[ia]) * _normals(b[ib])).sum(axis=1) > 0.0
+        placed[ia[corners]] = True
         good = corners & facing
         ok_a[ia[good]] = True
         ok_b[ib[good]] = True
-    return ok_a, ok_b
+    return ok_a, ok_b, placed
 
 
 def _rows(points: np.ndarray) -> np.ndarray:
@@ -137,10 +159,11 @@ def _part_findings(g: Grown, part: str, shipped, grown_tris, tol: float) -> list
     item = g.item(part)
     if grown_tris is None:
         return [Finding(NAME, item, f"a part the skeleton does not grow ({len(shipped)} "
-                                    "triangles)")]
+                                    "triangles)", NOT_GROWN)]
     if shipped is None or len(shipped) != len(grown_tris):
         got = 0 if shipped is None else len(shipped)
-        found = [Finding(NAME, item, f"{got} triangles; the skeleton grows {len(grown_tris)}")]
+        found = [Finding(NAME, item, f"{got} triangles; the skeleton grows {len(grown_tris)}",
+                         COUNT)]
         if shipped is None:
             return found
     else:
@@ -149,29 +172,39 @@ def _part_findings(g: Grown, part: str, shipped, grown_tris, tol: float) -> list
     grown_tris = np.asarray(grown_tris, dtype=float)
     if shipped.shape == grown_tris.shape and np.array_equal(shipped, grown_tris):
         return found  # the same triangles, bit for bit
-    ok_mine, ok_theirs = matched(shipped, grown_tris, tol)
-    if not ok_mine.all():
-        k = int(np.argmin(ok_mine))
-        found.append(Finding(NAME, item, f"{int((~ok_mine).sum())} shipped triangles match no "
+    ok_mine, ok_theirs, placed = matched(shipped, grown_tris, tol)
+    if not placed.all():
+        k = int(np.argmin(placed))
+        found.append(Finding(NAME, item, f"{int((~placed).sum())} shipped triangles match no "
                                          f"triangle of the skeleton's mesh within {tol:.5f} "
-                                         "(moved, re-wired, flipped or zero-area), e.g. at "
-                                         f"{np.round(shipped[k].mean(axis=0), 4).tolist()}"))
+                                         "(moved or re-wired), e.g. at "
+                                         f"{np.round(shipped[k].mean(axis=0), 4).tolist()}",
+                             SHIPPED_TRIANGLE))
+    turned = placed & ~ok_mine
+    if turned.any():
+        k = int(np.argmax(turned))
+        found.append(Finding(NAME, item, f"{int(turned.sum())} shipped triangles lie on a triangle "
+                                         "of the skeleton's mesh but do not face its way (flipped "
+                                         "or zero-area), e.g. at "
+                                         f"{np.round(shipped[k].mean(axis=0), 4).tolist()}",
+                             FLIPPED))
     if not ok_theirs.all():
         k = int(np.argmin(ok_theirs))
         found.append(Finding(NAME, item, f"{int((~ok_theirs).sum())} triangles of the skeleton's "
                                          "mesh have no match in the shipped mesh, e.g. at "
-                                         f"{np.round(grown_tris[k].mean(axis=0), 4).tolist()}"))
+                                         f"{np.round(grown_tris[k].mean(axis=0), 4).tolist()}",
+                             GROWN_TRIANGLE))
     mine, theirs = _vertices(shipped), _vertices(grown_tris)
     extra = _far(mine, theirs, tol)
     if len(extra):
         found.append(Finding(NAME, item, f"{len(extra)} vertices not in the skeleton's mesh "
                                          f"(none of its vertices within {tol:.5f}), e.g. at "
-                                         f"{np.round(extra[0], 4).tolist()}"))
+                                         f"{np.round(extra[0], 4).tolist()}", EXTRA_VERTEX))
     lost = _far(theirs, mine, tol)
     if len(lost):
         found.append(Finding(NAME, item, f"{len(lost)} vertices of the skeleton's mesh missing "
                                          f"from the shipped mesh (none within {tol:.5f}), e.g. "
-                                         f"at {np.round(lost[0], 4).tolist()}"))
+                                         f"at {np.round(lost[0], 4).tolist()}", LOST_VERTEX))
     return found
 
 
@@ -196,12 +229,21 @@ def _meshable(ctx: SceneCtx, g: Grown) -> bool:
 
 
 def _expected(ctx: SceneCtx, g: Grown) -> dict[str, np.ndarray]:
-    """The parts the skeleton makes for this piece: the card copy's for a card piece."""
+    """The parts the skeleton makes for this piece: the card copy's for a card piece. Worked out
+    once per run for each skeleton, piece, style and scale: a plant moves a vertex of the shipped
+    mesh and leaves all four alone, so every plant (and `measured`) reads the same parts. The
+    caller gets the stored dict and arrays, and must not write into them."""
+    units = ctx.packs[g.pack].units_per_metre
+    key = (id(g.skeleton), id(g.piece), id(ctx.style), units, g.card)
+    return memo.cached("expected", key, lambda: _grow_expected(ctx, g, units),
+                       hold=(g.skeleton, g.piece, ctx.style))
+
+
+def _grow_expected(ctx: SceneCtx, g: Grown, units: float) -> dict[str, np.ndarray]:
     if not g.card:
         return grown_parts(g.skeleton, _sight(ctx, g))
     dials, lean = _card_inputs(ctx)
-    return card_parts(g.skeleton, _sight(ctx, g), dials, ctx.packs[g.pack].units_per_metre,
-                      lean)[0]
+    return card_parts(g.skeleton, _sight(ctx, g), dials, units, lean)[0]
 
 
 def _findings(ctx: SceneCtx, g: Grown, geom: PieceGeom, only) -> list[Finding]:
@@ -216,51 +258,75 @@ def _findings(ctx: SceneCtx, g: Grown, geom: PieceGeom, only) -> list[Finding]:
     return found
 
 
-def _moved(ctx: SceneCtx, g: Grown, geom: PieceGeom, part: str, v: np.ndarray, by: float
-           ) -> SceneCtx:
-    """The scene with every copy of vertex v in the shipped `part` moved `by` along +Y."""
+def _moved(ctx: SceneCtx, g: Grown, geom: PieceGeom, part: str, v: np.ndarray | None,
+           by: float) -> SceneCtx:
+    """The scene with every copy of vertex v in the shipped `part`, or with no v the whole part, moved
+    `by` along +Y."""
     tris = np.array(geom.parts[part], dtype=float)
-    tris[np.all(tris == v, axis=-1)] += np.array([0.0, by, 0.0])
-    moved = PieceGeom(geom.name, {**geom.parts, part: tris})
-    return dataclasses.replace(ctx, pieces={**ctx.pieces, g.key: moved})
+    tris[... if v is None else np.all(tris == v, axis=-1)] += np.array([0.0, by, 0.0])
+    return _shipping(ctx, g, geom, part, tris)
 
 
-def _part_unit(ctx: SceneCtx, g: Grown, geom: PieceGeom, expected, tol: float, part: str
-               ) -> PlantUnit | None:
-    """The unit that moves one vertex of `part`, or None when the shipped part has no vertex."""
+def _shipping(ctx: SceneCtx, g: Grown, geom: PieceGeom, part: str, tris: np.ndarray) -> SceneCtx:
+    """The scene with `tris` as the shipped `part`."""
+    edited = PieceGeom(geom.name, {**geom.parts, part: tris})
+    return dataclasses.replace(ctx, pieces={**ctx.pieces, g.key: edited})
+
+
+def _part_units(ctx: SceneCtx, g: Grown, geom: PieceGeom, expected, tol: float, part: str
+                ) -> list[PlantUnit]:
+    """The units that fault `part`, one for each rule but `NOT_GROWN`. None when the shipped part has
+    no vertex."""
     mine, theirs = _vertices(geom.parts[part]), _vertices(expected[part])
     if not len(mine):
-        return None
-    item, plants = g.item(part), []
+        return []
+    item, near = g.item(part), []
     lonely = np.flatnonzero(neighbours(mine, theirs, PLANT_CLEAR_OF_TOL * tol) <= 1)
     if len(lonely):
-        plants.append(Plant(f"vertex: {item}", item,
-                            _moved(ctx, g, geom, part, mine[lonely[0]], CALIBRATION_FAIL * tol)))
+        near = [("vertex", _moved(ctx, g, geom, part, mine[lonely[0]], CALIBRATION_FAIL * tol))]
     reach = float(np.linalg.norm(mine.max(axis=0) - mine.min(axis=0)))
-    plants.append(Plant(f"vertex far: {item}", item,
-                        _moved(ctx, g, geom, part, mine[0], reach + CALIBRATION_FAIL * tol)))
-    return PlantUnit(item, tuple(plants))
+    far = ("vertex far", _moved(ctx, g, geom, part, mine[0], reach + CALIBRATION_FAIL * tol))
+    # Twice the calibrated length: the skeleton's own vertices may lie a tolerance past the part's.
+    whole = ("part far", _moved(ctx, g, geom, part, None, reach + 2.0 * CALIBRATION_FAIL * tol))
+    tris = np.asarray(geom.parts[part], dtype=float)
+    largest = int(np.argmax((_normals(tris) ** 2).sum(axis=1)))
+    swaps = []
+    for k in dict.fromkeys((largest, len(tris) // 2, len(tris) - 1)):
+        flipped = np.array(tris)
+        flipped[k] = tris[k][::-1]
+        swaps.append((f"triangle {k} flipped", _shipping(ctx, g, geom, part, flipped)))
+    edges = np.linalg.norm(tris - np.roll(tris, -1, axis=1), axis=2)
+    k, c = np.unravel_index(int(np.argmin(edges)), edges.shape)
+    flat = np.array(tris)
+    flat[k, c] = tris[k, (c + 1) % 3]
+    swaps.append((f"triangle {k} made flat", _shipping(ctx, g, geom, part, flat)))
+    twice = _shipping(ctx, g, geom, part, np.concatenate([tris, tris[:1]]))
+    return [unit(item, [*near, last], rule=rule) for rule, last in (
+        (EXTRA_VERTEX, far), (SHIPPED_TRIANGLE, far), (LOST_VERTEX, whole),
+        (GROWN_TRIANGLE, whole))] + [
+            unit(item, swaps, rule=FLIPPED), unit(item, [("given twice", twice)], rule=COUNT)]
 
 
 def _units(ctx: SceneCtx, g: Grown, geom: PieceGeom) -> list[PlantUnit]:
-    """The first part both the skeleton and the scene hold, in name order, with a vertex moved. A
-    card piece gets a second unit on its first `Cards_<shade>` part, so the leaf cards are
-    planted too."""
+    """The faults of the first part both the skeleton and the scene hold, in name order, and a copy
+    of it under a name the skeleton does not grow. A card piece gets the same units on its first
+    `Cards_<shade>` part, so the leaf cards are planted too."""
     tol = SKELETON_MATCH_OF_THICKNESS * tube_base(ctx, g.piece)
     expected = _expected(ctx, g)
     held = sorted(set(expected) & set(geom.parts))
     cards = [n for n in held if n.startswith(CARDS_PREFIX)] if g.card else []
     units = []
     for group in (cards, [n for n in held if n not in cards]):
-        unit = next((u for n in group if (u := _part_unit(ctx, g, geom, expected, tol, n))), None)
-        if unit is not None:
-            units.append(unit)
+        units += next((u for n in group if (u := _part_units(ctx, g, geom, expected, tol, n))), [])
     if units:
-        return units
-    # Parts are judged but none is held by both: nothing to move a vertex of. No candidate, so the
-    # gate stops unless the real run already reports the part.
+        extra = free_name(set(expected) | set(geom.parts), "extra")
+        copy = next(geom.parts[n] for n in held if len(geom.parts[n]))
+        return [*units, unit(g.item(extra), [("a part not grown", _shipping(
+            ctx, g, geom, extra, copy))], rule=NOT_GROWN)]
+    # Parts are judged but none is held by both: nothing to fault. No candidate, so the gate stops
+    # unless the real run already reports the part.
     judged = sorted(set(expected) | set(geom.parts))
-    return [PlantUnit(g.item(judged[0]), ())] if judged else []
+    return [PlantUnit(g.item(judged[0]), (), rules=RULES)] if judged else []
 
 
 def _comparable(ctx: SceneCtx) -> list[Grown]:
@@ -272,6 +338,7 @@ class SkeletonMatch:
     name = NAME
     kinds: frozenset[str] = KINDS
     scope = "piece"
+    rules = RULES
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
         return [u for g in _comparable(ctx) for u in _units(ctx, g, ctx.pieces[g.key])]

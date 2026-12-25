@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from model_kit.core.checks.branching.reference_range import (
+    BASE_UNDER,
     ReferenceRange,
     crown_base,
     height,
@@ -163,7 +164,11 @@ def test_plants_on_two_species(path, seed):
     ctx = piece_scene(path, seed)
     assert CHECK.run(ctx) == []  # the piece passes unplanted first
     caught = plants_caught(CHECK, ctx)
-    assert [label.split(":")[0] for label, _ in caught] == ["too wide", "bare below"]
+    assert [label.split(":")[0] for label, _ in caught] == [
+        "too wide", "too narrow", "bare below", "grown from another file", "grown from another file"]
+    # nothing hangs below a range that starts at 0
+    (low,) = [u for u in CHECK.plants(ctx) if BASE_UNDER in u.rules]
+    assert low.not_applicable == "the range starts at 0, and nothing is below it"
     assert all(ok for _, ok in caught), caught
     assert run_gate([CHECK], ctx, None).status == "passed"  # run_gate runs every plant too
 
@@ -303,13 +308,33 @@ def test_fork_range_is_not_judged(tmp_path):
     assert not [c for c in CHECK.coverage(piece_scene(SPECIES[0], 1)) if "fork_of_height" in c]
 
 
-def test_leafless_tree_has_no_crown_base_to_judge():
+def from_low(ctx, key, lo):
+    """The scene with the lower end of its species' range `key` at `lo`."""
+    (name, rules), = ctx.rules.items()
+    moved = dataclasses.replace(rules, ranges={
+        **rules.ranges, key: dataclasses.replace(rules.ranges[key], lo=lo)})
+    return dataclasses.replace(ctx, rules={name: moved})
+
+
+def branched_from_above_the_soil():
+    """A tree whose crown-base range starts above 0, so a leaf can hang too low."""
+    return from_low(piece_scene(SPECIES[0], 1), "crown_base_of_height",
+                    0.5 * crown_base(tree(SPECIES[0], 1)) / height(tree(SPECIES[0], 1)))
+
+
+def leafless_scene():
+    """A tree with no leaves, in a species whose spread range its bare wood keeps."""
     sk = dataclasses.replace(tree(SPECIES[0], 1), **{
         k: getattr(tree(SPECIES[0], 1), k)[:0] for k in (
             "host", "leaf_t", "node", "base", "mid", "across", "normal", "length", "petiole",
             "shade")})
-    ctx = scene(sk, rules_of(SPECIES[0]))
-    assert crown_base(sk) is None
+    return from_low(scene(sk, rules_of(SPECIES[0])), "spread_of_height",
+                    0.5 * spread(sk) / height(sk))
+
+
+def test_leafless_tree_has_no_crown_base_to_judge():
+    ctx = leafless_scene()
+    assert crown_base(next(iter(ctx.skeletons.values()))) is None
     assert [f.item for f in CHECK.run(ctx) if f.item.endswith("crown_base_of_height")] == []
     lines = CHECK.coverage(ctx)
     assert any("no crown base" in c for c in lines)

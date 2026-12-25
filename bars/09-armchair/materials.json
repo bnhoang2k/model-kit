@@ -1,0 +1,112 @@
+{
+  "materials": {
+    "MustardVelvet": {
+      "base": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "metal": 0.0,
+      "roughness": 1.0,
+      "sheen": {
+        "color": [
+          0.9,
+          0.54,
+          0.008
+        ],
+        "roughness": 0.5
+      },
+      "why": "read from the owner's picture: a deep golden mustard velvet. Its hue changes with brightness there, so the base takes the picture's mid-tone velvet (linear green over red 0.47, blue over red 0.006), and the sheen takes the hue of its brightest velvet, since a velvet's sheen is its own fibre's colour. The red (0.55), the roughness and the sheen roughness are look choices. They were picked beside two other versions, in pictures of the bake in the browser and in Blender; not fitted to a check or to Blender. The base is carried by the pattern, a brushed_pile. light and dark: 1.26 and 0.74 times that base, so the tile's mean is the colour picked. The spread, the 0.08 m patches and the nap's share are look choices, judged beside the owner's picture on the armchair against a stronger and a weaker version: a fine nap with patches one just notices. The tile is a look choice, six patches a side. px_per_m: 2000, four pixels to the 2 mm nap, the pattern's finest feature.",
+      "pattern": {
+        "name": "brushed_pile",
+        "tile_m": [
+          0.5,
+          0.5
+        ],
+        "px_per_m": 2000,
+        "params": {
+          "light": [
+            0.693,
+            0.3276,
+            0.00416
+          ],
+          "dark": [
+            0.407,
+            0.1924,
+            0.00244
+          ],
+          "patch_m": 0.08
+        }
+      }
+    },
+    "MustardCord": {
+      "base": [
+        0.42,
+        0.198,
+        0.0025
+      ],
+      "metal": 0.0,
+      "roughness": 0.9,
+      "sheen": {
+        "color": [
+          0.9,
+          0.54,
+          0.008
+        ],
+        "roughness": 0.5
+      },
+      "why": "read from the owner's picture: the piping cord reads a shade darker than the cover, so the base is MustardVelvet's times about 0.76 and every other value is MustardVelvet's. It was picked with the velvet, beside two other versions"
+    },
+    "Oak": {
+      "base": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "metal": 0.0,
+      "roughness": 0.8,
+      "pattern": {
+        "name": "wood_grain",
+        "tile_m": [
+          0.25,
+          0.16
+        ],
+        "px_per_m": 6875,
+        "params": {
+          "light": [
+            0.34,
+            0.16,
+            0.055
+          ],
+          "dark": [
+            0.21,
+            0.088,
+            0.028
+          ],
+          "plank_m": 0.16
+        }
+      },
+      "why": "read from the owner's picture: a warm mid oak, oiled. Light and dark are read along the lit front-right leg and scaled to a base by the velvet band beside it in the same light (MustardVelvet's red over the band's), then drawn toward their mean, because most of the spread across a round leg is shading, not grain. It was picked beside two other versions. The tile is one plank. The 0.16 m across the grain is wider than the thickest leg's girth (0.155 m), so no plank seam lies on a leg's face. The 0.25 m along the grain is longer than a front leg (0.235 m); a back leg is 0.2508 m long, so the grain repeats over its last 0.8 mm, at the top under the rail. 6875 px per metre is bar 08's: one pixel per 0.145 mm, the smallest gap the eye resolves (1 arcminute) at the nearest view, 0.5 m"
+    },
+    "RoomWall": {
+      "base": [
+        0.42,
+        0.33,
+        0.26
+      ],
+      "metal": 0.0,
+      "roughness": 0.9,
+      "why": "the values of bar 10's RoomWall, a look choice (a warm tan matt paint), kept so the two bars' rooms read alike; the owner's picture shows a warm tan wall behind the chair"
+    },
+    "RoomFloor": {
+      "base": [
+        0.09,
+        0.04,
+        0.02
+      ],
+      "metal": 0.0,
+      "roughness": 0.6,
+      "why": "the values of bar 10's RoomFloor, a look choice (a dark brown wooden floor, a plain colour with no grain), kept so the two bars' rooms read alike; the owner's picture shows a dark wooden floor"
+    }
+  }
+}

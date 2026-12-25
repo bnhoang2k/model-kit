@@ -494,3 +494,62 @@ def test_a_wrong_pruning_bound_breaks_the_old_path_pin(monkeypatch):
     monkeypatch.setattr(bvh_module, "_far2", lambda lo, hi, p: real(lo, hi, p) * 0.5)
     with pytest.raises((AssertionError, IndexError)):
         _assert_old_path(Bvh(tris), tris, pts, sizes=(12,))
+
+
+def _awkward_triangles(rng):
+    """Random triangles plus the ones the region split must not get wrong: zero-area (a point, a
+    segment, three collinear corners), needle-thin, and repeated (exact ties)."""
+    tris = rng.uniform(-1, 1, size=(60, 3, 3))
+    p = rng.uniform(-1, 1, size=3)
+    d = rng.normal(size=3)
+    tris = np.concatenate([tris, [
+        [p, p, p],  # a point
+        [p, p, p + d],  # a segment with a repeated corner
+        [p, p + d, p + 2 * d],  # collinear
+        [p, p + d, p + d + 1e-13 * rng.normal(size=3)],  # a needle, flat by DEGENERATE_SHARE
+    ]])
+    return np.concatenate([tris, tris[:5]])  # repeated faces tie exactly
+
+
+def test_the_region_split_equals_the_old_kernel_on_awkward_triangles_and_points():
+    """Each region's point is formed only on its rows: the same bits as forming all six and
+    choosing, on degenerate triangles, ties, and points on corners, edges and faces."""
+    rng = np.random.default_rng(31)
+    for _ in range(5):
+        tris = _awkward_triangles(rng)
+        pts = np.concatenate([_around(tris, 200, int(rng.integers(1 << 30))),
+                              _on_the_surface(tris, int(rng.integers(1 << 30)))])
+        # Every point against every triangle, rows paired directly (strided corner views).
+        rows_p = np.repeat(pts, len(tris), axis=0)
+        rows_t = np.tile(tris, (len(pts), 1, 1))
+        new = geom._closest_on_triangles(rows_p, rows_t[:, 0], rows_t[:, 1], rows_t[:, 2])
+        old = _old_closest_on_triangles(rows_p, rows_t[:, 0], rows_t[:, 1], rows_t[:, 2])
+        assert new.dtype == old.dtype and np.array_equal(new, old)
+        assert np.array_equal(np.signbit(new), np.signbit(old))
+        # Through the tree, which feeds the split contiguous per-triangle terms.
+        _assert_old_path(Bvh(tris), tris, pts, sizes=(7, 500))
+
+
+def test_the_tree_forms_its_triangle_terms_once():
+    tree = Bvh(blob(8, 12))
+    tree.closest(np.zeros((3, 3)))
+    terms = tree._terms
+    tree.closest(np.ones((3, 3)))
+    assert tree._terms is terms
+
+
+@pytest.mark.parametrize("shape", [lambda: blob(12, 20), lambda: soup(300, 0.2),
+                                   lambda: wavy_grid(8, 8)], ids=["blob", "soup", "open grid"])
+def test_along_is_the_first_hit_of_one_direction(shape):
+    tris = shape()
+    pts = _around(tris, 200, 4)
+    index = SurfaceIndex(tris)
+    hit = False
+    for way in ([0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.6, 0.0, -0.8]):
+        got = index.along(pts, np.array(way))
+        want = geom.ray_hits(tris, pts, np.tile(way, (len(pts), 1)))
+        np.testing.assert_array_equal(np.isfinite(got), np.isfinite(want))
+        _same_distance(got[np.isfinite(got)], want[np.isfinite(want)])
+        hit |= np.isfinite(got).any()
+        assert index.last_pairs < 0.5 * len(pts) * len(tris)
+    assert hit

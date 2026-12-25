@@ -11,7 +11,7 @@ class ManifestError(Exception):
 
 
 class RecordError(ManifestError):
-    """A record refused by its own validator (`View`, `Clip`, `Part`, `Style`). It keeps `where`
+    """A record refused by its own validator (such as `View`, `Clip` or `Part`). It keeps `where`
     (a short name for the record), `field` (the field at fault, or None for the record as a
     whole) and `why`, so a loader can re-raise it at the file and the field's place
     (`manifest.fields._built`) while a record built in code reads `<where>: <field>: <why>`."""

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from run_limits import HANG
 
 import model_kit.blender
 from model_kit.blender.axes import BLENDER_TO_GLTF
@@ -18,7 +19,6 @@ from model_kit.core.scene import _read_rig, load_scene
 
 FIX = Path(__file__).parents[1] / "core" / "fixtures"
 SELFTEST = Path(model_kit.blender.__file__).parent / "_selftest_fk.py"
-TIMEOUT = 240
 
 pytestmark = pytest.mark.blender
 
@@ -30,7 +30,7 @@ def _pose(raw: dict) -> dict:
 def _run(tmp_path: Path, body: str, *args: str):
     script = tmp_path / "script.py"
     script.write_text(body)
-    return run_blender(script, list(args), timeout=TIMEOUT)
+    return run_blender(script, list(args), timeout=HANG)
 
 
 def test_axis_matrix_is_z_up_to_y_up():
@@ -39,7 +39,7 @@ def test_axis_matrix_is_z_up_to_y_up():
 
 
 def test_fk_matches_blender(tmp_path):
-    result = run_blender(SELFTEST, [str(tmp_path)], timeout=TIMEOUT)
+    result = run_blender(SELFTEST, [str(tmp_path)], timeout=HANG)
     assert result.ok, result.log
     rig, clips = _read_rig(tmp_path / "rigs" / "shop" / "fk.json")
     assert clips == []

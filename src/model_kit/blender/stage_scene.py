@@ -3,9 +3,12 @@ camera's frame and a stage light as a Blender light. Run inside Blender; `bake_r
 `compare_render.py` import it."""
 
 import math
+from collections.abc import Sequence
 
 import bpy
 from mathutils import Vector
+
+from model_kit.core.errors import ManifestError
 
 WHITE = (1.0, 1.0, 1.0)  # the colour and strength every layer light is baked at
 UNIT = 1.0
@@ -31,13 +34,15 @@ def camera_frame(cam: dict):
 
 def make_light(light: dict, values: dict):
     """A Blender light for one stage light: white, strength 1, unless `values` (light id ->
-    {color, strength}; the comparison render and a test hook pass it) names it. `direction` is the way the light travels, in the glTF frame."""
+    {color, strength}; the comparison render and a test hook pass it) names it. The strength is
+    per real metre; the light's `scale` turns it into the layout's units. `direction` is the
+    way the light travels, in the glTF frame."""
     kind = light["kind"]
     given = values.get(light["id"], {})
     data = bpy.data.lights.new(light["id"], {"sun": "SUN", "point": "POINT", "spot": "SPOT",
                                              "area": "AREA"}[kind])
     data.color = tuple(given.get("color", WHITE))
-    data.energy = given.get("strength", UNIT)
+    data.energy = given.get("strength", UNIT) * light["scale"]
     if kind in ("point", "spot"):
         data.shadow_soft_size = light["radius_m"] or 0.0
     if kind == "spot":
@@ -51,4 +56,32 @@ def make_light(light: dict, values: dict):
     ob.location = to_blender(light["position"])
     if kind != "point":
         ob.rotation_euler = to_blender(light["direction"]).to_track_quat("-Z", "Y").to_euler()
+    return ob
+
+
+def link_glow(light_ob, glow: Sequence) -> list:
+    """Take each object of `glow` out of the light's light (receiver) and out of its shadows
+    (blocker), by Cycles light linking: two collections, each holding the objects with
+    link_state "EXCLUDE". Returns the collections it made, for the caller to remove with the
+    light. Makes none and returns [] when `glow` is empty."""
+    if not glow:
+        return []
+    made = []
+    for attr in ("receiver_collection", "blocker_collection"):
+        collection = bpy.data.collections.new(f"{light_ob.name}.{attr}")
+        for ob in glow:
+            collection.objects.link(ob)
+        for entry in collection.collection_objects:
+            entry.light_linking.link_state = "EXCLUDE"
+        setattr(light_ob.light_linking, attr, collection)
+        made.append(collection)
+    return made
+
+
+def glow_object(light: dict, name: str):
+    """The scene object a light's `glow` names. A name that is no object raises `ManifestError`."""
+    ob = bpy.data.objects.get(name)
+    if ob is None:
+        raise ManifestError(f"light {light['id']!r} lists glow part {name!r}, but the scene "
+                            f"holds no object of that name")
     return ob

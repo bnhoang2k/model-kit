@@ -24,6 +24,7 @@ from collections.abc import Collection, Iterator
 
 import numpy as np
 
+from model_kit.core import memo
 from model_kit.core.checks.branching._pieces import Grown
 from model_kit.core.grow.segments import (
     from_one_place,
@@ -65,6 +66,22 @@ def classify_gap(gap: float, r: float) -> str | None:
     return None
 
 
+def _content(a: np.ndarray) -> tuple:
+    """An array as its shape, dtype and bytes: equal exactly when the arrays hold the same values."""
+    return a.shape, a.dtype.str, a.tobytes()
+
+
+def _seat_of(pts: np.ndarray, radii: np.ndarray, parent_pts: np.ndarray,
+             parent_radii: np.ndarray, clearance: float) -> float:
+    """`seat_length`, worked out once per run for each distinct input. `seat_length` reads only its
+    five arguments, so the key is their content: a limb of a planted skeleton that did not move
+    finds the seat already measured, and one that moved misses."""
+    key = (_content(pts), _content(radii), _content(parent_pts), _content(parent_radii),
+           float(clearance))
+    return memo.cached("seat", key, lambda: seat_length(pts, radii, parent_pts, parent_radii,
+                                                         clearance))
+
+
 class Zones:
     """A skeleton's zones (`grow.segments`), worked out as they are asked for."""
 
@@ -78,7 +95,7 @@ class Zones:
         """How far along limb i its seat part runs (0 for a limb with no parent)."""
         if i not in self._seat:
             sk, p = self.sk, int(self.sk.parent[i])
-            self._seat[i] = 0.0 if p < 0 else seat_length(
+            self._seat[i] = 0.0 if p < 0 else _seat_of(
                 sk.limb_points(i), sk.limb_radii(i), sk.limb_points(p), sk.limb_radii(p),
                 self.clearance)
         return self._seat[i]
@@ -115,8 +132,10 @@ def _sibling_pairs(sk: Skeleton, limbs: set[int] | None) -> list[tuple[int, int]
     return [(b, c) for group in kids.values() for n, b in enumerate(group) for c in group[n + 1:]]
 
 
-def _box_pairs(lo: np.ndarray, hi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Every (i, j), i < j, whose boxes meet: sorted by box start along x, swept."""
+def _box_pairs_sweep(lo: np.ndarray, hi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Every (i, j), i < j, whose boxes meet: sorted by box start along x, swept. Every box whose
+    x range overlaps is a candidate, so a tree with many boxes makes far more candidates than
+    pairs; `_box_pairs` is the fast route and falls back to this one."""
     order = np.argsort(lo[:, 0], kind="stable")
     lo_s, hi_s = lo[order], hi[order]
     end = np.searchsorted(lo_s[:, 0], hi_s[:, 0], side="right")  # boxes starting before i ends
@@ -128,6 +147,76 @@ def _box_pairs(lo: np.ndarray, hi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     meet = np.all((lo_s[j, 1:] <= hi_s[i, 1:]) & (lo_s[i, 1:] <= hi_s[j, 1:]), axis=1)
     i, j = order[i[meet]], order[j[meet]]
     return np.minimum(i, j), np.maximum(i, j)
+
+
+# Limits on the grid route, memory and index-width bounds (not tolerances): the grid may hold at
+# most this many (box, cell) entries per box, and its flat indices must stay in int64.
+GRID_ENTRIES_PER_BOX = 64
+_INDEX_LIMIT = 2 ** 62
+
+
+def _box_pairs_grid(lo: np.ndarray, hi: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    """`_box_pairs_sweep`'s answer, in its order, found through a (y, z) grid: each box is binned
+    into the cells its y and z ranges cover, and the x sweep runs inside each cell. The cell size
+    (twice the median y/z extent) changes only the speed. Each pair is reported once, in the cell
+    that holds the larger of its two low corners, which lies in both boxes. None when the grid
+    does not apply (no boxes, a box that is not finite or is turned inside out, a median extent
+    of zero, indices that would overflow, too many entries): the caller then sweeps."""
+    n = len(lo)
+    if n == 0 or not (np.isfinite(lo).all() and np.isfinite(hi).all()) or (hi < lo).any():
+        return None
+    cell = float(np.median(hi[:, 1:] - lo[:, 1:])) * 2.0
+    reach = float(max(np.abs(lo[:, 1:]).max(), np.abs(hi[:, 1:]).max()))
+    if not (np.isfinite(cell) and cell > 0.0) or not reach / cell < 2.0 ** 50:
+        return None
+    c0 = np.floor(lo[:, 1:] / cell).astype(np.int64)
+    c1 = np.floor(hi[:, 1:] / cell).astype(np.int64)
+    ny, nz = c1[:, 0] - c0[:, 0] + 1, c1[:, 1] - c0[:, 1] + 1
+    entries = float(ny.astype(float) @ nz.astype(float))
+    ymin, zmin = int(c0[:, 0].min()), int(c0[:, 1].min())
+    width = int(c1[:, 1].max()) - zmin + 1
+    height = int(c1[:, 0].max()) - ymin + 1
+    if entries > GRID_ENTRIES_PER_BOX * n or float(height) * width * n >= _INDEX_LIMIT:
+        return None
+    # rank of each box along x, as the sweep sees it; box j starts before box i ends when its
+    # rank is below hi_rank[i], the same closed test as the sweep's searchsorted
+    order = np.argsort(lo[:, 0], kind="stable")
+    pos = np.empty(n, np.int64)
+    pos[order] = np.arange(n)
+    hi_rank = np.searchsorted(lo[order, 0], hi[:, 0], side="right")
+    cnt = ny * nz
+    box = np.repeat(np.arange(n), cnt)
+    local = np.arange(cnt.sum()) - np.repeat(np.cumsum(cnt) - cnt, cnt)
+    cy = c0[box, 0] + local // nz[box]
+    cz = c0[box, 1] + local % nz[box]
+    cid = (cy - ymin) * width + (cz - zmin)
+    key = cid * n + pos[box]  # entries sorted by (cell, x rank)
+    by_key = np.argsort(key, kind="stable")
+    key, box, cid = key[by_key], box[by_key], cid[by_key]
+    # inside a cell, the entries after k whose x rank is below hi_rank[box k]
+    end = np.searchsorted(key, cid * n + hi_rank[box], side="left")
+    count = np.maximum(end - np.arange(len(key)) - 1, 0)
+    ea = np.repeat(np.arange(len(key)), count)
+    eb = ea + 1 + np.arange(len(ea)) - np.repeat(np.cumsum(count) - count, count)
+    a, b = box[ea], box[eb]
+    meet = np.all((lo[b, 1:] <= hi[a, 1:]) & (lo[a, 1:] <= hi[b, 1:]), axis=1)
+    a, b, found_in = a[meet], b[meet], cid[ea[meet]]
+    home = np.floor(np.maximum(lo[a, 1:], lo[b, 1:]) / cell).astype(np.int64)
+    keep = (home[:, 0] - ymin) * width + (home[:, 1] - zmin) == found_in
+    a, b = a[keep], b[keep]
+    # the sweep's order: by x rank of the earlier box, then of the later one
+    pa, pb = pos[a], pos[b]
+    first, second = np.minimum(pa, pb), np.maximum(pa, pb)
+    by_rank = np.lexsort((second, first))
+    i, j = order[first[by_rank]], order[second[by_rank]]
+    return np.minimum(i, j), np.maximum(i, j)
+
+
+def _box_pairs(lo: np.ndarray, hi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Every (i, j), i < j, whose boxes meet, in the order of the x sweep (`_box_pairs_sweep`):
+    the grid route when it applies, else the sweep."""
+    found = _box_pairs_grid(lo, hi)
+    return _box_pairs_sweep(lo, hi) if found is None else found
 
 
 def limb_pairs(sk: Skeleton, only: Collection[tuple[int, int]] | None = None, *,

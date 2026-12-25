@@ -6,7 +6,10 @@
     model-kit sheet <pack.pack.json> --piece P --style S [--bar auto|<slug>|none] ...
     model-kit profile <build.py> [--blend B] [--top 30] [-- args ...]
     model-kit bars [--root bars] [--check]
-    model-kit bake <scene> --stage FILE [--replace] [--compare [--lights FILE] [--compare-out DIR]]
+    model-kit bake <scene> --stage FILE [--replace] [--compare [--lights FILE | --look NAME]
+                    [--compare-out DIR] [--compare-size N] [--compare-samples N]
+                    [--compare-gpu]]
+    model-kit bake-web <scene>
 
 Exit codes: 0 done, 1 a finding (a failed or partial gate, a stale bars index), 2 cannot start
 or the run was not ok. A usage error prints the usage and exits 2. Nothing here falls back
@@ -28,6 +31,7 @@ from model_kit import init as init_module
 from model_kit import sheet
 from model_kit.blender import runner
 from model_kit.core import gate
+from model_kit.core import tones as tones_module
 from model_kit.core.errors import ManifestError
 
 CANNOT_START = gate.CANNOT_START
@@ -87,18 +91,46 @@ def _run_profile(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_bake_web(args: argparse.Namespace) -> int:
+    for line in bake_module.write_web_pictures(args.scene / bake_module.BAKE_DIR):
+        print(line)
+    return 0
+
+
 def _run_bake(args: argparse.Namespace) -> int:
-    if (args.lights or args.compare_out) and not args.compare:
-        raise ManifestError("--lights and --compare-out go with --compare")
+    extras = (args.lights, args.compare_out, args.look, args.compare_size, args.compare_samples,
+              args.compare_gpu)
+    if any(x is not None for x in extras) and not args.compare:
+        raise ManifestError("--lights, --look, --compare-out, --compare-size, --compare-samples "
+                            "and --compare-gpu go with --compare")
+    if args.look is not None and args.lights is not None:
+        raise ManifestError("--look and --lights both set the layer values: give one")
+    for flag, value in (("--compare-size", args.compare_size),
+                        ("--compare-samples", args.compare_samples)):
+        if value is not None and value < 1:
+            raise ManifestError(f"{flag} must be at least 1, not {value}")
+    if args.look is not None:  # an unknown look is refused before the long bake
+        compare_module.look_values(compare_module.load_stage(args.stage), args.look)
+    if args.compare_gpu:  # so is a machine with no graphics card
+        compare_module.check_gpu()
     plan = bake_module.plan_bake(args.scene, args.stage)
     if args.compare and plan.out.exists() and not args.replace:
-        print(f"comparing the existing {plan.out}")  # never rewrite a bake that is kept
+        out = plan.out
+        print(f"comparing the existing {out}")  # never rewrite a bake that is kept
     else:
         out = bake_module.run_bake(plan, replace=args.replace, timeout=bake_module.BAKE_TIMEOUT)
         print(f"wrote {out}")
+    try:  # a tone is a number that never passes or fails: a bad read must not fail the bake
+        for line in tones_module.tone_lines(tones_module.surface_tones(out)):
+            print(line)
+    except ManifestError as exc:
+        print(f"TONE: cannot read {exc}", file=sys.stderr)
     if args.compare:
+        sizes = {k: v for k, v in (("long_side", args.compare_size),
+                                   ("samples", args.compare_samples)) if v is not None}
         rows = compare_module.compare(args.scene, args.stage, args.compare_out or (
-            args.scene.parent / "compare"), args.lights)
+            args.scene.parent / "compare"), args.lights, look=args.look,
+            gpu=bool(args.compare_gpu), **sizes)
         for camera, diff in rows:
             mean = "no pixel covered in both" if diff.mean is None else f"{diff.mean:.4f}"
             print(f"{camera} {mean} (covered in both {diff.both:.1%}, "
@@ -138,7 +170,7 @@ def _parser() -> argparse.ArgumentParser:
     guide_p = commands.add_parser("guide", help="print the steps a coding agent follows",
                                   description="Print the kit's AGENTS.md.")
     guide_p.add_argument("--where", action="store_true",
-                         help="print where this install keeps its bars and kind rules")
+                         help="print where this install keeps its bars, kind rules and reference")
     guide_p.set_defaults(run=init_module.run_guide)
 
     gate_p = commands.add_parser("gate", help="run named checks on a saved scene folder",
@@ -195,12 +227,34 @@ def _parser() -> argparse.ArgumentParser:
                              "and print the mean difference (sRGB, 0 to 1) per camera; the "
                              "number is shown, never judged")
     bake_p.add_argument("--lights", type=Path,
-                        help="with --compare: a JSON file of layer name to colour and strength "
-                             "(default: every layer white at 1)")
+                        help="with --compare: a JSON file of layer name to colour, strength and "
+                             "glow (default: every layer white at 1, no glow)")
+    bake_p.add_argument("--look", metavar="NAME",
+                        help="with --compare: draw both pictures at the stage's look NAME, its "
+                             "colour, strength and glow per layer; not with --lights")
+    bake_p.add_argument("--compare-size", type=int, metavar="N",
+                        help="with --compare: the long side of each picture in pixels "
+                             "(default: 320)")
+    bake_p.add_argument("--compare-samples", type=int, metavar="N",
+                        help="with --compare: Cycles samples per picture "
+                             "(default: 64)")
+    bake_p.add_argument("--compare-gpu", action="store_true", default=None,
+                        help="with --compare: draw the browser pictures on this machine's graphics "
+                             "card, as a visitor's browser does; stops where Chromium finds none "
+                             "(default: a software renderer, the same on every machine)")
     bake_p.add_argument("--compare-out", type=Path,
                         help="with --compare: where the two pictures go (default: compare/ "
                              "beside the scene folder)")
     bake_p.set_defaults(run=_run_bake)
+    web_p = commands.add_parser(
+        "bake-web", help="write an existing bake's pictures again as PNG, for a web host",
+        description="Write each layer picture of <scene>/bake again as <layer>.png beside its "
+                    ".exr: the float picture packed into an 8-bit PNG (shared exponent in "
+                    "alpha), for a page on a host that serves no .exr. `model-kit bake` does "
+                    "this itself; this command is for a bake made before it did. The page "
+                    "reads them with bakeFromPngFiles in js/bake-mixer.js.")
+    web_p.add_argument("scene", type=Path, help="the scene folder")
+    web_p.set_defaults(run=_run_bake_web)
     return parser
 
 

@@ -4,13 +4,16 @@ import json
 import struct
 from pathlib import Path
 
+import numpy as np
 import pytest
+from run_limits import HANG
 
 from model_kit.blender.runner import run_blender
-from model_kit.core.manifest import End, Ref, load_pack
+from model_kit.core.glb import read_glb_json
+from model_kit.core.manifest import End, Ref, load_materials, load_pack
+from model_kit.core.manifest.records import anisotropy_exported_radians
 from model_kit.core.units import Style
 
-TIMEOUT = 240
 UNITS = 1.0
 SPACING = 2.5
 
@@ -20,7 +23,7 @@ pytestmark = pytest.mark.blender
 def _run(tmp_path: Path, body: str, *args: str):
     script = tmp_path / "script.py"
     script.write_text(body)
-    result = run_blender(script, list(args), timeout=TIMEOUT)
+    result = run_blender(script, list(args), timeout=HANG)
     assert "Traceback" not in result.log, result.log
     return result
 
@@ -665,7 +668,8 @@ def test_every_part_field_declares_whether_it_is_tagged():
     assert not undeclared, f"declare metadata={{'tag': True or False}} on Part.{undeclared}"
     assert PART_TAGGED == tuple(f.name for f in fields(Part) if f.metadata["tag"])
     # The fields something else sets stay out, so `tag` is never asked to write them.
-    assert {f.name for f in fields(Part)} - set(PART_TAGGED) == {"name", "bones", "bind", "form"}
+    assert {f.name for f in fields(Part)} - set(PART_TAGGED) == {"name", "bones", "bind", "form",
+                                                                  "materials"}
 
 
 def test_every_tagged_part_field_round_trips(tmp_path):
@@ -1294,8 +1298,9 @@ def test_keep_offs_and_connectors(tmp_path):
                               "mount_part_not_a_name", "not_a_cable", "one_end",
                               "plug_names_no_part", "point_short", "radius_nan", "radius_zero",
                               "repeated_connector", "repeated_keep_off"], result.log
-    assert "coupler.radius" in raised["radius_zero"] and "above 0" in raised["radius_zero"]
-    assert "coupler.radius" in raised["radius_nan"]
+    # the record itself refuses a bad radius, as the keep-off is made
+    assert "'coupler': radius: must be above 0" in raised["radius_zero"]
+    assert "'coupler': radius: must be a finite number" in raised["radius_nan"]
     assert "coupler.point" in raised["point_short"]
     assert "feed.cap" in raised["cap_zero"] and "above 0" in raised["cap_zero"]
     assert "feed.ends" in raised["one_end"]
@@ -1371,3 +1376,232 @@ def test_register_carries_outlined_into_the_pack(tmp_path):
     assert (pack.pieces["Flat"].outlined, pack.pieces["Flat"].outlined_why) == (
         False, "the page draws it with no lines")
     assert (pack.pieces["Lined"].outlined, pack.pieces["Lined"].outlined_why) == (True, "")
+
+
+# --- the material table: what a surface is made of -----------------------------------------
+
+BLUE = [0.2, 0.4, 0.6]
+TABLE = {
+    "plain": {"base": BLUE, "metal": 0.3, "roughness": 0.7, "why": "a plain painted surface"},
+    "coated": {"base": BLUE, "metal": 0.0, "roughness": 0.5, "why": "a lacquered surface",
+               "clear_coat": {"amount": 0.8, "roughness": 0.1}},
+    "coat_roughness_zero": {"base": BLUE, "metal": 0.0, "roughness": 0.5, "why": "a sharp coat",
+                            "clear_coat": {"amount": 0.5, "roughness": 0.0}},
+    "coat_amount_zero": {"base": BLUE, "metal": 0.0, "roughness": 0.5, "why": "an unset coat",
+                         "clear_coat": {"amount": 0.0, "roughness": 0.2}},
+    "cloth": {"base": BLUE, "metal": 0.0, "roughness": 0.9, "why": "woven fibre",
+              "sheen": {"color": [0.9, 0.8, 0.7], "roughness": 0.4}},
+    "glass": {"base": BLUE, "metal": 0.0, "roughness": 0.1, "why": "a pane",
+              "transmission": 0.3, "ior": 1.45},
+    "glazed": {"base": BLUE, "metal": 0.0, "roughness": 0.1, "why": "a glaze",
+               "specular": {"amount": 0.6, "color": [0.9, 0.8, 0.7]}, "ior": 1.8},
+    "ruled": {"base": BLUE, "metal": 0.0, "roughness": 0.5, "why": "a measured surface",
+              "law": "a rule from a reference photo"},
+    "everything": {
+        "base": BLUE, "metal": 0.9, "roughness": 0.35, "why": "every field set",
+        "clear_coat": {"amount": 0.8, "roughness": 0.1},
+        "sheen": {"color": [0.9, 0.8, 0.7], "roughness": 0.4},
+        "anisotropy": {"strength": 0.5, "rotation_deg": 37.5},
+        "transmission": 0.3, "ior": 1.45,
+        "specular": {"amount": 0.6, "color": [0.9, 0.8, 0.7]},
+        "law": "every field, one rule"},
+}
+# In the file, 13, 23 and 25 degrees differ from float32(radians(deg)): the add-on turns a float32
+# fraction of a turn into radians. 15 and 90 match it. Each is exported and read back below.
+for _deg in (13, 23, 25, 15, 90):
+    TABLE[f"brushed_{_deg}"] = {
+        "base": BLUE, "metal": 1.0, "roughness": 0.4, "why": f"brushed at {_deg} degrees",
+        "anisotropy": {"strength": 0.5, "rotation_deg": _deg}}
+
+# Modes (the third argument): `slabs` is one slab per table material; `order` is one slab whose
+# slots are A, a plain style slot, B, A, each with a face; `uncarried` and `short` are `order` with
+# a finish that must raise (`short` gives the builder a table without B); `unused` adds a slot for
+# C that no face uses.
+MATERIAL_PACK = """
+from pathlib import Path
+from model_kit.blender import build, runner
+from model_kit.core.manifest import Listed, Recipe, View, load_materials
+
+out_dir, table_path, mode = runner.script_args()
+TABLE = load_materials(Path(table_path))
+build.reset()
+build.selftest_axes()
+mats = build.materials(TABLE)
+given = {"A": TABLE["A"]} if mode == "short" else TABLE
+pack = build.PackBuilder("mats", 1.0, Path(out_dir), None, crease_deg=35, materials=given)
+root = build.piece("Slabs")
+if mode == "slabs":
+    for i, name in enumerate(TABLE):
+        build.slab(name, i * 0.2, i * 0.2 + 0.1, 0, 0.1, 0, 0.1, mats[name], root,
+                   props={"listed": "slab", "group": name})
+else:
+    ob = build.slab("body", 0, 0.1, 0, 0.1, 0, 0.1, mats["A"], root,
+                    props={"listed": "slab", "group": "body"})
+    for m in (build.slots({"Ink": (0.1, 0.1, 0.1)})["Ink"], mats["B"], mats["A"]):
+        ob.data.materials.append(m)
+    for i, poly in enumerate(ob.data.polygons):  # every slot, A, Ink, B, A, has a face
+        poly.material_index = i % 4
+    if mode == "unused":  # a slot for C that no face uses
+        ob.data.materials.append(mats["C"])
+pack.register(root, view=View(1.0, "a test piece, seen from arm's length"), origin="floor",
+              recipe=Recipe("assembly", "build_mats.py"), done="One slab per material.",
+              listed=[Listed("slab", "A slab", "a catalogue", 0.01, None)],
+              size_class="prop", kind="furniture")
+try:
+    pack.finish(["Slabs"])
+    print("FINISHED")
+except Exception as exc:
+    print("RAISED", type(exc).__name__, exc)
+runner.done()
+"""
+
+
+def _material_run(tmp_path: Path, table: dict, mode: str = "slabs"):
+    path = tmp_path / "table.json"
+    path.write_text(json.dumps({"materials": table}))
+    out = tmp_path / "out"
+    result = _run(tmp_path, MATERIAL_PACK, str(out), str(path), mode)
+    return out, result
+
+
+def _f32(x: float) -> float:
+    return float(np.float32(x))
+
+
+def _same(file_value, want) -> bool:
+    """Equal once both sides round to float32, the only match rule."""
+    if isinstance(want, list | tuple):
+        return len(file_value) == len(want) and all(_same(a, b) for a, b in zip(file_value, want))
+    return _f32(file_value) == _f32(want)
+
+
+def _extensions_wanted(record) -> dict:
+    """What the file must hold for a record: one entry per extension, and no field the record
+    leaves at the glTF default (the exporter leaves a default out)."""
+    want = {}
+    if (c := record.clear_coat) is not None:
+        want["KHR_materials_clearcoat"] = {"clearcoatRoughnessFactor": c.roughness}
+        if c.amount != 0:
+            want["KHR_materials_clearcoat"]["clearcoatFactor"] = c.amount
+    if (s := record.sheen) is not None:
+        want["KHR_materials_sheen"] = {
+            "sheenColorFactor": list(s.color), "sheenRoughnessFactor": s.roughness}
+    if (a := record.anisotropy) is not None:
+        want["KHR_materials_anisotropy"] = {
+            "anisotropyStrength": a.strength,
+            "anisotropyRotation": anisotropy_exported_radians(a.rotation_deg)}
+    if record.transmission is not None:
+        want["KHR_materials_transmission"] = {"transmissionFactor": record.transmission}
+    if (sp := record.specular) is not None:
+        want["KHR_materials_specular"] = {
+            "specularFactor": sp.amount, "specularColorFactor": list(sp.color)}
+    if record.ior is not None:
+        want["KHR_materials_ior"] = {"ior": record.ior}
+    return want
+
+
+def test_every_material_value_is_in_the_exported_file(tmp_path):
+    out, result = _material_run(tmp_path, TABLE)
+    assert "FINISHED" in result.log.splitlines(), result.log
+    glb = read_glb_json(out / "mats.glb")
+    table = load_materials(tmp_path / "table.json")
+    by_name = {m["extras"]["material"]: m for m in glb["materials"]}
+    assert sorted(by_name) == sorted(TABLE)
+    for name, record in table.items():
+        got = by_name[name]
+        pbr = got["pbrMetallicRoughness"]
+        # A factor at its glTF default (1) may be absent from the file; absent reads as default.
+        assert _same(pbr.get("baseColorFactor", [1, 1, 1, 1]), [*record.base, 1.0]), name
+        assert _same(pbr.get("metallicFactor", 1.0), record.metal), name
+        assert _same(pbr.get("roughnessFactor", 1.0), record.roughness), name
+        want = _extensions_wanted(record)
+        have = got.get("extensions", {})
+        assert sorted(have) == sorted(want), (name, have)
+        for ext, fields in want.items():
+            assert sorted(have[ext]) == sorted(fields), (name, ext, have[ext])
+            for key, value in fields.items():
+                assert _same(have[ext][key], value), (name, ext, key, have[ext][key], value)
+        assert got["extras"] == ({"material": name, "law": record.law} if record.law
+                                 else {"material": name}), name
+
+
+def test_a_material_with_no_ior_exports_none(tmp_path):
+    glass = {k: v for k, v in TABLE["glass"].items() if k != "ior"}
+    table = {"clear": TABLE["plain"], "glass": glass, "tinted": glass | {"transmission": 0.6}}
+    out, result = _material_run(tmp_path, table)
+    assert "FINISHED" in result.log.splitlines(), result.log
+    materials = read_glb_json(out / "mats.glb")["materials"]
+    assert {m["extras"]["material"] for m in materials} == set(table)
+    assert [m for m in materials if "KHR_materials_transmission" in m.get("extensions", {})]
+    assert not [m for m in materials if "KHR_materials_ior" in m.get("extensions", {})]
+
+
+COAT_CONSTANT = """
+import re
+import bpy
+from pathlib import Path
+from model_kit.blender import runner
+from model_kit.core.manifest.records import EXPORTER_COAT_ROUGHNESS
+
+root = Path(bpy.utils.resource_path("LOCAL")) / "scripts" / "addons_core" / "io_scene_gltf2"
+text = (root / "io" / "com" / "constants.py").read_text()
+own = float(re.search(r"^BLENDER_COAT_ROUGHNESS\\s*=\\s*([0-9.eE+-]+)", text, re.M).group(1))
+print("COAT", own == EXPORTER_COAT_ROUGHNESS)
+runner.done()
+"""
+
+
+def test_the_refused_coat_roughness_is_the_exporter_s_own(tmp_path):
+    result = _run(tmp_path, COAT_CONSTANT)
+    assert result.ok, result.log
+    assert "COAT True" in result.log.splitlines(), result.log
+
+
+def test_a_part_lists_each_table_material_once_in_slot_order(tmp_path):
+    out, result = _material_run(tmp_path, {"A": TABLE["plain"], "B": TABLE["coated"]}, "order")
+    assert "FINISHED" in result.log.splitlines(), result.log
+    pack = load_pack(out / "mats.pack.json", Style(UNITS, {}, {}))
+    assert pack.pieces["Slabs"].parts[0].materials == ("A", "B")
+    assert sorted(pack.materials) == ["A", "B"]
+    # The file agrees with the pack: its materials are the part's, no more and no fewer.
+    names = {m["extras"]["material"] for m in read_glb_json(out / "mats.glb")["materials"]
+             if "extras" in m}
+    assert names == set(pack.pieces["Slabs"].parts[0].materials)
+
+
+def test_a_material_no_part_carries_is_refused(tmp_path):
+    table = {"A": TABLE["plain"], "B": TABLE["coated"], "C": TABLE["cloth"]}
+    out, result = _material_run(tmp_path, table, "uncarried")
+    raised = [line for line in result.log.splitlines() if line.startswith("RAISED ")]
+    assert len(raised) == 1 and "ManifestError" in raised[0], result.log
+    assert "['C']" in raised[0] and "no part carries" in raised[0]
+    assert not (out / "mats.glb").exists()
+
+
+def test_a_slot_no_face_uses_does_not_carry_its_material(tmp_path):
+    table = {"A": TABLE["plain"], "B": TABLE["coated"], "C": TABLE["cloth"]}
+    out, result = _material_run(tmp_path, table, "unused")
+    raised = [line for line in result.log.splitlines() if line.startswith("RAISED ")]
+    assert len(raised) == 1 and "ManifestError" in raised[0], result.log
+    assert "['C']" in raised[0] and "no part carries" in raised[0]
+    assert not (out / "mats.glb").exists() and not (out / "mats.pack.json").exists()
+
+
+def test_a_slot_naming_a_material_the_table_lacks_is_refused(tmp_path):
+    out, result = _material_run(tmp_path, {"A": TABLE["plain"], "B": TABLE["coated"]}, "short")
+    raised = [line for line in result.log.splitlines() if line.startswith("RAISED ")]
+    assert len(raised) == 1 and "'B'" in raised[0] and "table lacks" in raised[0], result.log
+    assert not (out / "mats.glb").exists()
+
+
+def test_a_pack_with_no_table_writes_the_same_extras_as_before(tmp_path):
+    out = tmp_path / "out"
+    result = _run(tmp_path, PACK, str(out))
+    assert result.ok, result.log
+    glb = read_glb_json(out / "shop.glb")
+    keys = {"listed", "group", "shape", "on", "role", "round"}  # `round`: a slab's rounded edge
+    assert all(set(n.get("extras", {})) <= keys for n in glb["nodes"])
+    assert not [m for m in glb["materials"] if "extras" in m]
+    pack = load_pack(out / "shop.pack.json", Style(UNITS, {}, {}))
+    assert pack.materials == {}
+    assert "materials" not in json.loads((out / "shop.pack.json").read_text())

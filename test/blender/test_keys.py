@@ -4,10 +4,9 @@ import json
 from pathlib import Path
 
 import pytest
+from run_limits import HANG
 
 from model_kit.blender.runner import run_blender
-
-TIMEOUT = 240
 
 pytestmark = pytest.mark.blender
 
@@ -115,7 +114,7 @@ runner.done()
 def _run(tmp_path: Path, body: str):
     script = tmp_path / "script.py"
     script.write_text(body)
-    return run_blender(script, [str(tmp_path)], timeout=TIMEOUT)
+    return run_blender(script, [str(tmp_path)], timeout=HANG)
 
 
 def test_keys_round_trip(tmp_path):

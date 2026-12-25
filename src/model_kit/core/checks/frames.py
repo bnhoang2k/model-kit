@@ -24,8 +24,10 @@ distance or an angle the check measures): a copy of the piece in another frame t
 reads; a copy whose geometry swaps y and z (a Blender-axes piece), then one moved clear of the
 points by `CALIBRATION_FAIL` times the contact length; a copy whose `off` is turned away from an
 outward normal at the nearest surface, one way after another and then reversed, by
-`CALIBRATION_FAIL` times the angle. The gate tries a unit's candidates in order and stops the run when the check
-catches none. A piece with points but no geometry in the scene is `Unmeasured` for them.
+`CALIBRATION_FAIL` times the angle. Behind each stands a dummy, one more piece with the fault built
+in: placed in another frame, a mount off its box, a hold that points into its box. The gate tries a unit's candidates in order and stops the run when the check
+catches none. A rule that the scene gives nothing to judge (no layout, no hold) is not applicable, and
+its unit says why. A piece with points but no geometry in the scene is `Unmeasured` for them.
 """
 
 from __future__ import annotations
@@ -38,7 +40,7 @@ import numpy as np
 
 from model_kit.core import kinds as recipe_kinds
 from model_kit.core.checks.entries import Entry, unit
-from model_kit.core.checks.pieces import with_piece
+from model_kit.core.checks.pieces import DUMMY_SIDE, box_mesh, free_name, with_piece
 from model_kit.core.errors import ManifestError
 from model_kit.core.geom import (
     NO_DIRECTION,
@@ -49,12 +51,13 @@ from model_kit.core.geom import (
     signed_volume,
 )
 from model_kit.core.manifest import Frame, Hold, Mount, Piece, Seat
-from model_kit.core.metagate import Finding, PlantUnit, Unmeasured
+from model_kit.core.metagate import Finding, Plant, PlantUnit, Unmeasured
 from model_kit.core.scene import PieceGeom, SceneCtx, part_key, piece_key
 from model_kit.core.sight import contact_length
 from model_kit.core.tolerances import CALIBRATION_FAIL, OFF_ANGLE_DEG
 
 NAME = "frames"
+FRAME, SURFACE, OFF = "frame match", "on surface", "off"  # its rules
 KINDS = frozenset({"assembly"})
 BLENDER = "blender"  # the axes a plant gives a piece; the loaders accept only `gltf`
 
@@ -102,7 +105,8 @@ def _frame_item(key: str, c: _Consumer) -> str:
 def _frame_entry(pack: str, name: str, piece: Piece, c: _Consumer) -> Entry:
     detail = (f"{c.kind} {c.name} reads frame {c.frame!r}, but the piece's frame.axes is "
               f"{piece.frame.axes!r}")
-    return Entry(_frame_item(piece_key(pack, name), c), piece.frame.axes == c.frame, detail)
+    return Entry(_frame_item(piece_key(pack, name), c), piece.frame.axes == c.frame, detail,
+                 FRAME)
 
 
 # --- on surface and off -----------------------------------------------------------------------
@@ -186,6 +190,63 @@ def _with_off(ctx: SceneCtx, pack: str, piece: Piece, hold: Hold, off: np.ndarra
     return with_piece(ctx, pack, piece.name, dataclasses.replace(piece, holds=holds))
 
 
+def _with_box(ctx: SceneCtx, pack: str, piece: Piece, **spots) -> tuple[str, SceneCtx]:
+    """The scene with one more piece in the pack, and its name: one box a few contact lengths wide,
+    its top at y = 0, with the real piece's view, frame and stations and only these holds or mounts.
+    A dummy stands on it."""
+    side = DUMMY_SIDE * (_limit(ctx, pack, piece) or 1.0)
+    name = free_name(ctx.packs[pack].pieces, piece.name)
+    bare = dataclasses.replace(piece, name=name, **{
+        "listed": (), "parts": (), "holds": (), "seats": (), "mounts": (), "rig": None,
+        "connectors": (), "keep_off": (), "lights": ()} | spots)
+    box = box_mesh(np.array([-side, -side, -side]), np.array([side, 0.0, side]))
+    ctx = with_piece(ctx, pack, name, bare)
+    return name, dataclasses.replace(ctx, pieces={
+        **ctx.pieces, piece_key(pack, name): PieceGeom(name, {"box": box})})
+
+
+def _frame_dummy(ctx: SceneCtx, pack: str, piece: Piece, c: _Consumer, other: str) -> Plant:
+    """The consumer places one more piece, which is in the frame `other`."""
+    name, planted = _with_box(ctx, pack, piece, frame=Frame(other, piece.frame.origin))
+    if c.kind == "clip":
+        clip = ctx.clips[c.name]
+        ref = next(r for r in (*clip.floor_gear.pieces.values(), *clip.props.values())
+                   if (r.pack, r.piece) == (c.pack, c.piece))
+        if ref in clip.floor_gear.pieces.values():
+            gear = {**clip.floor_gear.pieces, name: dataclasses.replace(ref, id=name, piece=name)}
+            clip = dataclasses.replace(clip, floor_gear=dataclasses.replace(
+                clip.floor_gear, pieces=gear))
+        else:
+            clip = dataclasses.replace(clip, props={**clip.props, name: dataclasses.replace(
+                ref, id=name, piece=name)})
+        planted = dataclasses.replace(planted, clips={**ctx.clips, c.name: clip})
+    else:
+        layout = ctx.layouts[c.name]
+        ref = next(r for r in layout.placements.values() if (r.pack, r.piece) == (c.pack, c.piece))
+        placements = {**layout.placements, name: dataclasses.replace(ref, id=name, piece=name)}
+        planted = dataclasses.replace(planted, layouts={
+            **ctx.layouts, c.name: dataclasses.replace(layout, placements=placements)})
+    item = _frame_item(piece_key(pack, name), c)
+    return Plant(f"dummy piece in frame {other}: {item}", item, planted, rule=FRAME)
+
+
+def _surface_dummy(ctx: SceneCtx, pack: str, piece: Piece, limit: float) -> Plant:
+    """A box with a mount that stands clear of its top."""
+    mount = Mount("dummy", "rest", (0.0, CALIBRATION_FAIL * limit, 0.0), (0.0, 1.0, 0.0), "box", None)
+    name, planted = _with_box(ctx, pack, piece, mounts=(mount,))
+    item = f"{piece_key(pack, name)} mount dummy on-surface"
+    return Plant(f"dummy mount off its box: {item}", item, planted, rule=SURFACE)
+
+
+def _off_dummy(ctx: SceneCtx, pack: str, piece: Piece, hold: Hold) -> Plant:
+    """A box with a hold on its top whose `off` points into it."""
+    hold = dataclasses.replace(hold, id="dummy", surface=("box",), sub_box=None,
+                               point=(0.0, 0.0, 0.0), off=(0.0, -1.0, 0.0))
+    name, planted = _with_box(ctx, pack, piece, holds=(hold,))
+    item = f"{piece_key(pack, name)} hold dummy off"
+    return Plant(f"dummy hold into its box: {item}", item, planted, rule=OFF)
+
+
 def _rows(piece: Piece, geom: PieceGeom) -> list[tuple[str, Hold | Seat | Mount, tuple[str, ...]]]:
     """Each hold, seat and mount of the piece with the surface parts it is read against."""
     return [("hold", h, h.surface) for h in piece.holds] \
@@ -215,7 +276,7 @@ def _point_entries(ctx: SceneCtx, pack: str, piece: Piece,
         distance, normals = _nearest(_surface(geom, names, what), spot.point)
         if want_on:
             yield Entry(on_item, distance <= limit,
-                        f"{distance:.4f} from its surface (limit {limit:.4f})")
+                        f"{distance:.4f} from its surface (limit {limit:.4f})", SURFACE)
         if not want_off:
             continue
         off = _unit(spot.off, what)
@@ -225,7 +286,7 @@ def _point_entries(ctx: SceneCtx, pack: str, piece: Piece,
         yield Entry(off_item, angle <= OFF_ANGLE_DEG,
                     f"off turns {angle:.1f} degrees from the outward normal (limit "
                     f"{OFF_ANGLE_DEG:g})" + (", so it points into the surface" if angle > 90.0
-                                             else ""))
+                                             else ""), OFF)
 
 
 def _point_units(ctx: SceneCtx, pack: str, piece: Piece) -> Iterator[PlantUnit]:
@@ -240,11 +301,13 @@ def _point_units(ctx: SceneCtx, pack: str, piece: Piece) -> Iterator[PlantUnit]:
         ("moved", _moved(ctx, key, CALIBRATION_FAIL * limit))]  # once a piece
     for kind, spot, names in _rows(piece, geom):
         if away is not None:
-            yield unit(f"{key} {kind} {spot.id} on-surface", away)
+            yield unit(f"{key} {kind} {spot.id} on-surface", away, rule=SURFACE,
+                       dummy=_surface_dummy(ctx, pack, piece, limit))
         if kind == "hold":
             what = f"{key} {kind} {spot.id}"
             normals = _nearest(_surface(geom, names, what), spot.point)[1]
-            yield unit(f"{key} hold {spot.id} off", _tilts(ctx, pack, piece, spot, normals))
+            yield unit(f"{key} hold {spot.id} off", _tilts(ctx, pack, piece, spot, normals),
+                       rule=OFF, dummy=_off_dummy(ctx, pack, piece, spot))
 
 
 # --- the check --------------------------------------------------------------------------------
@@ -267,10 +330,35 @@ def _entries(ctx: SceneCtx, only: Collection[str] | None) -> Iterator[Entry]:
 def _findings(ctx: SceneCtx, only: Collection[str] | None) -> list[Finding]:
     for c in _consumers(ctx):  # a consumer of a piece the scene lacks stops the run
         _piece_of(ctx, c)
-    return [Finding(NAME, e.item, e.detail) for e in _entries(ctx, only) if not e.ok]
+    return [Finding(NAME, e.item, e.detail, e.rule) for e in _entries(ctx, only) if not e.ok]
+
+
+def _idle(ctx: SceneCtx, rule: str) -> str:
+    """Why no piece gives this rule anything to judge."""
+    if rule == FRAME:
+        return "no clip or layout places an assembly piece"
+    pieces = [piece for _, _, piece in recipe_kinds.pieces_of_kind(ctx, KINDS)]
+    if rule == OFF:
+        return ("no piece with a hold has geometry" if any(p.holds for p in pieces)
+                else "no piece has a hold")
+    if any(p.holds or p.seats or p.mounts for p in pieces):
+        return "no piece with a hold, seat or mount has both geometry and a view"
+    return "no piece has a hold, seat or mount"
 
 
 def _units(ctx: SceneCtx) -> Iterator[PlantUnit]:
+    named = set()
+    for u in _planted(ctx):
+        named.add(u.rule)
+        yield u
+    if named:
+        for rule in Frames.rules:
+            if rule not in named:
+                yield PlantUnit(f"{rule} rule", (), not_applicable=_idle(ctx, rule), rules=(rule,))
+
+
+def _planted(ctx: SceneCtx) -> Iterator[PlantUnit]:
+    """A unit for each item, from the manifest and the geometry alone."""
     consumers = _consumers(ctx)
     for pack, name, piece in recipe_kinds.pieces_of_kind(ctx, KINDS):
         key = piece_key(pack, name)
@@ -278,8 +366,9 @@ def _units(ctx: SceneCtx) -> Iterator[PlantUnit]:
             if (c.pack, c.piece) == (pack, name):
                 other = BLENDER if c.frame != BLENDER else "gltf"  # a frame the consumer is not in
                 yield unit(_frame_item(key, c), [("frame", with_piece(
-                    ctx, pack, name, dataclasses.replace(piece, frame=Frame(other,
-                                                                            piece.frame.origin))))])
+                    ctx, pack, name, dataclasses.replace(
+                        piece, frame=Frame(other, piece.frame.origin))))], rule=FRAME,
+                    dummy=_frame_dummy(ctx, pack, piece, c, other))
         if key not in ctx.pieces:
             continue
         yield from _point_units(ctx, pack, piece)
@@ -288,6 +377,7 @@ def _units(ctx: SceneCtx) -> Iterator[PlantUnit]:
 class Frames:
     name = NAME
     kinds: frozenset[str] = KINDS
+    rules = (FRAME, SURFACE, OFF)
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
         return list(_units(ctx))

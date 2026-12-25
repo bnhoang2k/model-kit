@@ -2,8 +2,8 @@
 check's plants are caught on every one of them.
 
 The bud grower (`buds.py`): the two tiny species (two-ranked with no terminal bud, spiral with
-one), seeds 1 to 8, at 0.5, 1.0 and 1.5 m full and 1.5 m lite (`bud_sweep_cases`), against the
-five kept checks. A downstream check only: a finding here is a grower defect, fixed by a general
+one), seeds 1 to 8, at 0.5, 1.0 and 1.5 m full and 1.5 m lite (`bud_sweep_cases`), and the
+shipped species' lite trees at seeds their bars do not use (`SHIPPED`), against the five kept checks. A downstream check only: a finding here is a grower defect, fixed by a general
 rule for every species in `core/grow/buds.py`, never by moving a tolerance. The tolerances come
 from the four measured trees and their sources (`core/tolerances.py`, `core/grow/shape.py`).
 """
@@ -21,11 +21,15 @@ from model_kit.core.checks.branching._pairs import limb_pairs
 from model_kit.core.tolerances import CALIBRATION_FAIL, NEAR_OF_RADIUS, SEAT_ZONE_OPENS_OF_RADIUS
 
 from .branching_scene import (
+    SHIPPED,
+    SHIPPED_SEEDS,
     bud_case_label,
     bud_ctx,
     bud_sweep_cases,
     bud_tree,
     plants_caught,
+    shipped_lite,
+    viewed_ctx,
 )
 
 # The five checks that judge any skeleton. The plant checks (also in BRANCHING_CHECKS) have
@@ -42,6 +46,17 @@ def _id(case) -> str:
 @pytest.mark.parametrize("case", bud_sweep_cases(), ids=_id)
 def test_new_grower_sweep_is_clean(case):
     ctx = bud_ctx(*case)
+    for make in KEPT:
+        check = make()
+        assert check.run(ctx) == [], check.name
+
+
+@pytest.mark.parametrize("seed", SHIPPED_SEEDS)
+@pytest.mark.parametrize("species", SHIPPED)
+def test_a_shipped_species_is_clean_at_other_seeds(species, seed):
+    """The tiny species' limbs stay thin; a redbud's low limb gets many twigs thick, so only a
+    whole tree shows wood that sinks into the soil under an axis that clears it."""
+    ctx = viewed_ctx(shipped_lite(species, seed), view=SHIPPED[species][2])
     for make in KEPT:
         check = make()
         assert check.run(ctx) == [], check.name

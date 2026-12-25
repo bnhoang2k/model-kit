@@ -48,6 +48,22 @@ def bud_rules(species: str):
     return load_rules(GROW_FIXTURES / f"{species}.rules.json", kit=KIT_RULES)
 
 
+# The shipped species at their bars' lite heights and nearest lite views, at seeds the bars do not
+# use. Redbud 5 and 12 are trees whose axes all clear the soil while a low limb's wood, once
+# thick, would not.
+SHIPPED = {"redbud": (REPO / "bars" / "02-redbud" / "redbud.rules.json", 5.0, View(20.0, "lite")),
+           "sweetgum": (REPO / "bars" / "04-sweetgum" / "sweetgum.rules.json", 3.17,
+                        View(15.0, "lite"))}
+SHIPPED_SEEDS = (5, 12)
+
+
+@cache
+def shipped_lite(species: str, seed: int) -> Skeleton:
+    path, height_m, _ = SHIPPED[species]
+    return grow_buds(load_rules(path, kit=KIT_RULES), piece=PIECE, height_m=height_m, seed=seed,
+                     lite=True, units_per_metre=UPM)
+
+
 def v2_rules_file(species: str, folder: Path) -> Path:
     """A copy of the fixture species' rules in `folder` without `tubes.sides` and `lite.tube_sides`
     (and the rows only they cite): the rules of a buds-v2 tree, whose sides come from the view."""
@@ -335,12 +351,16 @@ def findings(check, ctx, only=None):
 
 
 def plants_caught(check, ctx) -> list[tuple[str, bool]]:
-    """(label, caught) for each plant unit: the label of its first candidate, caught when some
-    candidate is (the run on its scope names its item). A unit with no candidate reads
+    """(label, caught) for each plant unit that applies: the label of its first plant, caught when
+    some plant is (the run on its scope names its item and rule). A unit with no plant reads
     ("no plant: <item>", False), as it stops the gate."""
-    return [(unit.candidates[0].label if unit.candidates else f"no plant: {unit.item}",
-             any(caught(check, p) for p in unit.candidates))
-            for unit in check.plants(ctx)]
+    out = []
+    for planted in check.plants(ctx):
+        if not planted.not_applicable:
+            plants = planted.candidates if planted.dummy is None else (*planted.candidates, planted.dummy)
+            out.append((plants[0].label if plants else f"no plant: {planted.item}",
+                        any(caught(check, p) for p in plants)))
+    return out
 
 
 def limb_index(sk: Skeleton, name: str) -> int:

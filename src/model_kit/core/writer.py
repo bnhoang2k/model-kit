@@ -17,6 +17,8 @@ import os
 import tempfile
 from pathlib import Path
 
+import numpy as np
+
 from model_kit.core.errors import ManifestError
 from model_kit.core.manifest import (
     FINISHES,
@@ -28,6 +30,7 @@ from model_kit.core.manifest import (
     End,
     Layout,
     Listed,
+    Material,
     Pack,
     Piece,
     RigSpec,
@@ -154,6 +157,8 @@ def _part_json(p) -> dict:
         out["retains"] = list(p.retains)
     if p.rests_on:
         out["rests_on"] = list(p.rests_on)
+    if p.materials:
+        out["materials"] = list(p.materials)
     return out
 
 
@@ -209,6 +214,31 @@ def _listed_json(x: Listed) -> dict:
     return out
 
 
+def _material_json(m: Material) -> dict:
+    out = {"base": _vec(m.base), "metal": m.metal, "roughness": m.roughness, "why": m.why}
+    if m.clear_coat is not None:
+        out["clear_coat"] = {"amount": m.clear_coat.amount, "roughness": m.clear_coat.roughness}
+    if m.sheen is not None:
+        out["sheen"] = {"color": _vec(m.sheen.color), "roughness": m.sheen.roughness}
+    if m.anisotropy is not None:
+        out["anisotropy"] = {"strength": m.anisotropy.strength,
+                             "rotation_deg": m.anisotropy.rotation_deg}
+    if m.transmission is not None:
+        out["transmission"] = m.transmission
+    if m.ior is not None:
+        out["ior"] = m.ior
+    if m.specular is not None:
+        out["specular"] = {"amount": m.specular.amount, "color": _vec(m.specular.color)}
+    if m.pattern is not None:
+        out["pattern"] = {"name": m.pattern.name, "tile_m": _vec(m.pattern.tile_m),
+                          "px_per_m": m.pattern.px_per_m}
+        if m.pattern.params:
+            out["pattern"]["params"] = dict(m.pattern.params)
+    if m.law:
+        out["law"] = m.law
+    return out
+
+
 def _piece_json(p: Piece) -> dict:
     out = {
         "frame": {"axes": p.frame.axes, "origin": p.frame.origin},
@@ -237,6 +267,12 @@ def _piece_json(p: Piece) -> dict:
         out["rig"] = _rig_json(p.rig)
     if p.connectors:
         out["connectors"] = [_connector_json(c) for c in p.connectors]
+    if p.lights:
+        out["lights"] = [_drop_none({
+            "id": x.id, "kind": x.kind, "point": _vec(x.point), "part": x.part,
+            "glow": list(x.glow), "why": x.why,
+            "axis": None if x.axis is None else _vec(x.axis), "cone_deg": x.cone_deg,
+            "blend": x.blend, "radius": x.radius}) for x in p.lights]
     if p.view is not None:
         out["view"] = {"nearest_m": p.view.nearest_m, "why": p.view.why}
         if p.view.hidden:
@@ -256,9 +292,12 @@ def _piece_json(p: Piece) -> dict:
 
 def pack_json(pack: Pack) -> dict:
     """A pack as the JSON `load_pack` reads."""
-    return _drop_none({"pack": pack.name, "units_per_metre": pack.units_per_metre,
-                       "spacing": pack.spacing,
-                       "pieces": {name: _piece_json(p) for name, p in pack.pieces.items()}})
+    out = _drop_none({"pack": pack.name, "units_per_metre": pack.units_per_metre,
+                      "spacing": pack.spacing,
+                      "pieces": {name: _piece_json(p) for name, p in pack.pieces.items()}})
+    if pack.materials:
+        out["materials"] = {name: _material_json(m) for name, m in pack.materials.items()}
+    return out
 
 
 def _windows(windows) -> list[list[float]]:
@@ -330,20 +369,52 @@ def _check_measured(pack: Pack, path: Path) -> None:
                                     "numbers and bools")
 
 
+def _field_difference(wrote, back, prefix: str = "", skip: str | None = None) -> str | None:
+    """The first field of two records of one class that differs, or None."""
+    for field in dataclasses.fields(wrote):
+        a, b = getattr(wrote, field.name), getattr(back, field.name)
+        if field.name != skip and a != b:
+            return f"{prefix}{field.name}: wrote {a!r}, read back {b!r}"
+    return None
+
+
+def _table_difference(name: str, wrote: dict, back: dict) -> str | None:
+    """The first difference of two tables of records, or None."""
+    if list(wrote) != list(back):
+        return f"{name}: wrote {list(wrote)}, read back {list(back)}"
+    found = (_field_difference(record, back[key], f"{name}.{key}.")
+             for key, record in wrote.items())
+    return next((why for why in found if why is not None), None)
+
+
 def _first_difference(wrote: Pack, back: Pack) -> str:
     """Where two packs first differ, as `<field path>: wrote ..., read back ...`."""
-    for field in ("name", "units_per_metre"):
-        if getattr(wrote, field) != getattr(back, field):
-            return f"{field}: wrote {getattr(wrote, field)!r}, read back {getattr(back, field)!r}"
-    if list(wrote.pieces) != list(back.pieces):
-        return f"pieces: wrote {list(wrote.pieces)}, read back {list(back.pieces)}"
-    for name, piece in wrote.pieces.items():
-        other = back.pieces[name]
-        for field in dataclasses.fields(piece):
-            a, b = getattr(piece, field.name), getattr(other, field.name)
-            if a != b:
-                return f"pieces.{name}.{field.name}: wrote {a!r}, read back {b!r}"
-    return "the records differ"
+    return (_field_difference(wrote, back, skip="pieces")
+            or _table_difference("pieces", wrote.pieces, back.pieces) or "the records differ")
+
+
+def check_clips_read_back(wrote: dict[str, Clip], back: dict[str, Clip], path: Path) -> None:
+    """Raise a `ManifestError` naming `path` and the first field that differs unless the clips
+    read back from `path` are the ones written. A list or an array a build put where the record
+    has a tuple is the same value, so it is no difference."""
+    wrote, back = (_with_tuples(table) for table in (wrote, back))
+    if back != wrote:
+        raise ManifestError(f"{path}: the clips do not read back as the same records: "
+                            f"{_table_difference('clips', wrote, back) or 'the records differ'}")
+
+
+def _with_tuples(value):
+    """`value` with every list and numpy array in it, at any depth, as a tuple."""
+    if isinstance(value, (np.ndarray, np.generic)):
+        value = value.tolist()
+    if isinstance(value, (list, tuple)):
+        return tuple(_with_tuples(v) for v in value)
+    if isinstance(value, dict):
+        return {key: _with_tuples(v) for key, v in value.items()}
+    if dataclasses.is_dataclass(value):
+        return dataclasses.replace(value, **{f.name: _with_tuples(getattr(value, f.name))
+                                             for f in dataclasses.fields(value) if f.init})
+    return value
 
 
 def pack_text(pack: Pack, path: Path) -> str:
@@ -410,7 +481,7 @@ def layout_json(layout: Layout) -> dict:
         "placements": {pid: _drop_none({
             "pack": p.pack, "piece": p.piece, "position": _vec(p.position),
             "quaternion": _vec(p.quaternion), "on": None if p.on is None else str(p.on),
-            "rests_on": p.rests_on,
+            "rests_on": p.rests_on, "against": list(p.against) or None,
         }) for pid, p in layout.placements.items()},
         "stands": {sid: {"position": _vec(s.position), "facing": _vec(s.facing),
                          "posture": s.posture, "clip": s.clip}

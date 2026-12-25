@@ -19,6 +19,7 @@ from model_kit.core.checks import joints
 from model_kit.core.checks.connectors import Connectors
 from model_kit.core.checks.pieces import PartMesh
 from model_kit.core.checks.receiver import Receiver
+from model_kit.core.geom import is_closed
 from model_kit.core.metagate import Unmeasured, run_gate
 from model_kit.core.scene import PieceGeom, load_scene
 
@@ -31,7 +32,7 @@ from .assembly_scenes import (
     with_piece,
     with_stool,
 )
-from .piece_scenes import chosen, tried_and_caught
+from .piece_scenes import accepted, chosen, tried_and_caught
 from .sight_scenes import viewed
 
 BARS = Path(__file__).resolve().parents[3] / "bars"
@@ -134,7 +135,27 @@ def test_a_point_buried_deeper_than_locate_is_off_the_host_not_a_crash():
     block = mesh("block", box((-0.5, 0.0, -0.5), (0.5, 1.0, 0.5)))
     plug = mesh("plug", box((-0.01, 0.98, -0.01), (0.01, 1.01, 0.01)))
     result = seat(plug, block, point=(0.0, 0.96, 0.0), locate=0.025)
-    assert result.status == joints.OFF_HOST and "inside the material" in result.detail
+    assert (result.status, result.rule) == (joints.OFF_HOST, joints.BURIED)
+    assert "inside the material" in result.detail
+
+
+@pytest.mark.parametrize("out", [UP, (0.0, -1.0, 0.0), (0.6, 0.0, 0.8), (0.3, -0.5, 0.2)])
+@pytest.mark.parametrize("locate", [LOCATE, 1.5e-4])
+@pytest.mark.parametrize("rule", [*joints.REST_RULES, *joints.BORE_RULES])
+def test_a_specimen_shows_its_own_rule_and_no_other(rule, locate, out):
+    """Seated on the way the joint points and at a contact length 160 times shorter: each specimen
+    passes every rule asked before its own, and its host is a closed solid, as a port needs."""
+    point = np.array([0.7, 1.3, -2.1])
+    guest, host = joints.specimen(rule, point, out, locate)
+    assert is_closed(host)
+    result = seat(mesh("guest", guest), mesh("host", host), point=point, locate=locate, bore=out)
+    assert result.rule == rule and not result.seated
+    if rule in joints.REST_RULES:
+        rest = seat(mesh("guest", guest), mesh("host", host), point=point, locate=locate, bore=None)
+        assert rest.rule == rule
+    else:  # only a joint that needs a hole asks it
+        assert seat(mesh("guest", guest), mesh("host", host), point=point, locate=locate,
+                    bore=None).seated
 
 
 def test_seat_has_no_default_for_the_bore():
@@ -164,11 +185,13 @@ LAMP_SEAT = "lamp:Lamp mains end1 seat"
 
 def test_plug_on_a_face_with_no_bore_fails_on_two_pieces():
     """A plug moved onto the face beside its bore fails the seat rule, on the assembly scene's
-    lead and on bar 05's lamp; the gate keeps that move as the plant of both."""
+    lead and on bar 05's lamp; the gate keeps that move as the plant of the no-ring rule of both."""
     for ctx, item in ((make_ctx(), LEAD_SEAT), (bar05(), LAMP_SEAT)):
         assert Connectors().run(ctx) == []
         assert item in tried_and_caught(Connectors(), ctx)
-        plant = next(p for p in chosen(Connectors(), ctx) if p.item == item)
+        (unit,) = [u for u in Connectors().plants(ctx)
+                   if (u.item, u.rule) == (item, joints.NO_RING)]
+        plant = accepted(Connectors(), unit)
         assert plant.label.startswith("moved a peg's width aside")
         (found,) = Connectors().run(plant.ctx, only={item})
         assert "no bore round it" in found.detail, found.detail
@@ -259,7 +282,7 @@ def test_guest_moved_off_its_host_part_fails_on_two_pieces():
     assert all("host part deck" in detail for detail in got.values()), got
     for plant in (p for p in chosen(Receiver(), ctx) if p.item in touches):
         (found,) = Receiver().run(plant.ctx, only={plant.item})
-        assert "from" in found.detail
+        assert found.rule == plant.rule
 
 
 def test_stool_moved_off_its_host_part_fails_on_a_second_shape():
@@ -271,7 +294,7 @@ def test_stool_moved_off_its_host_part_fails_on_a_second_shape():
     assert {"room lamp touch", "room stool touch"} <= set(tried_and_caught(Receiver(), ctx))
     for plant in (p for p in chosen(Receiver(), ctx) if p.item == "room stool touch"):
         (found,) = Receiver().run(plant.ctx, only={plant.item})
-        assert "from" in found.detail
+        assert found.rule == plant.rule
     named_elsewhere = with_mount(ctx, "Rack", "perch", part="frame")
     (found,) = Receiver().run(named_elsewhere)
     assert found.item == "room stool touch" and "host part frame" in found.detail, found
@@ -383,7 +406,8 @@ def test_the_off_host_candidate_is_caught_on_two_real_pieces():
     """The plug moved out of reach of the joint's point reads off_host on the assembly scene's
     lead and on bar 05's lamp, two different pieces with different sockets."""
     for ctx, item in ((make_ctx(), LEAD_SEAT), (bar05(), LAMP_SEAT)):
-        (unit,) = [u for u in Connectors().plants(ctx) if u.item == item]
+        (unit,) = [u for u in Connectors().plants(ctx)
+                   if (u.item, u.rule) == (item, joints.POINT_OFF_GUEST)]
         away = [p for p in unit.candidates if p.label.startswith("moved out of reach")]
         assert away
         for plant in away:

@@ -83,6 +83,12 @@ FLARE_RINGS = 4
 # A flare ring closer than this share of the radius to a ring already there is not added.
 FLARE_MIN_GAP_OF_RADIUS = 0.25
 
+# The pack welds corners equal to this many decimals (model units) into one vertex.
+WELD_DECIMALS = 6
+# Two points further apart than this differ by more than one rounding step on some axis, so they
+# are never welded. Rings closer along a limb than this are one ring.
+WELD_REACH = 3.0 ** 0.5 * 10.0 ** -WELD_DECIMALS
+
 # A petiole ribbon whose cross product with UP is shorter than this is vertical: it takes the
 # leaf's own across axis for its width.
 PETIOLE_FLAT_EPS = 1e-5
@@ -137,6 +143,26 @@ SELF_PIECE_OF_WINDOW = 0.25
 # The shadow grid's cell edge, in internodes. Palubicki et al. 2009 sec 6: "each cell edge
 # approximately the same length as an internode".
 SHADOW_CELL_OF_INTERNODE = 1.0
+
+# A point's place in the shadow grid, in cells, is rounded to this many decimals before its cell is
+# chosen. The grid is laid from its lowest point, so that point always lies exactly on a cell face,
+# and points a whole number of cells from it do too: a last-bit difference between two computers put
+# them on either side, and the whole tree grew differently. Rounded, a point on a face takes the
+# cell above it, as exact arithmetic says.
+# CHOICE: 6. Float error there is about 1e-13 cells, far under a millionth, and a millionth of an
+# internode is nothing to a shadow. Numerics, not a species fact.
+CELL_DECIMALS = 6
+
+# Every direction the bud grower keeps is rounded to this many decimals where it is made. The last
+# bit of a cos or a sin is the math library's; rounded at the source, it never adds up along an axis.
+# CHOICE: 10. Far over the float error (1e-16 per step), and a tenth of what the frames of a tree
+# must hold (unit and at right angles to 1e-9). Numerics, not a species fact.
+STATE_DECIMALS = 10
+
+# A pipe's radius over its tip's, `n ** (1 / D)`, is rounded to this many decimals, for the same
+# reason: a power's last bit is the math library's.
+# CHOICE: 11. It keeps the pipe model's sums to about 1e-11 of themselves. Numerics.
+PIPE_DECIMALS = 11
 
 # The band the grow's scale must lie in: the height the rules cite for the grown (whole) age over
 # the raw grown height. A grow that misses it by more is a model failure, not a fit miss, so

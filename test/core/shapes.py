@@ -1,5 +1,7 @@
 """Fixture meshes for the geometry tests. A helper module, not a test file."""
 
+import itertools
+
 import numpy as np
 
 
@@ -113,6 +115,42 @@ def cylinder(centre, radius: float, y0: float, y1: float, sides: int = 24,
     return np.array(out, dtype=float)
 
 
+def cap(radius: float, bore: float, y0: float, top: float, y1: float, sides: int = 24
+        ) -> np.ndarray:
+    """A closed upright cap round the y axis, with outward triangles: a cylinder of `radius` from
+    y0 to y1 with a blind bore of radius `bore` cut up from its bottom face to y = `top`."""
+    angle = 2 * np.pi * np.arange(sides) / sides
+
+    def ring(r: float, y: float) -> np.ndarray:
+        return np.stack([r * np.cos(angle), np.full(sides, y), r * np.sin(angle)], 1)
+
+    out0, out1, in0, in1 = ring(radius, y0), ring(radius, y1), ring(bore, y0), ring(bore, top)
+    tris = []
+    for i in range(sides):
+        j = (i + 1) % sides
+        for a, b, c, d in ((out0[i], out1[i], out1[j], out0[j]),  # outer wall
+                           (in0[i], in0[j], in1[j], in1[i]),  # the bore's wall, facing the axis
+                           (out0[i], out0[j], in0[j], in0[i])):  # the bottom rim
+            tris += [[a, b, c], [a, c, d]]
+        tris += [[out1[i], [0.0, y1, 0.0], out1[j]], [in1[i], in1[j], [0.0, top, 0.0]]]
+    return np.array(tris, dtype=float)
+
+
+def turned(profile, sides: int = 24, phase: float = 0.0) -> np.ndarray:
+    """A profile of (radius, y) points spun about the y axis, as a lathe makes it, with outward
+    triangles when the profile runs up its outside. Two points at radius 0 close it on the axis;
+    a last point equal to the first closes a hollow one."""
+    angle = phase + 2 * np.pi * np.arange(sides) / sides
+    rings = [np.stack([r * np.cos(angle), np.full(sides, y), r * np.sin(angle)], 1)
+             for r, y in profile]
+    tris = []
+    for (a, (ra, _)), (b, (rb, _)) in itertools.pairwise(zip(rings, profile, strict=True)):
+        for i in range(sides):
+            j = (i + 1) % sides
+            tris += [[a[i], b[i], b[j]]] * (rb > 0) + [[a[i], b[j], a[j]]] * (ra > 0)
+    return np.array(tris, dtype=float) + 0.0  # no -0.0: a corner on the axis is one corner
+
+
 def pitted_box(lo, hi, pits, floor: float) -> np.ndarray:
     """A closed box between two corners with square blind pits cut down from its top face,
     outward triangles. Each pit is `((x0, z0), (x1, z1))`, inside the top face and apart from the
@@ -156,3 +194,34 @@ def pitted_box(lo, hi, pits, floor: float) -> np.ndarray:
             (ea, eb), (fa, fb) = edge
             quad((ea, lo_y, fa), (eb, lo_y, fb), (eb, hi_y, fb), (ea, hi_y, fa), away)
     return np.array(out, dtype=float)
+
+
+def prism(outline, z0, z1):
+    """A convex (x, y) `outline`, counter-clockwise, extruded from z0 to z1."""
+    p = np.asarray(outline, dtype=float)
+    n = len(p)
+    a, b = (np.column_stack([p, np.full(n, z)]) for z in (z0, z1))
+    sides = [t for i in range(n) for j in [(i + 1) % n]
+             for t in ([a[i], a[j], b[j]], [a[i], b[j], b[i]])]
+    ends = [t for i in range(1, n - 1) for t in ([b[0], b[i], b[i + 1]], [a[0], a[i + 1], a[i]])]
+    return np.array(sides + ends)
+
+
+def upright(outline, y0, y1):
+    """A convex (x, z) `outline`, either way round, extruded up from y0 to y1."""
+    p = np.asarray(outline, dtype=float)
+    ahead = np.roll(p, -1, axis=0)
+    if (p[:, 0] * ahead[:, 1] - p[:, 1] * ahead[:, 0]).sum() < 0.0:
+        p = p[::-1]
+    # (x, z) to (x, y = -z) is a quarter turn about x, so the prism stays outward
+    return prism(p, -y1, -y0)[..., [0, 2, 1]] * [1.0, -1.0, 1.0]
+
+
+def rounded_outline(a, b, radius, chords):
+    """The (x, z) outline of a plate with half sides `a` + `radius` and `b` + `radius` whose
+    corners are quarter circles of `radius`, each cut into `chords` equal chords."""
+    out = []
+    for q, (x, z) in enumerate(((a, b), (-a, b), (-a, -b), (a, -b))):
+        t = np.radians(90.0 * (q + np.arange(chords + 1) / chords))
+        out += list(zip(x + radius * np.cos(t), z + radius * np.sin(t), strict=True))
+    return out

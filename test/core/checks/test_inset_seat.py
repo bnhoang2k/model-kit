@@ -37,7 +37,7 @@ from ..bodies.build import SEEN_FLOOR
 from ..bodies.humanoid import humanoid_scene
 from ..bodies.test_regressions import _chibi, _mesh
 from ..shapes import block, open_plate
-from .piece_scenes import make_ctx, plants_caught, refuses_the_core
+from .piece_scenes import caught, make_ctx, plants_caught, refuses_the_core
 from .sight_scenes import viewed
 
 CHECK = InsetSeat()
@@ -423,9 +423,7 @@ def test_half_rim_plant_caught_on_two_pieces():
     """Half of one rim pushed into its host, on bar 03's eye and on the panel's decal."""
     for label, ctx, piece in (("bar 03", bar03_scene(), "chibi:chibi"),
                               ("panel", viewed(humanoid_scene(), SEEN_FLOOR), "humanoid:Panel")):
-        units = [u for u in CHECK.plants(ctx) if u.item.startswith(f"{piece} ")]
-        assert len(units) == 1, label
-        (unit,) = units
+        unit = plants_on(ctx, piece)[inset_seat.PRINTED]
         assert unit.item.endswith(" lifts off " + ("head" if piece == "chibi:chibi"
                                                    else "plate")), label
         assert first_caught(unit) is not None, label
@@ -436,7 +434,7 @@ def test_half_rim_plant_caught_on_two_pieces():
 
 def test_the_plant_sinks_half_the_rim_twice_the_touch_and_leaves_the_rest():
     ctx = scene({"mark": patch()}, MARK_SPEC)
-    (unit,) = CHECK.plants(ctx)
+    unit = plants_on(ctx, "kit:Thing")["printed"]
     assert [p.label.split(" ")[:3] for p in unit.candidates] == [
         ["half", "the", "rim"], ["half", "the", "rim"]]  # pushed into, then lifted off
     plant = unit.candidates[0]
@@ -500,8 +498,7 @@ PIECES = {"kit:Thing": thing_scene, "kit:Plaque": plaque_scene, "chibi:chibi": c
 
 def plants_on(ctx, piece):
     """The unit of each rule on the piece, by rule."""
-    return {inset_seat._rule_of(u.item): u for u in CHECK.plants(ctx)
-            if u.item.startswith(f"{piece} ")}
+    return {u.rule: u for u in CHECK.plants(ctx) if u.item.startswith(f"{piece} ")}
 
 
 def first_caught(unit):
@@ -551,11 +548,12 @@ def test_the_loops_plant_sinks_the_part_to_no_line_and_the_weave_plant_leaves_on
 
 def test_a_post_through_its_host_is_shrunk_before_it_is_sunk_and_caught():
     # the post is longer than the host is thick: sunk whole it would poke out the other side, so
-    # the loops plant halves it first. The weave rule has no outward direction there, so it has
-    # no unit (the check reports it `Unmeasured`).
+    # the loops plant halves it first. The weave rule has no outward direction there, so its unit
+    # does not apply (the check reports it `Unmeasured`).
     ctx = scene({"lens": post_through()}, LENS_SPEC)
     units = {u.item: u for u in CHECK.plants(ctx)}
-    assert list(units) == ["kit:Thing lens meets base in 0 loops"]
+    assert list(units) == ["kit:Thing lens lifts off base", "kit:Thing lens meets base in 0 loops",
+                           "kit:Thing"]
     labels = [p.label for p in units["kit:Thing lens meets base in 0 loops"].candidates]
     assert labels and all(label.startswith(("halved", "quartered")) for label in labels)
     assert first_caught(units["kit:Thing lens meets base in 0 loops"]) is not None
@@ -566,17 +564,56 @@ def test_a_rule_judged_on_a_part_with_no_fault_to_make_stops_the_run(monkeypatch
     # the unit has no candidates and no reason: not applicable is only for a rule nothing judges
     ctx = thing_scene()
     monkeypatch.setattr(inset_seat, "_moves", lambda *a, **k: [])
-    units = [u for u in CHECK.plants(ctx)]
+    units = CHECK.plants(ctx)
     assert units and all(u.candidates == () and u.not_applicable == "" for u in units)
     with pytest.raises(BlindCheck, match="inset-seat: kit:Thing"):
         run_gate([CHECK], ctx, None)
 
 
-def test_a_rule_no_part_is_judged_by_has_no_unit():
-    # a rule with nothing to judge is not planted: a rim with no outward direction (a post
-    # through its host) has no weave unit
+def test_a_rule_no_part_can_break_says_why():
+    # a rim with no outward direction (a post through its host) cannot be made to weave
     ctx = scene({"lens": post_through()}, LENS_SPEC)
-    assert "kit:Thing lens weaves across base" not in {u.item for u in CHECK.plants(ctx)}
+    (unit,) = [u for u in CHECK.plants(ctx) if inset_seat.WEAVE in u.rules]
+    assert (unit.item, unit.candidates) == ("kit:Thing", ())
+    assert "with an outward direction there and a rim" in unit.not_applicable
+
+
+@pytest.mark.parametrize("make", [lambda: scene({"mark": patch()}, MARK_SPEC), bar03_scene],
+                         ids=["mark", "bar 03"])
+def test_a_piece_with_only_an_open_print_shows_the_two_inset_rules_on_it(make):
+    """The patch is made a closed body, then sunk or woven: each fault shows its own rule, and no
+    dummy is needed."""
+    ctx = make()
+    units = {u.rule: u for u in CHECK.plants(ctx) if u.rule in (inset_seat.LOOPS, inset_seat.WEAVE)}
+    assert set(units) == {inset_seat.LOOPS, inset_seat.WEAVE}
+    for rule, unit in units.items():
+        plant = first_caught(unit)
+        assert plant is not None and caught(CHECK, unit.dummy), rule
+        name = unit.item.split(" ")[1]
+        (piece,) = [g for k, g in plant.ctx.pieces.items() if k == unit.item.split(" ")[0]]
+        assert geom.is_closed(piece.parts[name]), rule
+    assert not any("dummy" in x for x in run_gate([CHECK], ctx, None).coverage)
+
+
+def test_a_print_on_a_host_thinner_than_the_contact_length_is_proved_on_a_dummy():
+    """Nothing lies deeper in such a host than the contact length, so no part can be inset in it."""
+    ctx = viewed(humanoid_scene(), SEEN_FLOOR)  # an 11 mm plate, a contact length of 21 mm
+    lines = [x for x in run_gate([CHECK], ctx, None).coverage if "proved on a dummy" in x]
+    assert [x.rsplit(" (", 1)[1] for x in lines] == ["loops rule)", "weave rule)"]
+
+
+def test_a_piece_with_only_an_inset_part_shows_the_printed_rule_on_it():
+    unit = plants_on(plaque_scene(), "kit:Plaque")[inset_seat.PRINTED]
+    assert unit.item == "kit:Plaque lens lifts off base" and first_caught(unit) is not None
+
+
+def test_a_dummy_breaks_its_own_rule_alone():
+    ctx = scene({"mark": patch()}, MARK_SPEC)
+    units = CHECK.plants(ctx)
+    assert [u.rule for u in units] == list(InsetSeat.rules)
+    for unit in units:
+        assert [(f.item, f.rule) for f in findings(unit.dummy.ctx)] == [
+            (unit.dummy.item, unit.rule)]
 
 
 def test_an_inset_part_without_a_view_has_no_contact_length_so_no_rule_and_no_plant():

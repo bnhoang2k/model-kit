@@ -15,6 +15,8 @@ on where the packer lands an island.
 
 from __future__ import annotations
 
+from collections.abc import Collection, Mapping
+
 import numpy as np
 
 
@@ -28,7 +30,7 @@ def shrink_covered(pic: np.ndarray, covered: np.ndarray) -> tuple[np.ndarray, np
     total = (pic * covered[:, :, None]).reshape(n, 2, n, 2, pic.shape[2]).sum(axis=(1, 3))
     filled = weight > 0
     out = np.zeros((n, n, pic.shape[2]), dtype=np.float64)
-    out[filled] = total[filled] / weight[filled, None]
+    np.divide(total, weight[:, :, None], out=out, where=filled[:, :, None])
     return out, filled
 
 
@@ -50,6 +52,7 @@ def phase_error(mean: np.ndarray, covered: np.ndarray,
         raise ValueError("a covered texel lies on the picture's edge, so a shifted block grid "
                          "would wrap it onto the other side")
     squares = {pid: 0.0 for pid in masks}
+    where = {pid: np.flatnonzero(mask) for pid, mask in masks.items() if mask.any()}
     for dy in (0, 1):
         for dx in (0, 1):
             pic = np.roll(mean, (-dy, -dx), axis=(0, 1))
@@ -57,8 +60,35 @@ def phase_error(mean: np.ndarray, covered: np.ndarray,
             shipped = small.astype(np.float16).astype(np.float32)
             back = shipped.repeat(2, axis=0).repeat(2, axis=1)
             diff = np.roll(back.astype(np.float64) - pic, (dy, dx), axis=(0, 1))
-            for pid, mask in masks.items():
-                if mask.any():
-                    squares[pid] += float(np.mean(diff[mask] ** 2))
+            flat = diff.reshape(-1, diff.shape[2])
+            for pid, at in where.items():
+                squares[pid] += float(np.mean(flat[at] ** 2))
     return {pid: float(np.sqrt(total / 4.0)) for pid, total in squares.items()
             if masks[pid].any()}
+
+
+def judged_masks(part_masks: Mapping[str, np.ndarray],
+                 left_out: Collection[str]) -> dict[str, np.ndarray]:
+    """For each placement, the texels its `noise` and `error` are measured over: the union of the
+    masks of its parts (`part_masks`, keyed `<placement>/<part>`), less the parts in `left_out`,
+    which show no pixel of their light map (`bake_data.hidden_reason`). A placement whose every
+    part is left out gets an empty mask, so it gets no reading. The picture itself is shrunk over
+    every part's texels (`covered`), so the shipped bytes do not depend on this."""
+    out: dict[str, np.ndarray] = {}
+    for node, mask in part_masks.items():
+        placement = node.rsplit("/", 1)[0]
+        into = out.setdefault(placement, np.zeros_like(mask, dtype=bool))
+        if node not in left_out:
+            into |= mask
+    return out
+
+
+def layer_record(a: np.ndarray, b: np.ndarray, covered: np.ndarray,
+                 masks: Mapping[str, np.ndarray]) -> tuple[dict[str, float], dict[str, float]]:
+    """(noise, error) of one layer, per placement with a texel in its mask: `noise` the RMS of
+    (a - b) / 2 over the mask, `error` the 4-phase RMS of `phase_error` on the mean of the two
+    bakes `a` and `b` (n2, n2, 3), shrunk over `covered`."""
+    half_diff = (a - b) / 2
+    noise = {pid: float(np.sqrt(np.mean(half_diff[mask] ** 2)))
+             for pid, mask in masks.items() if mask.any()}
+    return noise, phase_error((a + b) / 2, covered, dict(masks))

@@ -84,8 +84,8 @@ def humanoid_limb(segments):
     return pieces.with_geometry(ctx, view, geometry), "humanoid:Person arm_L"
 
 
-def leg(segments):
-    return thing({"leg": turned_leg_tris(segments)}), "kit:Thing leg"
+def leg(segments, distance=D):
+    return thing({"leg": turned_leg_tris(segments)}, distance=distance), "kit:Thing leg"
 
 
 BODIES = {"limb": humanoid_limb, "table leg": leg}
@@ -218,7 +218,7 @@ def test_box_is_not_applicable():
     from ..shapes import box
 
     ctx = thing({"block": box((0, 0, 0), (0.2, 0.1, 0.05))})
-    assert CHECK.run(ctx) == [] and CHECK.plants(ctx) == []
+    assert CHECK.run(ctx) == [] and [u.rules for u in CHECK.plants(ctx)] == [Detail.rules]
     lines = CHECK.coverage(ctx)
     assert any("not applicable (no smooth edge" in line and "kit:Thing block" in line
                for line in lines)
@@ -376,7 +376,7 @@ def test_a_piece_with_no_smooth_edge_has_no_plant_and_no_unmeasured_line():
     from ..shapes import box
 
     ctx = thing({"block": box((0, 0, 0), (0.2, 0.1, 0.05))})
-    assert CHECK.plants(ctx) == []
+    assert not [u for u in CHECK.plants(ctx) if u.candidates]
     assert not [x for x in CHECK.coverage(ctx) if isinstance(x, Unmeasured)]
 
 
@@ -386,6 +386,9 @@ def test_a_piece_whose_every_smooth_part_is_coarse_has_no_rule_2_plant_and_says_
     assert units_for(ctx, item, "blocky")  # rule 1 is still planted
     assert any("rule 2 not applicable" in line for line in CHECK.coverage(ctx))
     assert not [x for x in CHECK.coverage(ctx) if isinstance(x, Unmeasured)]
+    # the gate's own line names the rule that no unit of the scene plants
+    assert ("detail: not applicable (halving the segments of any part would turn an edge past the "
+            "crease angle 35): finer than the eye rule") in run_gate([Detail()], ctx, None).coverage
 
 
 def test_the_gate_runs_the_plants_and_a_good_piece_passes():

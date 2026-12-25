@@ -8,9 +8,9 @@ Build 3D models for games in Blender, and check them against how real things are
 
 An AI coding tool can write a Blender script that builds a model. It cannot see that a bolt floats
 off its plate, that a knee bends through a thigh, or that a branch grows through its neighbour.
-model-kit gives the tool finished reference pieces to start from and 37 checks to finish with.
-Each check rests on a cited source: a standard, a paper, a measured tree. A model is done when the
-gate passes and its sheet looks right beside its reference.
+model-kit gives the tool finished reference pieces to start from and a gate of checks to finish
+with. Each limit says where it comes from: a standard, a paper, a measured tree, or a choice of this
+kit. A model is done when the gate passes and its sheet looks right beside its reference.
 
 <sub>Above: a made-up festival scene built from kit pieces.</sub>
 
@@ -20,8 +20,9 @@ gate passes and its sheet looks right beside its reference.
   <picture><source media="(prefers-color-scheme: dark)" srcset="media/guys-dark.webp"><img src="media/guys-light.webp" alt="Three chibi characters breathing in their idle clip, one yellow in front and two in muted tints behind" width="100%"></picture>
 </p>
 
-**The guys.** One rigged chibi: a bone chain, a skin and an idle clip. The checks take every joint
-to the ends of its cited range of motion and fail any pose where the body passes through itself.
+**The guys.** One rigged chibi: a bone chain, a skin and an idle clip. Where a rig states how far its
+joints bend, the checks take each joint to both ends and fail any pose where the body passes through
+itself. This one states no ranges yet.
 
 <p align="center">
   <picture><source media="(prefers-color-scheme: dark)" srcset="media/redbud-dark.webp"><img src="media/redbud-light.webp" alt="A redbud turning slowly: a loose dome of leaf clusters on a short trunk" width="49%"></picture>
@@ -37,11 +38,12 @@ lidar-scanned trees. A redbud and a young sweetgum, from one grower.
 You need [uv](https://docs.astral.sh/uv/) and Blender. Run this in your project folder:
 
 ```bash
-uvx --from git+https://github.com/bnhoang2k/model-kit@v0.2.0 model-kit init
+uvx --from git+https://github.com/bnhoang2k/model-kit model-kit init
 ```
 
 It installs model-kit for your project and adds one line to your `CLAUDE.md` (and to `AGENTS.md`,
 if your project has one) that sends your coding agent to the kit's steps. Running it again is safe.
+If another version is already there, it leaves it and prints the command that moves you to this one.
 Set `MODEL_KIT_BLENDER` to your Blender executable.
 
 Then ask for models as usual. The agent follows [AGENTS.md](AGENTS.md): it picks the nearest

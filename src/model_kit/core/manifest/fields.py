@@ -3,15 +3,26 @@
 from __future__ import annotations
 
 import json
-import math
-import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from model_kit.core.errors import ManifestError, RecordError
 
-from .records import _NAME, Box, Quat, Ref, Window, window_problem
+from .records import (
+    _NAME,
+    Box,
+    Quat,
+    Ref,
+    Window,
+    _choice_problem,
+    _cone_problem,
+    _name_problem,
+    _number_problem,
+    _positive_problem,
+    _share_problem,
+    _text_problem,
+)
 
 
 class _At:
@@ -56,16 +67,19 @@ def _list(at: _At, raw: Any, *, nonempty: bool = False) -> list:
     return raw
 
 
+def _checked[T](at: _At, value: T, why: str | None) -> T:
+    """`value`, or a failure at `at` when a record's own rule gives a reason `why`."""
+    if why is not None:
+        at.fail(why)
+    return value
+
+
 def _text(at: _At, raw: Any) -> str:
-    if not isinstance(raw, str) or not raw.strip():
-        at.fail(f"must be a non-empty string, got {raw!r}")
-    return raw
+    return _checked(at, raw, _text_problem(raw))
 
 
 def _name(at: _At, raw: Any, pattern: str = _NAME) -> str:
-    if not isinstance(raw, str) or not re.fullmatch(pattern, raw):
-        at.fail(f"must be a name made of letters, digits, '_' or '-', got {raw!r}")
-    return raw
+    return _checked(at, raw, _name_problem(raw, pattern))
 
 
 def _names(at: _At, raw: Any, pattern: str = _NAME) -> tuple[str, ...]:
@@ -77,22 +91,23 @@ def _names(at: _At, raw: Any, pattern: str = _NAME) -> tuple[str, ...]:
 
 
 def _choice(at: _At, raw: Any, options: tuple[str, ...]) -> str:
-    if raw not in options:
-        at.fail(f"must be one of {list(options)}, got {raw!r}")
-    return raw
+    return _checked(at, raw, _choice_problem(raw, options))
 
 
 def _num(at: _At, raw: Any) -> float:
-    if isinstance(raw, bool) or not isinstance(raw, int | float) or not math.isfinite(raw):
-        at.fail(f"must be a finite number, got {raw!r}")
-    return float(raw)
+    return float(_checked(at, raw, _number_problem(raw)))
 
 
 def _positive(at: _At, raw: Any) -> float:
-    value = _num(at, raw)
-    if value <= 0:
-        at.fail(f"must be above 0, got {raw!r}")
-    return value
+    return float(_checked(at, raw, _positive_problem(raw)))
+
+
+def _cone_deg(at: _At, raw: Any) -> float:
+    return float(_checked(at, raw, _cone_problem(raw)))
+
+
+def _blend(at: _At, raw: Any) -> float:
+    return float(_checked(at, raw, _share_problem(raw)))
 
 
 def _vec(at: _At, raw: Any, n: int, *, nonzero: bool = False) -> tuple[float, ...]:
@@ -113,20 +128,20 @@ def _box(at: _At, raw: Any) -> Box:
     return lo, hi
 
 
-def _windows(at: _At, raw: Any, frames: tuple[int, int]) -> tuple[Window, ...]:
-    windows = []
-    for i, win in enumerate(_list(at, raw, nonempty=True)):
-        t0, t1 = _vec(at.index(i), win, 2)
-        if (why := window_problem((t0, t1), frames)) is not None:
-            at.index(i).fail(why)
-        windows.append((t0, t1))
-    return tuple(windows)
+def _windows(at: _At, raw: Any) -> tuple[Window, ...]:
+    """Frame windows as pairs of numbers. `records._windows_at` judges them."""
+    return tuple(_vec(at.index(i), window, 2) for i, window in enumerate(_list(at, raw)))
+
+
+def _given_why(at: _At, raw: dict) -> Any:
+    """The `why` as it is, for a record that checks its own."""
+    if "why" not in raw:
+        at.fail("missing field 'why': say why")
+    return raw["why"]
 
 
 def _why(at: _At, raw: dict) -> str:
-    if "why" not in raw:
-        at.fail("missing field 'why': say why")
-    return _text(at.key("why"), raw["why"])
+    return _text(at.key("why"), _given_why(at, raw))
 
 
 class _RepeatedKey(Exception):

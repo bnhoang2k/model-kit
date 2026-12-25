@@ -19,9 +19,11 @@ from model_kit.core.manifest import (
     MOUNT_KINDS,
     NO_OUTLINE_ROLES,
     PART_ROLES,
+    PATTERNS,
     SHAPES,
     Avoid,
     Clip,
+    ClipHold,
     Connector,
     End,
     FloorGear,
@@ -29,10 +31,12 @@ from model_kit.core.manifest import (
     Layout,
     LayoutPlacement,
     Lift,
+    Material,
     Mount,
     Pack,
     Part,
     Piece,
+    PieceLight,
     Placement,
     Ref,
     RigSpec,
@@ -43,9 +47,23 @@ from model_kit.core.manifest import (
     load_clips,
     load_layout,
     load_layouts,
+    load_materials,
     load_pack,
     parse_view,
     seat_windows,
+)
+from model_kit.core.manifest.records import (
+    PART_FLAGS,
+    PART_LISTS,
+    PART_OPTIONAL_STRINGS,
+    PART_STRINGS,
+    PART_TAGGED,
+    Anisotropy,
+    ClearCoat,
+    Pattern,
+    Sheen,
+    Specular,
+    part_prop_problem,
 )
 from model_kit.core.units import Style, load_style
 
@@ -628,7 +646,7 @@ def test_seat_when_defaults_to_whole_clip(tmp_path):
     clip = {c.name: c for c in load_clips_from(tmp_path, clips_data())}["sit_idle"]
     assert clip.seat is not None and clip.seat_when is None
     assert seat_windows(clip) == (clip.frames,)
-    ten = dataclasses.replace(clip, frames=(1, 10))
+    ten = dataclasses.replace(clip, frames=(1, 10), holds=())  # its hold ends at frame 24
     assert seat_windows(ten) == ((1, 10),)
 
 
@@ -1775,6 +1793,83 @@ def test_rests_on_and_on_together_raise(tmp_path):
         layouts_from(tmp_path, data)
 
 
+def test_rests_on_in_a_circle_raises_and_names_the_circle(tmp_path):
+    data = layout_data()
+    data["placements"]["Bench_1"]["rests_on"] = "Lamp_2"
+    data["placements"]["Lamp_2"]["rests_on"] = "Bench_1"
+    with fails(r"`rests_on` makes a cycle: Bench_1 -> Lamp_2 -> Bench_1"):
+        layouts_from(tmp_path, data)
+
+
+def test_a_circle_through_on_and_rests_on_raises_too(tmp_path):
+    data = layout_data()
+    data["placements"]["Bench_1"]["rests_on"] = "Lamp_1"  # Lamp_1 is on Bench_1
+    with fails(r"`rests_on` and `on` make a cycle: Bench_1 -> Lamp_1 -> Bench_1"):
+        layouts_from(tmp_path, data)
+
+
+def test_a_circle_of_on_alone_says_on(tmp_path):
+    data = layout_data()
+    data["placements"]["Bench_1"]["on"] = "shop:Lamp_1.socket"  # Lamp_1 is on Bench_1
+    with fails(r"`on` makes a cycle: Bench_1 -> Lamp_1 -> Bench_1"):
+        layouts_from(tmp_path, data)
+
+
+def test_a_chain_of_rests_on_that_ends_at_a_free_placement_loads(tmp_path):
+    data = layout_data()
+    data["placements"]["Lamp_2"]["rests_on"] = "Lamp_1"  # Lamp_1 is on Bench_1, which is free
+    assert layouts_from(tmp_path, data)["shop"].placements["Lamp_2"].rests_on == "Lamp_1"
+
+
+# --- against -------------------------------------------------------------------------------
+
+
+def test_against_names_further_meant_contacts(tmp_path):
+    data = layout_data()
+    data["placements"]["Lamp_2"]["rests_on"] = "Bench_1"
+    data["placements"]["Lamp_2"]["against"] = ["Lamp_1"]
+    placed = layouts_from(tmp_path, data)["shop"].placements
+    assert (placed["Lamp_2"].rests_on, placed["Lamp_2"].against) == ("Bench_1", ("Lamp_1",))
+    assert placed["Bench_1"].against == ()  # absent reads as none
+
+
+@pytest.mark.parametrize("who,against", [
+    ("Lamp_2", ["Bench_1"]),  # it rests on the bench and touches it from the side too
+    ("Lamp_2", ["Lamp_1", "Lamp_1"]),  # under it and beside it, while the bench holds it
+    ("Lamp_2", ["Lamp_1", "Bench_1", "Lamp_1"]),
+    ("Lamp_1", ["Lamp_2", "Lamp_2"]),  # a mount holds this one
+])
+def test_against_names_a_host_once_for_each_contact(tmp_path, who, against):
+    data = layout_data()
+    data["placements"]["Lamp_2"]["rests_on"] = "Bench_1"
+    data["placements"][who]["against"] = against
+    assert layouts_from(tmp_path, data)["shop"].placements[who].against == tuple(against)
+
+
+def test_against_names_no_host_twice_for_a_placement_nothing_else_holds(tmp_path):
+    data = layout_data()
+    data["placements"]["Lamp_2"]["against"] = ["Bench_1", "Bench_1"]
+    with fails("name it in `rests_on` and once here"):
+        layouts_from(tmp_path, data)
+
+
+@pytest.mark.parametrize("who,against,match", [
+    ("Lamp_2", ["Lamp_2"], "cannot be against itself"),
+    ("Lamp_2", ["Table"], "names no placement of this layout: 'Table'"),
+    ("Lamp_2", ["Bench_1", "Bench_1"], "already this placement's `rests_on` and named once"),
+    ("Lamp_1", ["Bench_1"], "already this placement's `on` host"),
+    ("Lamp_2", ["Lamp_1", "Lamp_1", "Lamp_1"], "named more than twice"),
+    ("Lamp_2", [], "must not be empty"),
+    ("Lamp_2", "Lamp_1", "must be a list"),
+])
+def test_against_refuses_what_is_no_further_contact(tmp_path, who, against, match):
+    data = layout_data()
+    data["placements"]["Lamp_2"]["rests_on"] = "Bench_1"
+    data["placements"][who]["against"] = against
+    with fails(match):
+        layouts_from(tmp_path, data)
+
+
 # --- each record owns one validator ------------------------------------------------------------
 
 
@@ -1796,6 +1891,13 @@ def test_a_view_built_in_code_checks_every_rule_the_loader_does(changes, field, 
         dataclasses.replace(View(1.0, "seen at arm's length"), **changes)
 
 
+def _hold(when) -> ClipHold:
+    return ClipHold(Ref.parse("shop:Bench.top_R"), "hand.R", None, when, None, None, None)
+
+
+_STANDS = {"seat": None, "posture": "stand"}
+
+
 def test_sit_clip_without_seat_raises_when_built():
     sit = shop_clips()["sit_idle"]
     with pytest.raises(ManifestError, match=r"clip 'sit_idle': posture: a 'sit' clip must name"):
@@ -1814,10 +1916,116 @@ def test_sit_clip_without_seat_raises_when_built():
     ({"seat_when": ()}, "seat_when", "must not be empty"),
     ({"loop_from": 5}, "loop_from", "needs loop"),
     ({"mirror_of": "sit_idle"}, "mirror_of", "cannot mirror itself"),
+    ({"holds": (_hold(((20, 40),)),)}, r"holds\[0\].when\[0\]", "outside the clip's frames"),
+    ({"holds": (_hold(((2, 5), (9, 7))),)}, r"holds\[0\].when\[1\]", "runs backwards"),
+    ({"holds": (_hold(()),)}, r"holds\[0\].when", "must not be empty"),
+    ({"holds": (_hold(((2, "5"),)),)}, r"holds\[0\].when\[0\]", "frame numbers"),
+    (_STANDS | {"lifts": (Lift("foot.R", ((2, 40),), "a hop"),)}, r"lifts\[0\].when\[0\]",
+     "outside the clip's frames"),
+    (_STANDS | {"lifts": (Lift("foot.R", (), "a hop"),)}, r"lifts\[0\].when", "must not be empty"),
 ])
 def test_a_clip_built_in_code_checks_every_rule_the_loader_does(changes, field, match):
     with pytest.raises(ManifestError, match=rf"clip 'sit_idle': {field}: .*{match}"):
         dataclasses.replace(shop_clips()["sit_idle"], **changes)
+
+
+WOOD = {"light": [0.6, 0.42, 0.25], "dark": [0.3, 0.2, 0.1], "plank_m": 0.125}
+_WOOD_PATTERN = Pattern("wood_grain", (0.5, 0.25), 512.0, WOOD)
+WEAVE = {"light": [0.9, 0.5, 0.1], "dark": [0.4, 0.2, 0.03], "thread_m": 0.001}
+_WEAVE_PATTERN = Pattern("plain_weave", (0.05, 0.04), 2000.0, WEAVE)  # two pixels a thread
+PILE = {"light": [0.9, 0.5, 0.1], "dark": [0.4, 0.2, 0.03], "patch_m": 0.05}
+_PILE_PATTERN = Pattern("brushed_pile", (0.2, 0.2), 1000.0, PILE)  # two pixels a clump of nap
+_BULB = PieceLight("bulb", "point", (0.0, 1.0, 0.0), "shade", ("shade",), "the socket", radius=0.02)
+_BEAM = PieceLight("beam", "spot", (0.0, 1.0, 0.0), "shade", (), "the head", axis=(0.0, -1.0, 0.0),
+                   cone_deg=40.0, blend=0.2)
+_OAK = Material("oak", (0.4, 0.3, 0.2), 0.0, 0.6, "measured", specular=Specular(0.5, (1.0, 1.0, 1.0)))
+
+
+@pytest.mark.parametrize(("record", "changes", "where", "match"), [
+    (ClearCoat(0.5, 0.1), {"amount": 1.5}, "clear coat: amount", "from 0 to 1"),
+    (ClearCoat(0.5, 0.1), {"roughness": 0.03}, "clear coat: roughness", "exporter drops"),
+    (Sheen((0.5, 0.5, 0.5), 0.4), {"color": (0.5, 0.5, 2)}, r"sheen: color\[2\]", "from 0 to 1"),
+    (Sheen((0.5, 0.5, 0.5), 0.4), {"roughness": math.nan}, "sheen: roughness", "finite number"),
+    (Anisotropy(0.5, 30.0), {"strength": -1}, "anisotropy: strength", "from 0 to 1"),
+    (Anisotropy(0.5, 30.0), {"rotation_deg": math.inf}, "anisotropy: rotation_deg", "finite"),
+    (Specular(0.5, (1, 1, 1)), {"amount": True}, "specular: amount", "finite number"),
+    (Specular(0.5, (1, 1, 1)), {"color": (1, 1)}, "specular: color", "list of 3 numbers"),
+    (_WOOD_PATTERN, {"name": "marble"}, "pattern 'marble': name", "must be one of"),
+    (_WOOD_PATTERN, {"tile_m": (0.5, 0)}, r"pattern 'wood_grain': tile_m\[1\]", "above 0"),
+    (_WOOD_PATTERN, {"px_per_m": -1}, "pattern 'wood_grain': px_per_m", "above 0"),
+    (_WOOD_PATTERN, {"px_per_m": 1}, "pattern 'wood_grain': px_per_m", "at least one"),
+    (_WOOD_PATTERN, {"params": WOOD | {"knots": 3}}, "params", "unknown param 'knots'"),
+    (_WOOD_PATTERN, {"params": {k: v for k, v in WOOD.items() if k != "dark"}}, "params",
+     "needs param 'dark'"),
+    (_WOOD_PATTERN, {"params": WOOD | {"light": [0.5, 2, 0.1]}}, r"params.light\[1\]", "0 to 1"),
+    (_WOOD_PATTERN, {"params": WOOD | {"plank_m": 0}}, "params.plank_m", "above 0"),
+    (_WOOD_PATTERN, {"params": WOOD | {"plank_m": 0.1}}, "params.plank_m",
+     "0.1 must divide the tile's second side 0.25 into whole planks"),
+    (_WEAVE_PATTERN, {"tile_m": (0.02, 0.011)}, "params.thread_m",  # 11 threads
+     "0.001 must divide the tile's side 0.011 into an even number"),
+    (_WEAVE_PATTERN, {"params": WEAVE | {"thread_m": 0}}, "params.thread_m", "above 0"),
+    (_WEAVE_PATTERN, {"params": WEAVE | {"plank_m": 0.01}}, "params", "unknown param 'plank_m'"),
+    (_WEAVE_PATTERN, {"px_per_m": 1900.0}, "pattern 'plain_weave': px_per_m",
+     "at least 2000 px per metre"),
+    (_PILE_PATTERN, {"params": PILE | {"patch_m": 0.3}}, "params.patch_m",
+     "0.3 is longer than the tile's side 0.2"),
+    (_PILE_PATTERN, {"params": PILE | {"patch_m": -1}}, "params.patch_m", "above 0"),
+    (_PILE_PATTERN, {"px_per_m": 900.0}, "pattern 'brushed_pile': px_per_m",
+     "at least 1000 px per metre"),
+    (_OAK, {"name": "oiled oak"}, "material 'oiled oak': name", "must be a name"),
+    (_OAK, {"base": (0.4, 0.3, 1.2)}, r"material 'oak': base\[2\]", "from 0 to 1"),
+    (_OAK, {"metal": 2}, "material 'oak': metal", "from 0 to 1"),
+    (_OAK, {"roughness": 7}, "material 'oak': roughness", "from 0 to 1"),
+    (_OAK, {"why": ""}, "material 'oak': why", "non-empty string"),
+    (_OAK, {"law": None}, "material 'oak': law", "non-empty string"),
+    (_OAK, {"transmission": "clear"}, "material 'oak': transmission", "finite number"),
+    (_OAK, {"ior": 0.5}, "material 'oak': ior", "at least 1"),
+    (_OAK, {"ior": 1.8, "specular": None}, "material 'oak': ior", "only beside transmission"),
+    (_BULB, {"id": "a b"}, "light 'a b': id", "must be a name"),
+    (_BULB, {"kind": "sun"}, "light 'bulb': kind", "no fixture"),
+    (_BULB, {"point": (0, 1)}, "light 'bulb': point", "list of 3 numbers"),
+    (_BULB, {"glow": ("shade", "shade")}, "light 'bulb': glow", "repeat"),
+    (_BULB, {"why": " "}, "light 'bulb': why", "non-empty string"),
+    (_BULB, {"radius": 0}, "light 'bulb': radius", "above 0"),
+    (_BULB, {"cone_deg": 40}, "light 'bulb': cone_deg", "only a spot"),
+    (_BEAM, {"blend": None}, "light 'beam': blend", "a spot needs one"),
+    (_BEAM, {"axis": (0, 0, 0)}, "light 'beam': axis", "zero vector"),
+    (_BEAM, {"cone_deg": 90}, "light 'beam': cone_deg", "below 90"),
+    (_BEAM, {"blend": 1.5}, "light 'beam': blend", "from 0 to 1"),
+    (KeepOff("brace", (0, 1, 0), 0.1, "a node"), {"radius": -1}, "keep-off 'brace': radius",
+     "above 0"),
+    (KeepOff("brace", (0, 1, 0), 0.1, "a node"), {"point": (0, math.nan, 0)},
+     r"keep-off 'brace': point\[1\]", "finite number"),
+    (KeepOff("brace", (0, 1, 0), 0.1, "a node"), {"why": ""}, "keep-off 'brace': why", "non-empty"),
+])
+def test_a_leaf_record_built_in_code_checks_every_rule_the_loader_does(
+        record, changes, where, match):
+    with pytest.raises(ManifestError, match=rf"{where}: .*{match}"):
+        dataclasses.replace(record, **changes)
+
+
+@pytest.mark.parametrize(("change", "match"), [
+    ({"clear_coat": {"amount": 2, "roughness": 0.1}}, "materials.oak.clear_coat.amount: "),
+    ({"sheen": {"color": [0, 0, 2], "roughness": 0.1}}, r"materials.oak.sheen.color\[2\]: "),
+    ({"base": [2, 0, 0]}, r"materials.oak.base\[0\]: "),
+    ({"transmission": None}, "materials.oak.transmission: must be a finite number, got None"),
+    ({"law": ""}, "materials.oak.law: "),
+    ({"pattern": {"name": "wood_grain", "tile_m": [1, 1], "px_per_m": 9}},
+     "materials.oak.pattern.params: needs param 'light'"),
+    ({"pattern": {"name": "wood_grain", "tile_m": [1, 1], "px_per_m": 9,
+                  "params": WOOD | {"plank_m": 0.3}}},
+     "materials.oak.pattern.params.plank_m: 0.3 must divide"),
+])
+def test_a_refused_material_names_its_file_and_field(tmp_path, change, match):
+    with pytest.raises(ManifestError, match=rf"test.pack.json: {match}"):
+        _with_materials(tmp_path, {"oak": OAK | change})
+
+
+def test_a_null_spot_field_is_refused(tmp_path):
+    with pytest.raises(ManifestError, match=r"lights\[0\].blend: must be a finite number, got None"):
+        _lit(tmp_path, LIGHT | {"kind": "spot", "axis": [0, -1, 0], "cone_deg": 40, "blend": None})
+    with fails("unknown field 'blend'"):
+        _lit(tmp_path, LIGHT | {"blend": None})
 
 
 def test_decal_part_without_on_raises_when_built():
@@ -1899,3 +2107,285 @@ def test_a_view_in_a_build_spec_reads_by_the_pack_rules(tmp_path):
         parse_view(_view(hidden_why="stale"), spec, "pieces[0].view")
     with pytest.raises(ManifestError, match=r"spec.json: pieces\[0\].view: unknown field 'extra'"):
         parse_view(_view(extra=1), spec, "pieces[0].view")
+
+
+# --- piece lights ---------------------------------------------------------------------------
+
+LIGHT = {"id": "bulb", "kind": "point", "point": [0.1, 0.2, 0.0], "part": "stem",
+         "glow": ["stem"], "why": "the top of the stem", "radius": 0.012}
+
+
+def _lit(tmp_path, *lights: dict) -> Piece:
+    data = pack_data()
+    data["pieces"]["Lamp"]["lights"] = [copy.deepcopy(x) for x in lights]
+    return load_pack_from(tmp_path, data).pieces["Lamp"]
+
+
+def _without(key: str) -> dict:
+    return {k: v for k, v in LIGHT.items() if k != key}
+
+
+def test_piece_light_round_trip(tmp_path):
+    light = _lit(tmp_path, LIGHT).lights[0]
+    assert isinstance(light, PieceLight)
+    assert (light.id, light.kind, light.part, light.glow) == ("bulb", "point", "stem", ("stem",))
+    assert light.point == (0.1, 0.2, 0.0) and light.radius == 0.012
+    assert light.axis is None and light.cone_deg is None and light.blend is None
+
+
+def test_piece_with_no_lights_field_has_none():
+    assert shop_pack().pieces["Lamp"].lights == ()
+
+
+def test_piece_light_glow_may_be_empty(tmp_path):
+    assert _lit(tmp_path, LIGHT | {"glow": []}).lights[0].glow == ()
+
+
+@pytest.mark.parametrize("kind", ["sun", "hemisphere", "area"])
+def test_piece_light_kind_without_a_fixture_refused(tmp_path, kind):
+    with fails("no fixture"):
+        _lit(tmp_path, LIGHT | {"kind": kind})
+
+
+def test_piece_light_part_must_exist(tmp_path):
+    with fails("nope"):
+        _lit(tmp_path, LIGHT | {"part": "nope"})
+
+
+def test_piece_light_part_is_required(tmp_path):
+    with fails("part"):
+        _lit(tmp_path, _without("part"))
+
+
+def test_piece_light_glow_must_name_parts(tmp_path):
+    with fails("nope"):
+        _lit(tmp_path, LIGHT | {"glow": ["nope"]})
+
+
+def test_piece_light_why_is_required(tmp_path):
+    with fails("why"):
+        _lit(tmp_path, _without("why"))
+
+
+def test_piece_light_ids_must_differ(tmp_path):
+    with fails("bulb"):
+        _lit(tmp_path, LIGHT, LIGHT)
+
+
+def test_spot_piece_light_needs_axis_cone_and_blend(tmp_path):
+    spot = LIGHT | {"kind": "spot"}
+    with fails("missing field 'axis'"):
+        _lit(tmp_path, spot)
+    full = spot | {"axis": [0, -1, 0], "cone_deg": 40, "blend": 0.2}
+    light = _lit(tmp_path, full).lights[0]
+    assert light.axis == (0.0, -1.0, 0.0) and (light.cone_deg, light.blend) == (40.0, 0.2)
+    for key, bad, reason in [("cone_deg", 90, "must be above 0 and below 90"),
+                             ("blend", 1.5, "must be from 0 to 1")]:
+        with fails(reason):
+            _lit(tmp_path, full | {key: bad})
+
+
+def test_point_piece_light_refuses_spot_fields(tmp_path):
+    with fails("unknown field 'cone_deg'"):
+        _lit(tmp_path, LIGHT | {"cone_deg": 40})
+
+
+# --- materials: what a surface is made of --------------------------------------------------
+
+OAK = {"base": [0.4, 0.28, 0.16], "metal": 0.0, "roughness": 0.6, "why": "oiled oak, seen close"}
+FULL = OAK | {
+    "clear_coat": {"amount": 0.8, "roughness": 0.1},
+    "sheen": {"color": [0.9, 0.8, 0.7], "roughness": 0.4},
+    "anisotropy": {"strength": 0.5, "rotation_deg": 90},
+    "transmission": 0.3, "ior": 1.45,
+    "specular": {"amount": 0.6, "color": [1, 1, 1]},
+    "pattern": {"name": "wood_grain", "tile_m": [0.5, 0.25], "px_per_m": 512,
+                "params": WOOD},
+    "law": "a rule from a reference photo",
+}
+
+
+def _with_materials(tmp_path, table, on_part=None):
+    data = pack_data() | {"materials": table}
+    if on_part is not None:
+        data["pieces"]["Lamp"]["parts"][0]["materials"] = on_part
+    return load_pack_from(tmp_path, data)
+
+
+def _refused(tmp_path, material, match):
+    with fails(match):
+        _with_materials(tmp_path, {"oak": material})
+
+
+def test_a_pack_with_no_materials_loads_with_an_empty_table():
+    pack = shop_pack()
+    assert pack.materials == {}
+    assert all(p.materials == () for piece in pack.pieces.values() for p in piece.parts)
+
+
+def test_a_material_reads_every_field(tmp_path):
+    pack = _with_materials(tmp_path, {"oak": FULL}, ["oak"])
+    oak = pack.materials["oak"]
+    assert isinstance(oak, Material) and oak.name == "oak"
+    assert (oak.base, oak.metal, oak.roughness) == ((0.4, 0.28, 0.16), 0.0, 0.6)
+    assert oak.why == "oiled oak, seen close"
+    assert (oak.clear_coat.amount, oak.clear_coat.roughness) == (0.8, 0.1)
+    assert (oak.sheen.color, oak.sheen.roughness) == ((0.9, 0.8, 0.7), 0.4)
+    assert (oak.anisotropy.strength, oak.anisotropy.rotation_deg) == (0.5, 90.0)
+    assert (oak.transmission, oak.ior) == (0.3, 1.45)
+    assert (oak.specular.amount, oak.specular.color) == (0.6, (1.0, 1.0, 1.0))
+    assert oak.pattern.name == "wood_grain" and oak.pattern.tile_m == (0.5, 0.25)
+    assert oak.pattern.px_per_m == 512 and oak.pattern.params == WOOD
+    assert oak.law == "a rule from a reference photo"
+    assert pack.pieces["Lamp"].parts[0].materials == ("oak",)
+    bare = _with_materials(tmp_path, {"oak": OAK}).materials["oak"]
+    assert bare.clear_coat is bare.sheen is bare.anisotropy is bare.transmission is None
+    assert bare.ior is bare.specular is bare.pattern is None and bare.law == ""
+
+
+def test_load_materials_reads_a_table_file(tmp_path):
+    path = tmp_path / "wood.materials.json"
+    path.write_text(json.dumps({"materials": {"oak": FULL}}))
+    assert load_materials(path) == _with_materials(tmp_path, {"oak": FULL}).materials
+    path.write_text(json.dumps({"materials": {"oak": OAK}, "extra": 1}))
+    with fails("unknown field 'extra'"):
+        load_materials(path)
+
+
+@pytest.mark.parametrize("field", ["thin_film", "subsurface", "glow"])
+def test_a_material_field_the_export_drops_is_refused_by_name(tmp_path, field):
+    with pytest.raises(ManifestError) as err:
+        _with_materials(tmp_path, {"oak": OAK | {field: 0.5}})
+    text = str(err.value)
+    assert "materials" in text and "oak" in text and f"unknown field {field!r}" in text
+
+
+def test_a_material_needs_a_why(tmp_path):
+    _refused(tmp_path, {k: v for k, v in OAK.items() if k != "why"}, "missing field 'why'")
+    _refused(tmp_path, OAK | {"why": ""}, "non-empty string")
+
+
+@pytest.mark.parametrize("change, match", [
+    ({"metal": 1.2}, "from 0 to 1"),
+    ({"roughness": -0.1}, "from 0 to 1"),
+    ({"transmission": 2}, "from 0 to 1"),
+    ({"ior": 0.9}, "at least 1"),
+    ({"base": [0.4, 0.28, 1.1]}, "from 0 to 1"),
+    ({"clear_coat": {"amount": 1.5, "roughness": 0.1}}, "from 0 to 1"),
+    ({"anisotropy": {"strength": 2, "rotation_deg": 0}}, "from 0 to 1"),
+    ({"sheen": {"color": [0.5, 0.5], "roughness": 0.4}}, "list of 3 numbers"),
+    ({"pattern": {"name": "wood_grain", "tile_m": [0, 1], "px_per_m": 512}}, "above 0"),
+    ({"pattern": {"name": "wood_grain", "tile_m": [1, 1], "px_per_m": -1}}, "above 0"),
+])
+def test_a_number_out_of_range_is_refused(tmp_path, change, match):
+    _refused(tmp_path, OAK | {"specular": {"amount": 0.5, "color": [1, 1, 1]}} | change, match)
+
+
+def test_an_ior_with_no_transmission_and_no_specular_is_refused(tmp_path):
+    _refused(tmp_path, OAK | {"ior": 1.5}, "writes ior only beside transmission or specular")
+    assert _with_materials(tmp_path, {"oak": OAK | {"ior": 1.5, "transmission": 0.2}})
+    spec = {"amount": 0.5, "color": [1, 1, 1]}
+    assert _with_materials(tmp_path, {"oak": OAK | {"ior": 1.5, "specular": spec}})
+
+
+SPEC_AT_DEFAULTS = {"amount": 1.0, "color": [1, 1, 1]}
+SPEC_OFF_DEFAULTS = {"amount": 0.5, "color": [1, 1, 1]}
+
+
+def test_an_ior_beside_a_zero_transmission_is_refused(tmp_path):
+    _refused(tmp_path, OAK | {"ior": 1.8, "transmission": 0}, "only beside a transmission above 0")
+
+
+def test_an_ior_beside_a_default_specular_is_refused(tmp_path):
+    _refused(tmp_path, OAK | {"ior": 1.8, "specular": SPEC_AT_DEFAULTS},
+             "only beside a transmission above 0")
+
+
+def test_an_ior_beside_a_zero_transmission_and_a_default_specular_is_refused(tmp_path):
+    _refused(tmp_path, OAK | {"ior": 1.8, "transmission": 0, "specular": SPEC_AT_DEFAULTS},
+             "only beside a transmission above 0")
+
+
+def test_an_ior_the_exporter_keeps_loads(tmp_path):
+    for extra in ({"transmission": 0.1}, {"transmission": 0, "specular": SPEC_OFF_DEFAULTS},
+                  {"specular": {"amount": 1.0, "color": [0.9, 1, 1]}}):
+        assert _with_materials(tmp_path, {"oak": OAK | {"ior": 1.8} | extra})
+
+
+def test_an_ior_of_one_and_a_half_beside_a_zero_transmission_loads(tmp_path):
+    pack = _with_materials(tmp_path, {"oak": OAK | {"ior": 1.5, "transmission": 0}})
+    assert (pack.materials["oak"].ior, pack.materials["oak"].transmission) == (1.5, 0.0)
+
+
+@pytest.mark.parametrize("nested, valid", [
+    ("clear_coat", {"amount": 0.5, "roughness": 0.1}),
+    ("sheen", {"color": [0.5, 0.5, 0.5], "roughness": 0.4}),
+    ("anisotropy", {"strength": 0.5, "rotation_deg": 10}),
+    ("specular", {"amount": 0.5, "color": [1, 1, 1]}),
+    ("pattern", {"name": "wood_grain", "tile_m": [1, 1], "px_per_m": 100, "params": WOOD}),
+])
+def test_an_unknown_key_inside_a_nested_material_object_is_refused_by_name(
+        tmp_path, nested, valid):
+    _refused(tmp_path, OAK | {nested: valid | {"gloss": 1}}, "unknown field 'gloss'")
+
+
+def test_a_clear_coat_roughness_the_exporter_drops_is_refused(tmp_path):
+    for bad in (0.03, 0.03 + 5e-6):
+        _refused(tmp_path, OAK | {"clear_coat": {"amount": 0.5, "roughness": bad}},
+                 "exporter drops")
+    ok = OAK | {"clear_coat": {"amount": 0.5, "roughness": 0.03 + 5e-5}}
+    assert _with_materials(tmp_path, {"oak": ok}).materials["oak"].clear_coat.roughness > 0.03
+
+
+def test_an_unknown_pattern_is_refused(tmp_path):
+    pattern = {"name": "marble", "tile_m": [1, 1], "px_per_m": 100}
+    with pytest.raises(ManifestError) as err:
+        _with_materials(tmp_path, {"oak": OAK | {"pattern": pattern}})
+    assert str(list(PATTERNS)) in str(err.value)
+
+
+def test_a_part_that_names_no_table_material_is_refused(tmp_path):
+    with pytest.raises(ManifestError) as err:
+        _with_materials(tmp_path, {"oak": OAK}, ["walnut"])
+    assert "part 'base' names material 'walnut'" in str(err.value)
+    with pytest.raises(ManifestError) as err:  # no table at all
+        load_pack_from(tmp_path, _part_named_material("walnut"))
+    assert "walnut" in str(err.value)
+
+
+def _part_named_material(name):
+    data = pack_data()
+    data["pieces"]["Lamp"]["parts"][0]["materials"] = [name]
+    return data
+
+
+def test_a_part_that_names_a_material_twice_is_refused(tmp_path):
+    with fails("repeat"):
+        _with_materials(tmp_path, {"oak": OAK}, ["oak", "oak"])
+
+
+# --- the part fields the Blender builder writes as properties -------------------------------
+
+
+def test_every_tagged_part_field_has_one_property_form():
+    forms = (*PART_FLAGS, *PART_LISTS, *PART_STRINGS, *PART_OPTIONAL_STRINGS)
+    assert sorted(forms) == sorted(PART_TAGGED)
+    assert PART_FLAGS == ("fastener",) and PART_LISTS == ("retains", "rests_on")
+    assert PART_OPTIONAL_STRINGS == ("on",)
+
+
+@pytest.mark.parametrize(("key", "good", "bad", "why"), [
+    ("fastener", False, 1, "must be true or false, got 1"),
+    ("retains", ["a", "b"], "ab", "must be a list of part names, got 'ab'"),
+    ("rests_on", ("a", "b"), ["a", 2], "must be a list of part names, got ['a', 2]"),
+    ("listed", "row", None, "must be a string, got None"),
+    ("on", "base", 3, "must be a string, got 3"),
+])
+def test_a_part_property_must_have_its_fields_type(key, good, bad, why):
+    assert part_prop_problem(key, good) is None
+    assert part_prop_problem(key, bad) == why
+
+
+def test_a_field_with_no_property_form_raises():
+    with pytest.raises(TypeError, match="Part.bones"):
+        part_prop_problem("bones", ("hip",))

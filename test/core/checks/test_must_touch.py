@@ -297,20 +297,6 @@ def test_open_part_stops():
         run_gate([MustTouch()], ctx, None)
 
 
-def test_when_outside_clip_stops():
-    with pytest.raises(ManifestError, match="outside"):
-        findings(make_ctx(when=((5.0, 12.0),)))
-    with pytest.raises(ManifestError, match="outside"):
-        run_gate([MustTouch()], make_ctx(when=((0.0, 4.0),)), None)
-
-
-def test_empty_when_stops():
-    with pytest.raises(ManifestError, match="when"):
-        findings(make_ctx(when=()))
-    with pytest.raises(ManifestError, match="when"):
-        run_gate([MustTouch()], make_ctx(when=()), None)
-
-
 def _stick_at(y):
     m = np.eye(4)
     m[:3, 3] = (0.0, y, -0.1)  # the shaft spans z -0.1..0.1, the whole plate

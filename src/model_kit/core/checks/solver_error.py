@@ -131,6 +131,7 @@ def _plant(ctx: SceneCtx, job: _Job) -> PlantUnit:
 class SolverError:
     name = NAME
     kinds: frozenset[str] = frozenset()  # a clip check: it measures no piece's recipe
+    reads = "clips"
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
         # One unit per measurable target, whatever its miss: the gate skips a target that `run`

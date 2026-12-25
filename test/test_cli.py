@@ -3,6 +3,7 @@ test/blender/test_profile.py."""
 
 import builtins
 from pathlib import Path
+from types import SimpleNamespace
 
 from core.scenes import make_ctx
 from test_bars_format import make_bar as make_bar_folder
@@ -173,6 +174,7 @@ def test_bake_plans_then_runs(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli.bake_module, "run_bake",
                         lambda plan, *, replace, timeout: calls.update(plan=plan, replace=replace)
                         or tmp_path / "bake")
+    monkeypatch.setattr(cli.tones_module, "surface_tones", lambda out: [])  # "plan" has no .out
     assert cli.main(["bake", "scene", "--stage", "s.json", "--replace"]) == 0
     assert calls == {"scene": Path("scene"), "stage": Path("s.json"), "plan": "plan",
                      "replace": True}
@@ -216,3 +218,61 @@ def test_sheet_for_a_rigged_piece_with_no_rigged_bar_exits_2(tmp_path, capsys):
                      "--out", str(tmp_path / "s.png")])
     assert code == 2
     assert "no bar for rigged pieces; pass --bar none" in capsys.readouterr().err
+
+
+def test_bake_refuses_a_look_without_compare(capsys):
+    assert cli.main(["bake", "scene", "--stage", "s.json", "--look", "evening"]) == 2
+    assert "--compare" in capsys.readouterr().err
+
+
+def test_bake_refuses_a_look_with_a_lights_file(capsys):
+    assert cli.main(["bake", "scene", "--stage", "s.json", "--compare", "--look", "evening",
+                     "--lights", "l.json"]) == 2
+    assert "--look" in capsys.readouterr().err
+
+
+def test_bake_refuses_a_compare_size_or_samples_of_zero(capsys):
+    for flag in ("--compare-size", "--compare-samples"):
+        assert cli.main(["bake", "scene", "--stage", "s.json", "--compare", flag, "0"]) == 2
+        assert flag in capsys.readouterr().err
+
+
+def test_bake_refuses_compare_size_without_compare(capsys):
+    assert cli.main(["bake", "scene", "--stage", "s.json", "--compare-size", "100"]) == 2
+    assert "--compare" in capsys.readouterr().err
+
+
+def test_bake_passes_the_look_size_and_samples_to_compare(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(cli.compare_module, "load_stage",
+                        lambda path: SimpleNamespace(looks={"evening": {}}))
+    monkeypatch.setattr(cli.bake_module, "plan_bake", lambda scene, stage: SimpleNamespace(out=tmp_path / "none"))
+    monkeypatch.setattr(cli.tones_module, "surface_tones", lambda out: [])
+    monkeypatch.setattr(cli.bake_module, "run_bake", lambda p, *, replace, timeout: tmp_path)
+    monkeypatch.setattr(cli.compare_module, "compare",
+                        lambda *a, **k: seen.update(args=a, **k) or [])
+    assert cli.main(["bake", "scene", "--stage", "s.json", "--compare", "--look", "evening",
+                     "--compare-size", "100", "--compare-samples", "8"]) == 0
+    assert (seen["look"], seen["long_side"], seen["samples"]) == ("evening", 100, 8)
+    assert seen["gpu"] is False
+
+
+def test_bake_passes_the_graphics_card_to_compare(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(cli.compare_module, "check_gpu", lambda: seen.append("checked"))
+    monkeypatch.setattr(cli.bake_module, "plan_bake", lambda scene, stage: SimpleNamespace(out=tmp_path / "none"))
+    monkeypatch.setattr(cli.tones_module, "surface_tones", lambda out: [])
+    monkeypatch.setattr(cli.bake_module, "run_bake", lambda p, *, replace, timeout: tmp_path)
+    monkeypatch.setattr(cli.compare_module, "compare", lambda *a, **k: seen.append(k["gpu"]) or [])
+    assert cli.main(["bake", "scene", "--stage", "s.json", "--compare", "--compare-gpu"]) == 0
+    assert seen == ["checked", True]
+
+
+def test_bake_refuses_an_unknown_look_before_baking(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli.compare_module, "load_stage",
+                        lambda path: SimpleNamespace(looks={"evening": {}}))
+    monkeypatch.setattr(cli.bake_module, "plan_bake", lambda *a: 1 / 0)
+    monkeypatch.setattr(cli.bake_module, "run_bake", lambda *a, **k: 1 / 0)
+    assert cli.main(["bake", "scene", "--stage", "s.json", "--compare", "--look", "dusk"]) == 2
+    err = capsys.readouterr().err
+    assert "'dusk'" in err and "['evening']" in err

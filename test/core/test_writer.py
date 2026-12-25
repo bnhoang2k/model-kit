@@ -8,13 +8,21 @@ import pytest
 
 from model_kit.core.errors import ManifestError
 from model_kit.core.manifest import (
+    Anisotropy,
     Avoid,
+    ClearCoat,
     Hold,
     Layout,
     Lift,
     Listed,
+    Material,
     Mount,
+    Pack,
+    Pattern,
+    PieceLight,
     Ref,
+    Sheen,
+    Specular,
     Stand,
     View,
     load_clips,
@@ -22,7 +30,13 @@ from model_kit.core.manifest import (
     load_pack,
 )
 from model_kit.core.units import load_style
-from model_kit.core.writer import _body_json, clips_json, write_layout, write_pack
+from model_kit.core.writer import (
+    _body_json,
+    _first_difference,
+    clips_json,
+    write_layout,
+    write_pack,
+)
 
 FIX = Path(__file__).parent / "fixtures"
 STYLE = load_style(FIX / "shop.style.json")
@@ -522,6 +536,18 @@ def test_a_clip_without_posture_leaves_it_out_of_the_file(tmp_path):
     assert {c.name: c for c in load_clips(path)} == clips
 
 
+def test_against_round_trips(tmp_path):
+    layout = _layout()
+    lamp = dataclasses.replace(layout.placements["Lamp_2"], rests_on="Bench_1",
+                               against=("Lamp_1",))
+    layout = dataclasses.replace(layout, placements={**layout.placements, "Lamp_2": lamp})
+    out = write_layout(layout, tmp_path / "shop.json")
+    raw = json.loads(out.read_text())["placements"]
+    assert raw["Lamp_2"]["against"] == ["Lamp_1"]
+    assert all("against" not in raw[k] for k in ("Bench_1", "Lamp_1"))
+    assert load_layout(out) == layout
+
+
 def test_rests_on_round_trips(tmp_path):
     layout = _layout()
     lamp = dataclasses.replace(layout.placements["Lamp_2"], rests_on="Bench_1")
@@ -540,3 +566,73 @@ def test_layout_that_rests_on_nothing_is_not_written(tmp_path):
     with pytest.raises(ManifestError, match="names no placement"):
         write_layout(bad, tmp_path / "shop.json")
     assert list(tmp_path.iterdir()) == []
+
+
+def test_piece_lights_round_trip_through_the_writer(tmp_path):
+    pack = _shop()
+    lights = (PieceLight("bulb", "point", (0.1, 0.2, 0.0), "stem", ("stem",), "top of the stem",
+                         radius=0.012),
+              PieceLight("beam", "spot", (0.0, 0.2, 0.0), "stem", (), "under the shade",
+                         axis=(0.0, -1.0, 0.0), cone_deg=40.0, blend=0.2))
+    lit = dataclasses.replace(pack, pieces={
+        **pack.pieces, "Lamp": dataclasses.replace(pack.pieces["Lamp"], lights=lights)})
+    path = write_pack(lit, tmp_path / "lit.pack.json")
+    assert [x["id"] for x in json.loads(path.read_text())["pieces"]["Lamp"]["lights"]] == [
+        "bulb", "beam"]
+    assert load_pack(path, STYLE).pieces["Lamp"].lights == lights
+
+
+def test_a_piece_with_no_light_writes_no_lights_key(tmp_path):
+    raw = json.loads(write_pack(_shop(), tmp_path / "p.json").read_text())
+    assert all("lights" not in p for p in raw["pieces"].values())
+
+
+def test_a_pack_with_no_materials_writes_no_materials_key(tmp_path):
+    raw = json.loads(write_pack(_shop(), tmp_path / "p.json").read_text())
+    assert "materials" not in raw
+    assert all("materials" not in part for piece in raw["pieces"].values()
+               for part in piece["parts"])
+
+
+def test_a_pack_with_materials_reads_back_as_the_same_records(tmp_path):
+    oak = Material(
+        "oak", (0.4, 0.28, 0.16), 0.0, 0.6, "oiled oak, seen close",
+        clear_coat=ClearCoat(0.8, 0.1), sheen=Sheen((0.9, 0.8, 0.7), 0.4),
+        anisotropy=Anisotropy(0.5, 90.0), transmission=0.3, ior=1.45,
+        specular=Specular(0.6, (1.0, 1.0, 1.0)),
+        pattern=Pattern("wood_grain", (0.5, 0.25), 512.0, {
+            "light": [0.6, 0.4, 0.2], "dark": [0.3, 0.2, 0.1], "plank_m": 0.125}), law="a photo rule")
+    steel = Material("steel", (0.6, 0.6, 0.62), 1.0, 0.3, "brushed steel, measured")
+    pack = _shop()
+    lamp = pack.pieces["Lamp"]
+    parts = tuple(dataclasses.replace(p, materials=("oak", "steel")) if p.name == "base" else p
+                  for p in lamp.parts)
+    pack = dataclasses.replace(
+        pack, materials={"oak": oak, "steel": steel},
+        pieces={**pack.pieces, "Lamp": dataclasses.replace(lamp, parts=parts)})
+    path = write_pack(pack, tmp_path / "p.json")
+    raw = json.loads(path.read_text())
+    assert list(raw["materials"]) == ["oak", "steel"]
+    assert "clear_coat" not in raw["materials"]["steel"] and "law" not in raw["materials"]["steel"]
+    assert load_pack(path, STYLE) == pack
+    again = write_pack(load_pack(path, STYLE), tmp_path / "again.json")
+    assert again.read_text() == path.read_text()
+
+
+# --- what a failed read-back says -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("field", [f.name for f in dataclasses.fields(Pack) if f.name != "pieces"])
+def test_the_first_difference_names_every_pack_field(field):
+    pack = _shop()
+    said = _first_difference(dataclasses.replace(pack, **{field: "other"}), pack)
+    assert said == f"{field}: wrote 'other', read back {getattr(pack, field)!r}"
+
+
+def test_the_first_difference_names_the_piece_and_its_field():
+    pack = _shop()
+    lamp = dataclasses.replace(pack.pieces["Lamp"], done="other")
+    said = _first_difference(dataclasses.replace(pack, pieces={**pack.pieces, "Lamp": lamp}), pack)
+    assert said.startswith("pieces.Lamp.done: wrote 'other', read back ")
+    fewer = dataclasses.replace(pack, pieces={"Lamp": pack.pieces["Lamp"]})
+    assert _first_difference(fewer, pack).startswith("pieces: wrote ['Lamp'], read back [")

@@ -1,0 +1,86 @@
+# Pinned gate output of bar 11-table-lamp: the verdict it reads today, not a pass.
+# Why: failed: 1: the contact shadow beside the shade's bindings is narrower than a texel, so the room light on the lamp still changes with density (lightmap-density).
+# Issue: https://github.com/bnhoang2k/model-kit/issues
+# test_gate_verdict fails when the output changes: fix the bar, then delete this file.
+coverage: crossings: not applicable (fewer than two solid parts): table_lamp:Table
+coverage: take-apart: not applicable (fewer than two swept groups): table_lamp:Table
+coverage: floaters: not applicable (fewer than two parts with triangles, so none holds another): table_lamp:Table
+coverage: floaters: not applicable (no part rests on several supports, and every two parts lie within reach of each other): table_lamp:Room
+coverage: frames: not applicable (no piece has a hold, seat or mount): on surface rule
+coverage: frames: not applicable (no piece has a hold): off rule
+coverage: sides: not applicable (no piece hold, clip hold or use station with holds to judge)
+coverage: limb-seat: not applicable (assembly piece): table_lamp:Lamp
+coverage: limb-seat: not applicable (assembly piece): table_lamp:Table
+coverage: limb-seat: not applicable (assembly piece): table_lamp:Room
+coverage: floor-organic: not applicable (assembly piece): table_lamp:Lamp
+coverage: floor-organic: not applicable (assembly piece): table_lamp:Table
+coverage: floor-organic: not applicable (assembly piece): table_lamp:Room
+coverage: crossing-organic: not applicable (assembly piece): table_lamp:Lamp
+coverage: crossing-organic: not applicable (assembly piece): table_lamp:Table
+coverage: crossing-organic: not applicable (assembly piece): table_lamp:Room
+coverage: near-miss-organic: not applicable (assembly piece): table_lamp:Lamp
+coverage: near-miss-organic: not applicable (assembly piece): table_lamp:Table
+coverage: near-miss-organic: not applicable (assembly piece): table_lamp:Room
+coverage: skeleton-match: not applicable (assembly piece): table_lamp:Lamp
+coverage: skeleton-match: not applicable (assembly piece): table_lamp:Table
+coverage: skeleton-match: not applicable (assembly piece): table_lamp:Room
+coverage: reference-range: not applicable (assembly piece): table_lamp:Lamp
+coverage: reference-range: not applicable (assembly piece): table_lamp:Table
+coverage: reference-range: not applicable (assembly piece): table_lamp:Room
+coverage: taper: not applicable (assembly piece): table_lamp:Lamp
+coverage: taper: not applicable (assembly piece): table_lamp:Table
+coverage: taper: not applicable (assembly piece): table_lamp:Room
+coverage: leaf-angle: not applicable (assembly piece): table_lamp:Lamp
+coverage: leaf-angle: not applicable (assembly piece): table_lamp:Table
+coverage: leaf-angle: not applicable (assembly piece): table_lamp:Room
+coverage: receiver: no placement sits on a mount: nothing to receive
+coverage: keep-off: no mounts and no keep-off points: table_lamp:Lamp
+coverage: keep-off: no mounts and no keep-off points: table_lamp:Table
+coverage: keep-off: no mounts and no keep-off points: table_lamp:Room
+coverage: connectors: no piece has a connector: nothing to measure
+coverage: export-hygiene: not applicable (no clip to carry a piece): table_lamp carried
+coverage: mirror-exact: not applicable (no part is the mirror of another): table_lamp:Lamp
+coverage: mirror-exact: not applicable (no part is the mirror of another): table_lamp:Table
+coverage: mirror-exact: not applicable (no part is the mirror of another): table_lamp:Room
+coverage: clearance: not applicable (no piece is against another in a pair it judges): against rule
+coverage: clearance: not applicable (no connector seats a plug in a pair it judges): plug depth rule
+coverage: near-crease: 0 under 1 arcmin at 0.5 m: table_lamp:Lamp
+coverage: near-crease: 0 under 1 arcmin at 0.5 m: table_lamp:Table
+coverage: near-crease: 0 under 1 arcmin at 0.5 m: table_lamp:Room
+coverage: near-crease: not applicable (no part bound to more than one bone has clip samples and an edge between two faces): bends across, near in a clip, line end in a clip
+coverage: inset-seat: not applicable (no part printed on a surface): table_lamp:Lamp
+coverage: inset-seat: not applicable (no part printed on a surface): table_lamp:Table
+coverage: inset-seat: not applicable (no part printed on a surface): table_lamp:Room
+coverage: bearing: not applicable (clamped between socket and ring, whose contact patches overlap 175.91 mm2 along the clamp's axis: the clamp is judged in place of rules 1 and 3; rest rule): table_lamp:Lamp hub
+coverage: bearing: not applicable (its parts-list row is held bonded: the bond, not gravity, holds it; rest rule): table_lamp:Lamp bulb, hem_low, hem_top, neck, ring, shade, socket, spoke_a, spoke_b, spoke_c
+coverage: bearing: not applicable (clamped between socket and ring, whose contact patches overlap 175.91 mm2 along the clamp's axis: the clamp is judged in place of rules 1 and 3; seat rule): table_lamp:Lamp hub
+coverage: bearing: not applicable (its contact faces look opposite ways, it is held between surfaces; seat rule): table_lamp:Lamp ring
+coverage: bearing: not applicable (no face of it lies in the contact plane; seat rule): table_lamp:Lamp hem_top
+coverage: bearing: not applicable (rests on several supports: no single surface holds its whole seat; seat rule): table_lamp:Lamp hem_low
+coverage: bearing: not applicable (its parts-list row is held bonded: the bond, not the surface it rests on, joins it (a bond may be set into its host); sink rule): table_lamp:Lamp bulb, hem_low, hem_top, neck, ring, shade, socket, spoke_a, spoke_b, spoke_c
+coverage: bearing: not applicable (no part is a fastener; fastener rule): table_lamp:Lamp
+coverage: bearing: not applicable (no part is a fastener; fastener rule): table_lamp:Table
+coverage: bearing: not applicable (no part retains another; retainer rule): table_lamp:Table
+coverage: bearing: not applicable (no part is a fastener; fastener rule): table_lamp:Room
+coverage: bearing: not applicable (no part retains another; retainer rule): table_lamp:Room
+coverage: bearing: not applicable (no part it judges hangs from its host): swings rule, hangs above rule
+coverage: detail: not applicable (no smooth edge in view): table_lamp:Lamp spoke_a
+coverage: detail: not applicable (no smooth edge in view): table_lamp:Lamp spoke_b
+coverage: detail: not applicable (no smooth edge in view): table_lamp:Lamp spoke_c
+coverage: detail: rule 2 not applicable to 1 of 9 parts with a smooth edge (halving their segments would turn an edge past the crease angle 35): table_lamp:Lamp
+coverage: detail: not applicable (no smooth edge in view): table_lamp:Table top
+coverage: detail: not applicable (no smooth edge in view): table_lamp:Room floor
+coverage: detail: not applicable (no smooth edge in view): table_lamp:Room wall
+coverage: markings-flush: not applicable (a decal, a marked row, a part with no on host or an empty part) to 2 of 12 parts: table_lamp:Lamp
+coverage: markings-flush: not applicable (no solid part with an on host that is not already a marking): table_lamp:Table
+coverage: markings-flush: not applicable (a decal, a marked row, a part with no on host or an empty part) to 1 of 2 parts: table_lamp:Room
+coverage: coplanar: not applicable (fewer than two parts with a face to compare): table_lamp:Table
+coverage: lightmap-density: not applicable (no pixel shows the light map: Glass.002 transmission 1; the bake left their texels out of the noise and error of placement 'lamp'): lamp/glass
+coverage: lightmap-density: not applicable (no pixel shows the light map: Steel.002 metal 1; the bake left their texels out of the noise and error of placement 'lamp'): lamp/hub, lamp/ring, lamp/spoke_a, lamp/spoke_b, lamp/spoke_c
+coverage: lightmap-density: not applicable (no pixel shows the light map: Brass.002 metal 1; the bake left their texels out of the noise and error of placement 'lamp'): lamp/neck, lamp/socket
+coverage: seam-jump: not applicable (no pixel shows the light map: Glass.002 transmission 1, so their seams are not judged): lamp/glass
+coverage: seam-jump: not applicable (no pixel shows the light map: Steel.002 metal 1, so their seams are not judged): lamp/hub, lamp/ring, lamp/spoke_a, lamp/spoke_b, lamp/spoke_c
+coverage: seam-jump: not applicable (no pixel shows the light map: Brass.002 metal 1, so their seams are not judged): lamp/neck, lamp/socket
+coverage: coverage: not applicable (no clip): scene
+lightmap-density | lightmap lamp density | placement 'lamp' still changes with density: layer 'room': error 0.0002306, noise 0.000142, loss 0.0001951
+failed: 1

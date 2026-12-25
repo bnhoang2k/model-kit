@@ -1,0 +1,1008 @@
+{
+  "Curtain/bracket_l": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/bracket_m": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/bracket_r": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/clip_h01": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/clip_h02": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/clip_h03": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/clip_h04": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/clip_h05": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/clip_h06": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/clip_h07": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/clip_s01": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/clip_s02": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/clip_s03": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/clip_s04": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/clip_s05": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/clip_s06": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/clip_s07": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/clip_s08": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/cloth_heavy": [
+    {
+      "name": "MustardVelvet",
+      "key": "MustardVelvet",
+      "law": "",
+      "values": {
+        "metal": 0,
+        "sheen": {
+          "color": [
+            0.8999999761581421,
+            0.5400000214576721,
+            0.00800000037997961
+          ],
+          "roughness": 0.5
+        }
+      },
+      "pictures": [
+        {
+          "role": "base",
+          "tex_coord": 0,
+          "scale": [
+            2,
+            2
+          ],
+          "stats": {
+            "role": "base",
+            "size": [
+              1000,
+              1000
+            ],
+            "bits": 8,
+            "lo": [
+              171,
+              121,
+              8
+            ],
+            "hi": [
+              217,
+              155,
+              13
+            ],
+            "mean_linear": [
+              0.5513803211288686,
+              0.2606544742411298,
+              0.0033093680711898115
+            ]
+          }
+        },
+        {
+          "role": "roughness",
+          "tex_coord": 0,
+          "scale": [
+            2,
+            2
+          ],
+          "stats": {
+            "role": "roughness",
+            "size": [
+              1000,
+              1000
+            ],
+            "bits": 8,
+            "lo": [
+              255,
+              217,
+              255
+            ],
+            "hi": [
+              255,
+              255,
+              255
+            ],
+            "mean_linear": [
+              1.0,
+              0.9242774509913898,
+              1.0
+            ]
+          }
+        },
+        {
+          "role": "normal",
+          "tex_coord": 0,
+          "scale": [
+            2,
+            2
+          ],
+          "stats": {
+            "role": "normal",
+            "size": [
+              1000,
+              1000
+            ],
+            "bits": 8,
+            "lo": [
+              105,
+              102,
+              252
+            ],
+            "hi": [
+              150,
+              153,
+              255
+            ],
+            "mean_linear": [
+              0.5003809725489322,
+              0.5003846627450117,
+              0.9996308235294958
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "MustardVelvet",
+      "key": "MustardVelvet",
+      "law": "",
+      "values": {
+        "metal": 0,
+        "sheen": {
+          "color": [
+            0.8999999761581421,
+            0.5400000214576721,
+            0.00800000037997961
+          ],
+          "roughness": 0.5
+        }
+      },
+      "pictures": [
+        {
+          "role": "base",
+          "tex_coord": 0,
+          "scale": [
+            2,
+            2
+          ],
+          "stats": {
+            "role": "base",
+            "size": [
+              1000,
+              1000
+            ],
+            "bits": 8,
+            "lo": [
+              171,
+              121,
+              8
+            ],
+            "hi": [
+              217,
+              155,
+              13
+            ],
+            "mean_linear": [
+              0.5513803211288686,
+              0.2606544742411298,
+              0.0033093680711898115
+            ]
+          }
+        },
+        {
+          "role": "roughness",
+          "tex_coord": 0,
+          "scale": [
+            2,
+            2
+          ],
+          "stats": {
+            "role": "roughness",
+            "size": [
+              1000,
+              1000
+            ],
+            "bits": 8,
+            "lo": [
+              255,
+              217,
+              255
+            ],
+            "hi": [
+              255,
+              255,
+              255
+            ],
+            "mean_linear": [
+              1.0,
+              0.9242774509913898,
+              1.0
+            ]
+          }
+        },
+        {
+          "role": "normal",
+          "tex_coord": 0,
+          "scale": [
+            2,
+            2
+          ],
+          "stats": {
+            "role": "normal",
+            "size": [
+              1000,
+              1000
+            ],
+            "bits": 8,
+            "lo": [
+              105,
+              102,
+              252
+            ],
+            "hi": [
+              150,
+              153,
+              255
+            ],
+            "mean_linear": [
+              0.5003809725489322,
+              0.5003846627450117,
+              0.9996308235294958
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "Curtain/cloth_sheer": [
+    {
+      "name": "Sheer",
+      "key": "Sheer",
+      "law": "",
+      "values": {
+        "base": [
+          0.8999999761581421,
+          0.8999999761581421,
+          0.8799999952316284
+        ],
+        "metal": 0,
+        "roughness": 0.5,
+        "transmission": 0.800000011920929
+      },
+      "pictures": []
+    },
+    {
+      "name": "Sheer",
+      "key": "Sheer",
+      "law": "",
+      "values": {
+        "base": [
+          0.8999999761581421,
+          0.8999999761581421,
+          0.8799999952316284
+        ],
+        "metal": 0,
+        "roughness": 0.5,
+        "transmission": 0.800000011920929
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/finial_l": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/finial_r": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/ring_h01": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/ring_h02": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/ring_h03": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/ring_h04": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/ring_h05": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/ring_h06": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/ring_h07": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/ring_s01": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/ring_s02": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/ring_s03": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/ring_s04": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/ring_s05": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/ring_s06": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/ring_s07": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/ring_s08": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/rod": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/screw_l_low": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/screw_l_top": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/screw_m_low": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/screw_m_top": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/screw_r_low": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Curtain/screw_r_top": [
+    {
+      "name": "PaintedMetal",
+      "key": "PaintedMetal",
+      "law": "",
+      "values": {
+        "base": [
+          0.04500000178813934,
+          0.029999999329447746,
+          0.02500000037252903
+        ],
+        "metal": 0,
+        "roughness": 0.4000000059604645
+      },
+      "pictures": []
+    }
+  ],
+  "Room/floor": [
+    {
+      "name": "RoomFloor",
+      "key": "RoomFloor",
+      "law": "",
+      "values": {
+        "base": [
+          0.09000000357627869,
+          0.03999999910593033,
+          0.019999999552965164
+        ],
+        "metal": 0,
+        "roughness": 0.6000000238418579
+      },
+      "pictures": []
+    }
+  ],
+  "Room/wall": [
+    {
+      "name": "RoomWall",
+      "key": "RoomWall",
+      "law": "",
+      "values": {
+        "base": [
+          0.41999998688697815,
+          0.33000001311302185,
+          0.25999999046325684
+        ],
+        "metal": 0,
+        "roughness": 0.8999999761581421
+      },
+      "pictures": []
+    }
+  ]
+}

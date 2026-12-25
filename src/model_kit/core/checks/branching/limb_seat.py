@@ -12,13 +12,19 @@ Read from the skeleton, with the radius where it measures as the length:
   petiole ribbon (skeleton-match ties the two); a lite skeleton draws none, so its blade must
   start within the host's radius of its node.
 
-Plants, one unit each, built from the skeleton's points alone (never `_limb_findings`,
-`_leaf_findings` or `_allowance`): on every piece with a seated limb, one limb that has a
-grandparent (else the first limb with a parent) moved off its parent's axis by `CALIBRATION_FAIL`
-x the parent's radius, perpendicular to the parent's tangent and away from the axis; and on every
-piece with a leaf, leaf 0's base and blade moved out along its petiole by `CALIBRATION_FAIL` x the
-host's radius, plus any shortfall of its base distance below its allowance, so the plant clears the
-line whatever the start.
+Plants, built from the skeleton's points alone (never `_limb_findings`,
+`_leaf_findings` or `_allowance`), on every piece:
+- one limb that has a grandparent (else the first limb with a parent, else the first limb) with its
+  parent and its `rooted` mark taken away, so it floats;
+- that limb moved off its parent's axis by `CALIBRATION_FAIL` x the parent's radius, perpendicular
+  to the parent's tangent and away from the axis. Two units share that copy: the axis rule and the
+  ring rule must each report it. Not applicable when no limb has a parent;
+- leaf 0 moved whole, its node with it, off its host's axis by `CALIBRATION_FAIL` x the host's
+  radius; the second candidate moves it past the host's whole box as well, which no part of a
+  curled host can reach;
+- leaf 0's base and blade moved out along its petiole by `CALIBRATION_FAIL` x the host's radius,
+  plus any shortfall of its base distance below its allowance, so the plant clears the line whatever
+  the start. The two leaf rules are not applicable on a piece with no leaves.
 """
 
 from __future__ import annotations
@@ -40,6 +46,10 @@ from model_kit.core.tolerances import (
 )
 
 NAME = "limb-seat"
+# Its rules: a limb with no parent, its base off the parent's axis, its base ring out of the parent,
+# a leaf's node off its host's axis, a blade that starts too far from its node.
+FLOATS, OFF_AXIS, POKES, NODE, BLADE = "floats", "off axis", "pokes out", "node", "blade"
+RULES = (FLOATS, OFF_AXIS, POKES, NODE, BLADE)
 
 
 def _perp(v: np.ndarray, tangent: np.ndarray) -> np.ndarray:
@@ -59,7 +69,8 @@ def _limb_findings(g: Grown, only) -> list[Finding]:
         p = int(sk.parent[i])
         if p < 0:
             if not sk.rooted[i]:
-                found.append(Finding(NAME, g.limb(i), "no parent and not rooted: it floats"))
+                found.append(Finding(NAME, g.limb(i), "no parent and not rooted: it floats",
+                                     FLOATS))
             continue
         dist, r = sk.nearest(p, sk.limb_points(i)[:1])
         dist, r = float(dist[0]), float(r[0])
@@ -67,13 +78,13 @@ def _limb_findings(g: Grown, only) -> list[Finding]:
         if dist > SEAT_OF_PARENT_RADIUS * r:
             found.append(Finding(NAME, g.limb(i), f"base {dist:.4f} from {parent}'s axis, over "
                                                   f"{SEAT_OF_PARENT_RADIUS * r:.4f} (its radius "
-                                                  f"there {r:.4f})"))
+                                                  f"there {r:.4f})", OFF_AXIS))
         r0 = float(sk.limb_radii(i)[0])
         if dist + r0 > SEAT_CHILD_OF_PARENT_RADIUS * r:
             found.append(Finding(NAME, g.limb(i), f"base ring reaches {dist + r0:.4f} from "
                                                   f"{parent}'s axis (base radius {r0:.4f}), over "
                                                   f"{SEAT_CHILD_OF_PARENT_RADIUS * r:.4f}: it "
-                                                  "pokes out of the bark"))
+                                                  "pokes out of the bark", POKES))
     return found
 
 
@@ -94,22 +105,29 @@ def _leaf_findings(g: Grown, only) -> list[Finding]:
         tol = SEAT_OF_PARENT_RADIUS * r
         if dist > tol:
             found.append(Finding(NAME, g.leaf(f), f"node {dist:.4f} from {sk.limb_id[host]}'s "
-                                                  f"axis, over {tol:.4f}"))
+                                                  f"axis, over {tol:.4f}", NODE))
         reach = float(np.linalg.norm(sk.base[f] - sk.node[f]))
         allowed = _allowance(sk, f)
         if reach > allowed + tol:
             what = "its petiole" if not sk.lite else "no petiole (lite)"
             found.append(Finding(NAME, g.leaf(f), f"blade base {reach:.4f} from its node, over "
-                                                  f"{what} {allowed:.4f} plus {tol:.4f}"))
+                                                  f"{what} {allowed:.4f} plus {tol:.4f}", BLADE))
     return found
 
 
 def _limb_units(ctx: SceneCtx, g: Grown) -> list[PlantUnit]:
     sk = g.skeleton
+    if not len(sk.limb_id):
+        return [PlantUnit(g.key, (), not_applicable="no limb", rules=(FLOATS, OFF_AXIS, POKES))]
     seated = [int(i) for i in np.flatnonzero(sk.parent >= 0)]
+    i = next((i for i in seated if sk.parent[int(sk.parent[i])] >= 0), seated[0] if seated else 0)
+    parent, rooted = np.array(sk.parent), np.array(sk.rooted)
+    parent[i], rooted[i] = -1, False
+    loose = g.with_skeleton(ctx, dataclasses.replace(sk, parent=parent, rooted=rooted))
+    units = [PlantUnit(g.limb(i), (Plant(f"loose: {g.limb(i)}", g.limb(i), loose, rule=FLOATS),))]
     if not seated:
-        return []  # no limb sits on a parent: this rule judges none
-    i = next((i for i in seated if sk.parent[int(sk.parent[i])] >= 0), seated[0])
+        return [*units, PlantUnit(g.key, (), not_applicable="no limb has a parent",
+                                  rules=(OFF_AXIS, POKES))]
     p = int(sk.parent[i])
     base = sk.limb_points(i)[0]
     _, r = sk.nearest(p, base[None])
@@ -117,15 +135,34 @@ def _limb_units(ctx: SceneCtx, g: Grown) -> list[PlantUnit]:
     away = _perp(base - point, tangent)
     pts = np.array(sk.pts)
     pts[sk.start[i]:sk.start[i + 1]] += away * CALIBRATION_FAIL * float(r[0])
-    plant = Plant(f"off axis: {g.limb(i)}", g.limb(i),
-                  g.with_skeleton(ctx, dataclasses.replace(sk, pts=pts)))
-    return [PlantUnit(g.limb(i), (plant,))]
+    moved = g.with_skeleton(ctx, dataclasses.replace(sk, pts=pts))
+    # one copy, two rules: a base that far off the axis takes its ring out of the parent too
+    return units + [
+        PlantUnit(g.limb(i), (Plant(f"off axis: {g.limb(i)}", g.limb(i), moved, rule=rule),))
+        for rule in (OFF_AXIS, POKES)]
+
+
+def _node_unit(ctx: SceneCtx, g: Grown) -> PlantUnit:
+    sk, item = g.skeleton, g.leaf(0)
+    host = int(sk.host[0])
+    pts, r = sk.limb_points(host), CALIBRATION_FAIL * float(sk.limb_radii(host).max())
+    point, _, tangent = sk.at(host, float(sk.leaf_t[0]))
+    away = _perp(sk.node[0] - point, tangent)
+    span = float(np.linalg.norm(pts.max(axis=0) - pts.min(axis=0)))
+    plants = []
+    for label, by in (("node off", r), ("node far", r + span)):
+        node, base = np.array(sk.node), np.array(sk.base)
+        node[0] += away * by
+        base[0] += away * by
+        plants.append(Plant(f"{label}: {item}", item, g.with_skeleton(
+            ctx, dataclasses.replace(sk, node=node, base=base)), rule=NODE))
+    return PlantUnit(item, tuple(plants))
 
 
 def _leaf_units(ctx: SceneCtx, g: Grown) -> list[PlantUnit]:
     sk = g.skeleton
     if not len(sk.host):
-        return []  # no leaf: this rule judges none
+        return [PlantUnit(g.key, (), not_applicable="no leaves", rules=(NODE, BLADE))]
     out = sk.base[0] - sk.node[0]
     reach = float(np.sqrt(out @ out))
     direction = unit(out) if reach > 0.0 else unit(sk.mid[0])
@@ -136,14 +173,15 @@ def _leaf_units(ctx: SceneCtx, g: Grown) -> list[PlantUnit]:
     base = np.array(sk.base)
     base[0] += direction * (CALIBRATION_FAIL * float(r[0]) + max(0.0, petiole - reach))
     plant = Plant(f"blade far: {g.leaf(0)}", g.leaf(0),
-                  g.with_skeleton(ctx, dataclasses.replace(sk, base=base)))
-    return [PlantUnit(g.leaf(0), (plant,))]
+                  g.with_skeleton(ctx, dataclasses.replace(sk, base=base)), rule=BLADE)
+    return [_node_unit(ctx, g), PlantUnit(g.leaf(0), (plant,))]
 
 
 class LimbSeat:
     name = NAME
     kinds: frozenset[str] = KINDS
     scope = "piece"
+    rules = RULES
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
         return ([u for g in grown(ctx) for u in _limb_units(ctx, g)]

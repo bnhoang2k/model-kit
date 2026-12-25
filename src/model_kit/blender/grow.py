@@ -35,11 +35,11 @@ from model_kit.core.grow.buds import LITE_ONLY, V1_LITE_SWAPS
 from model_kit.core.grow.cards import CardDials, card_part_name, card_parts
 from model_kit.core.grow.mesh import LeafLean, crown_normals, grown_parts, leaf_part_name
 from model_kit.core.grow.rules import GrowthRules
+from model_kit.core.grow.shape import WELD_DECIMALS
 from model_kit.core.grow.skeleton import SHOOT, TWIG, Skeleton
 from model_kit.core.manifest import SIZE_CLASSES, Listed, Recipe, View
 from model_kit.core.sight import Sight, view_floor
 
-WELD_DECIMALS = 6  # corners equal to this many decimals (model units) are one vertex
 LEAF_LEVEL = "leaves"  # the rules rows that say how leaves look
 CARDS_SUFFIX = "_Cards"  # a card piece's leaf material: `<piece>_<shade>` plus this
 ALPHA_CUT = 0.5  # a card pixel shows when its alpha is above this; the .glb says MASK, cutoff 0.5

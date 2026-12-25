@@ -35,6 +35,7 @@ coverage: keep-off: no mounts and no keep-off points: chibi:chibi
 coverage: connectors: no piece has a connector: nothing to measure
 coverage: seat-fit: not applicable (stand clip: only a sit clip rests on a seat): idle behind the edge
 coverage: clearance: not applicable (no layout): nothing to measure
+coverage: standing: not applicable (no layout): nothing to measure
 coverage: stress-poses: skipped (no range for the joint(s) body, head, arm.L, forearm.L, hand.L, arm.R, forearm.R, hand.R, leg.L, knee.L, ankle.L, leg.R, knee.R, ankle.R): chibi:chibi
 coverage: stress-poses: skipped (no joint has a range, so there is no pose to take): chibi:chibi
 coverage: near-crease: not applicable (decal part): chibi:chibi eye_L

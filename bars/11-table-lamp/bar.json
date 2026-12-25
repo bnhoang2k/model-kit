@@ -1,0 +1,69 @@
+{
+  "slug": "11-table-lamp",
+  "title": "Table lamp with a turned glass base, lit by its own bulb, baked",
+  "class": "assembly",
+  "default": false,
+  "piece": "table_lamp:Lamp",
+  "reads": "A table lamp 0.75 m tall on a plain block stand 0.60 m tall, in front of a plain olive wall. Its base is clear, faintly amber blown glass turned as a slender fluted bottle on a round foot 0.18 m across, with a collar of beads under a flat top. On it stand a short brass neck and a brass lampholder turned as a bud, a steel fitter with three spokes, and a cone cloth shade 0.41 m across its foot and 0.30 m tall, with a pale binding folded over its lower edge and a dark one over its top. A globe bulb inside lights it: the shade glows warm amber and the room around it is dim.",
+  "fits": "A comparison bar for a hard-surface piece with a clamped part (the fitter's hub held between the lampholder's body and a threaded ring, `retains`), a turned glass shell with long flutes, a cone cloth shade with folded bindings, and a piece that declares its own light (`lights`, with the shade, its bindings and the bulb as glow parts), baked in `full` mode with a reflection point for its brass and the lamp's own density (`placement_texels_per_m`).",
+  "wrong_for": "A piece that must pass the gate: `lightmap-density` fails once, for the room light on the lamp, with no allow line (the README's \"The gate\"). Judging clear glass in the browser, where its flutes do not show (the README says how this was tested), or on the sheet, which draws it opaque. How a lamp is screwed together: threads and sockets are simplified to flush contact. A lamp seen from across a room: its view is a person at the table. A lamp switch, a cord or a plug: none is drawn. The table: it is a plain block stand, not part of the piece. Rigged characters, branching plants, rooms.",
+  "references": [
+    {
+      "key": "F",
+      "url": "https://frontgate.com/elsie-blown-glass-table-lamp/1741121",
+      "gives": "Frontgate Elsie blown glass table lamp, as a web search quoted the page: overall height 29-1/2 in (0.749 m). It sets the scale. Also the shade's bottom diameter, 16 in (0.406 m). Every other proportion is read from the reference picture at that scale."
+    },
+    {
+      "key": "E",
+      "url": "https://en.wikipedia.org/wiki/Edison_screw",
+      "gives": "E27 is a 27 mm screw base: the bulb's neck."
+    },
+    {
+      "key": "A",
+      "url": "https://en.wikipedia.org/wiki/Incandescent_light_bulb",
+      "gives": "\"Bulb shapes\": the 230 V general-service bulb is the A60, 60 mm across: the globe and the light's 30 mm radius."
+    },
+    {
+      "key": "P",
+      "url": "https://docs.blender.org/manual/en/4.5/render/lights/light_object.html",
+      "gives": "\"Power of Lights\": an 800 lm LED bulb is about 2.1 W as a point light. The lamp layer's strength."
+    },
+    {
+      "key": "N",
+      "url": "https://grandbrass.com/nipples-fully-threaded-pipe/fully-threaded-pipe/metric-threaded-nipples/",
+      "gives": "A metric lamp nipple, M10 x 1.0: the nipple is 10 mm across."
+    },
+    {
+      "key": "B",
+      "url": "https://www.1800lighting.com/safavieh-bottle-glass-29-inch-table-lamp-4446634.html",
+      "gives": "A glass bottle lamp 29 in tall lists a base 7 in wide: the foot, 177.8 mm (with the other foot pages the build names)."
+    },
+    {
+      "key": "M",
+      "url": "https://api.physicallybased.info/v2/materials",
+      "gives": "Physically Based database: the base colours of brass and of iron (the fitter's steel), and the glass's index."
+    },
+    {
+      "key": "G",
+      "url": "https://hyperphysics.gsu.edu/hbase/tables/indrf.html",
+      "gives": "HyperPhysics index of refraction table: crown glass 1.52."
+    },
+    {
+      "key": "C",
+      "url": "https://www.minneapolismn.gov/media/-www-content-assets/documents/Attic-bedrooms-1-2-family-dwellings.pdf",
+      "gives": "Minneapolis guide, quoting the 2015 Minnesota Residential Code: a habitable room is not under 7 ft in any horizontal dimension and 70 sq ft in floor area. The backdrop room is that least, as bars 07 and 10."
+    },
+    {
+      "key": "choices",
+      "file": "README.md",
+      "gives": "The modelling and look choices, each with its reason: the shade's wall and its bindings (the tape's 0.71 mm thickness, from makers' listings), the glass wall, the spokes, the stand and its height, the room's wall gap, view.nearest_m 0.5 m from the shade's edge and view.farthest_m (1.31 m for the lamp), both from a person at the table, the stage's cameras, the room light, look and densities (the lamp's 256 for the shadow under the top binding, and what is known of the one `lightmap-density` failure), and the look values of `materials.json`."
+    }
+  ],
+  "files": {
+    "style": "style.json",
+    "pack": "table_lamp.pack.json",
+    "glb": "table_lamp.glb",
+    "scene": "scene",
+    "sheet": "sheet.png"
+  }
+}

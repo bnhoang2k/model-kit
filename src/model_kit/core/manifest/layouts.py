@@ -12,7 +12,8 @@ snake_case keys, ids as object keys, refs as the ref strings `Ref.parse` reads.
           "pack": "shop", "piece": "Lamp",
           "position": [x, y, z], "quaternion": [x, y, z, w],
           "on": "shop:<host placement id>.<mount id>",       optional
-          "rests_on": "<placement id>"                       optional, not with "on"
+          "rests_on": "<placement id>",                      optional, not with "on"
+          "against": ["<placement id>", ...]                 optional, the meant contacts
         }
       },
       "stands": {
@@ -30,7 +31,12 @@ layout, its piece and its mount, and the guest piece has a part named in the mou
 and every connector end names a loaded layout and a host placement in it. A placement with `on`
 keeps its own position on purpose, so a check can compare the two. A placement with `rests_on`
 names another placement of the same layout, not itself, and has no `on`; `load_layout` checks
-that, as the file shows it all. Every refusal raises a `ManifestError` that names the file or
+that, as the file shows it all. A placement's `against` names further contacts it has by
+design (a second support, the wall it is fixed to, a flush neighbour); each is with another
+placement of the layout, not itself nor its `on` host. A host that carries the placement and also
+touches it from the side has two contacts with it: it is named in `rests_on` and in `against`, or,
+when something else holds the placement, twice in `against`. No host is named more often. Every
+refusal raises a `ManifestError` that names the file or
 piece and the item, never a default point.
 """
 
@@ -48,6 +54,7 @@ from .fields import (
     _At,
     _choice,
     _fields,
+    _list,
     _name,
     _obj,
     _quat,
@@ -84,6 +91,27 @@ def load_layout(path: Path) -> Layout:
         if placed.rests_on is not None and placed.rests_on not in placements:
             placements_at.key(key).key("rests_on").fail(
                 f"names no placement of this layout: {placed.rests_on!r}")
+        held = placed.rests_on is not None or placed.on is not None
+        for i, other in enumerate(placed.against):
+            where = placements_at.key(key).key("against").index(i)
+            if other == key:
+                where.fail("a placement cannot be against itself")
+            if other not in placements:
+                where.fail(f"names no placement of this layout: {other!r}")
+            named = placed.against[:i + 1].count(other)
+            if other == placed.rests_on and named == 2:
+                where.fail(f"{other!r} is already this placement's `rests_on` and named once here: "
+                           "that is its two contacts")
+            if named == 2 and not held:
+                where.fail(f"{other!r} is named twice, for a contact under this placement and one "
+                           "beside it, but nothing else holds it: name it in `rests_on` and once "
+                           "here")
+            if named > 2:
+                where.fail(f"{other!r} is named more than twice: under this placement and beside "
+                           "it are its two contacts")
+            if placed.on is not None and other == placed.on.piece:
+                where.fail(f"{other!r} is already this placement's `on` host")
+    _check_chains(placements_at, placements)
     stands = {
         _name(stands_at, key): _stand(stands_at.key(key), key, value)
         for key, value in _obj(stands_at, raw["stands"]).items()
@@ -93,8 +121,31 @@ def load_layout(path: Path) -> Layout:
                   placements=placements, stands=stands)
 
 
+def _check_chains(at: _At, placements: Mapping[str, LayoutPlacement]) -> None:
+    """Every chain of `rests_on` and `on` names must end at a placement with neither. A placement
+    that rests on itself through others never reaches what carries it, so a cycle raises, naming
+    it. A placement plugged into itself is left to `_check_on`."""
+    for start in placements:
+        path, kinds = [start], []
+        while True:
+            held = placements[path[-1]]
+            nxt, kind = ((held.rests_on, "rests_on") if held.rests_on is not None
+                         else (held.on.piece, "on") if held.on is not None else (None, ""))
+            if nxt not in placements or nxt == path[-1]:
+                break
+            if nxt in path:
+                at_loop = path.index(nxt)
+                used = {*kinds[at_loop:], kind}
+                words = " and ".join(f"`{k}`" for k in ("rests_on", "on") if k in used)
+                at.key(path[-1]).key(kind).fail(
+                    f"{words} {'make' if len(used) > 1 else 'makes'} a cycle: "
+                    f"{' -> '.join([*path[at_loop:], nxt])}")
+            path.append(nxt)
+            kinds.append(kind)
+
+
 def _placement(at: _At, id: str, raw: Any) -> LayoutPlacement:
-    _fields(at, raw, ("pack", "piece", "position", "quaternion"), ("on", "rests_on"))
+    _fields(at, raw, ("pack", "piece", "position", "quaternion"), ("on", "rests_on", "against"))
     on, rests_on = raw.get("on"), raw.get("rests_on")
     if on is not None and rests_on is not None:
         at.key("rests_on").fail("a placement is plugged in (`on`) or rests on another "
@@ -105,7 +156,13 @@ def _placement(at: _At, id: str, raw: Any) -> LayoutPlacement:
         quaternion=_quat(at.key("quaternion"), raw["quaternion"]),
         on=None if on is None else _ref(at.key("on"), on, bone_ok=False),
         rests_on=None if rests_on is None else _name(at.key("rests_on"), rests_on),
+        against=_against(at.key("against"), raw["against"]) if "against" in raw else (),
     )
+
+
+def _against(at: _At, raw: Any) -> tuple[str, ...]:
+    """The names of `against`; `load_layout` says which may repeat."""
+    return tuple(_name(at.index(i), v) for i, v in enumerate(_list(at, raw, nonempty=True)))
 
 
 def _stand(at: _At, id: str, raw: Any) -> Stand:

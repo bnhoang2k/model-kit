@@ -18,6 +18,15 @@ order. Custom properties give the rest: `listed` and `group` (required), `on` (o
 give it in `props` for any other mesh). They also reach the .glb as node extras. An empty under
 a piece must be a `surface`, `stand` or `pivot` empty; any other object there raises.
 
+Materials. `slots` makes plain style materials (a name and a colour). `materials(table)` makes one
+material per table entry (`Material` records) and `PackBuilder(materials=table)` writes the table
+into the pack. A part's `materials` are the table names on its mesh's slots, read in slot order:
+a slot with no `material` property is a plain style slot. A slot a face uses that names a
+material the table lacks, or a table material no part carries, raises in `finish`. A material with a `pattern` is
+baked to three pictures (`patterns.bake_pattern`) and maps UV set 0, a layer named `UVMap` in
+real metres: `uv_box(ob, units_per_metre)` makes one for any part, `extrude_profile(uv=...)` for
+a profile. A part with such a material and no first `UVMap` layer raises in `finish`.
+
 A rigged piece (`register(rig=...)`) also holds exactly one armature object, named
 `rig.armature`, under its root. Its parts may sit under the armature, the parenting a glTF skin
 expects. Every part carries an Armature modifier to that armature, and `finish` keeps the
@@ -31,7 +40,7 @@ import os
 import re
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from itertools import count, pairwise
 from pathlib import Path
 from types import MappingProxyType
@@ -43,6 +52,7 @@ import numpy as np
 from mathutils import Vector
 
 from model_kit.blender.axes import BLENDER_TO_GLTF
+from model_kit.blender.patterns import bake_pattern
 from model_kit.core.errors import ManifestError, RecordError
 from model_kit.core.glb import node_name, read_glb_json
 from model_kit.core.manifest import (
@@ -52,10 +62,12 @@ from model_kit.core.manifest import (
     Hold,
     KeepOff,
     Listed,
+    Material,
     Mount,
     Pack,
     Part,
     Piece,
+    PieceLight,
     Recipe,
     Ref,
     RigSpec,
@@ -65,7 +77,16 @@ from model_kit.core.manifest import (
     View,
 )
 from model_kit.core.manifest.forms import SoftForm
-from model_kit.core.manifest.records import PART_TAGGED
+from model_kit.core.manifest.records import (
+    GLTF_IOR,
+    PART_FLAGS,
+    PART_LISTS,
+    PART_OPTIONAL_STRINGS,
+    PART_STRINGS,
+    PART_TAGGED,
+    anisotropy_turn,
+    part_prop_problem,
+)
 from model_kit.core.targets import TIP_AXIS, seat_root
 from model_kit.core.units import check_crease_deg
 from model_kit.core.writer import pack_text, write_pack
@@ -75,6 +96,7 @@ from model_kit.core.writer import pack_text, write_pack
 DRACO = {"export_draco_mesh_compression_enable": True,
          "export_draco_mesh_compression_level": 6}
 BEVEL = 0.035  # side-profile bevel of extrude_profile, in build units
+UV_LAYER = "UVMap"  # UV set 0: the layer glTF exports as TEXCOORD_0, in real metres
 FILL_GRID = (24, 12)  # rays across X and up Y that fill_fraction casts front to back
 DEFAULT_ROLE = "solid"
 _NAME = re.compile(r"[A-Za-z0-9_-]+")
@@ -84,9 +106,8 @@ _EXTRAS_ORDER = ("listed", "group", "shape", "on", "role")  # the order the bars
 # The properties tag() sets and _part() reads: every tagged Part field. The five older ones keep
 # their order, so a bar that sets no new field writes the same .glb bytes as before.
 PART_PROPS = (*_EXTRAS_ORDER, *(k for k in PART_TAGGED if k not in _EXTRAS_ORDER))
-_FLAG_PROPS = ("fastener",)  # true or false; unset means false
-_LIST_PROPS = ("retains", "rests_on")  # lists of part names; unset means none
-REQUIRED_PART_PROPS = ("listed", "group", "shape")  # the ones tag() cannot do without
+# The ones tag() cannot do without. A part with no `role` gets DEFAULT_ROLE.
+REQUIRED_PART_PROPS = tuple(k for k in PART_PROPS if k in PART_STRINGS and k != "role")
 
 
 # --- axes ----------------------------------------------------------------------------------
@@ -160,6 +181,104 @@ def _slot(name: str, rgb: tuple[float, float, float]):
     return m
 
 
+def _material(name: str, record: Material):
+    """One Blender material for a table entry. Each input below is the one the glTF add-on
+    reads for that extension (`blender/exp/material/extensions/`), confirmed by export and
+    read-back in `test/blender/test_build.py`."""
+    m = bpy.data.materials.get(name) or bpy.data.materials.new(name)
+    if m.name != name:
+        raise ManifestError(f"material {name!r}: Blender named the material {m.name!r}")
+    if m.node_tree is None:  # Blender before 5.0; 5.x materials always have a node tree
+        m.use_nodes = True
+    bsdf = m.node_tree.nodes.get("Principled BSDF") if m.node_tree else None
+    if bsdf is None:
+        raise ManifestError(f"material {name!r}: no 'Principled BSDF' node to set")
+    inp = bsdf.inputs
+    m.diffuse_color = (*record.base, 1.0)
+    inp["Base Color"].default_value = (*record.base, 1.0)
+    inp["Metallic"].default_value = record.metal
+    inp["Roughness"].default_value = record.roughness
+    inp["IOR"].default_value = GLTF_IOR if record.ior is None else record.ior
+    if record.clear_coat is not None:
+        inp["Coat Weight"].default_value = record.clear_coat.amount
+        inp["Coat Roughness"].default_value = record.clear_coat.roughness
+    if record.sheen is not None:
+        # The add-on writes no sheen at all while "Sheen Weight" is 0, and ignores any other
+        # weight (measured: 0.5 and 1 export alike), so a record with a sheen sets 1.
+        inp["Sheen Weight"].default_value = 1.0
+        inp["Sheen Tint"].default_value = (*record.sheen.color, 1.0)
+        inp["Sheen Roughness"].default_value = record.sheen.roughness
+    if record.anisotropy is not None:
+        inp["Anisotropic"].default_value = record.anisotropy.strength
+        inp["Anisotropic Rotation"].default_value = anisotropy_turn(record.anisotropy.rotation_deg)
+    if record.transmission is not None:
+        inp["Transmission Weight"].default_value = record.transmission
+    if record.specular is not None:
+        # The add-on writes specularFactor as 2 x "Specular IOR Level" (specular.py).
+        inp["Specular IOR Level"].default_value = record.specular.amount / 2
+        inp["Specular Tint"].default_value = (*record.specular.color, 1.0)
+    m["material"] = name  # the exporter writes custom properties as the glTF material's extras
+    if record.law:
+        m["law"] = record.law
+    return m
+
+
+def materials(table: Mapping[str, Material]) -> dict:
+    """One Blender material per table entry, named by its key, so the exported .glb carries
+    the record's values. The extras hold `material` (the key) and, when the record has one,
+    `law`. A record with a `pattern` is baked to three pictures and wired (`_paint`). Call after
+    `reset()`. A name Blender changes raises."""
+    made = {name: _material(name, record) for name, record in table.items()}
+    for name, record in table.items():
+        if record.pattern is not None:
+            _paint(made[name], record, bake_pattern(name, record.pattern))
+    return made
+
+
+def _paint(m, record: Material, pictures: Mapping[str, Any]) -> None:
+    """Wire a baked pattern into `m`. UV set 0 in metres goes through a Mapping node whose scale
+    is `1 / tile_m`. Each picture meets the exporter's node set-up (`blender/exp/material/`):
+    colour times a constant colour gives `baseColorTexture` and `baseColorFactor`, the green
+    channel times a constant gives `metallicRoughnessTexture` and `roughnessFactor`, and a Normal
+    Map node gives `normalTexture`. `metal` stays the constant `metallicFactor`. The factors are
+    the record's own values, so they tint and scale the pictures. Confirmed by export and
+    read-back in `test/blender/test_patterns.py`."""
+    tree = m.node_tree
+    new, link = tree.nodes.new, tree.links.new
+    bsdf = tree.nodes["Principled BSDF"]
+    tx, ty = record.pattern.tile_m
+    uv = new("ShaderNodeUVMap")
+    uv.uv_map = UV_LAYER
+    mapping = new("ShaderNodeMapping")
+    mapping.vector_type = "POINT"
+    mapping.inputs["Scale"].default_value = (1 / tx, 1 / ty, 1.0)
+    link(uv.outputs["UV"], mapping.inputs["Vector"])
+    texels = {}
+    for role, image in pictures.items():
+        texels[role] = tex = new("ShaderNodeTexImage")
+        tex.image, tex.extension, tex.interpolation = image, "REPEAT", "Linear"
+        link(mapping.outputs["Vector"], tex.inputs["Vector"])
+    colour = new("ShaderNodeMix")
+    colour.data_type, colour.blend_type = "RGBA", "MULTIPLY"
+    ins = {i.identifier: i for i in colour.inputs}
+    ins["Factor_Float"].default_value = 1.0
+    ins["B_Color"].default_value = (*record.base, 1.0)
+    link(texels["base"].outputs["Color"], ins["A_Color"])
+    link(next(o for o in colour.outputs if o.identifier == "Result_Color"),
+         bsdf.inputs["Base Color"])
+    split = new("ShaderNodeSeparateColor")
+    link(texels["roughness"].outputs["Color"], split.inputs["Color"])
+    scale = new("ShaderNodeMath")
+    scale.operation = "MULTIPLY"
+    link(split.outputs["Green"], scale.inputs[0])
+    scale.inputs[1].default_value = record.roughness
+    link(scale.outputs["Value"], bsdf.inputs["Roughness"])
+    normal = new("ShaderNodeNormalMap")
+    normal.space, normal.uv_map = "TANGENT", UV_LAYER
+    link(texels["normal"].outputs["Color"], normal.inputs["Color"])
+    link(normal.outputs["Normal"], bsdf.inputs["Normal"])
+
+
 def _checked_role(name, rgb) -> tuple[str, tuple[float, float, float]]:
     if not isinstance(name, str) or not _NAME.fullmatch(name):
         raise ManifestError(f"style role name must be letters, digits, '_' or '-', "
@@ -205,19 +324,13 @@ def object_name(piece_name: str, part: str) -> str:
 
 
 def _check_part_props(where: str, fields: Mapping) -> None:
-    """`listed`, `group` and `shape` must be strings; `on` and `role` may also be None;
-    `fastener` must be true or false; `retains` and `rests_on` must be a list or tuple of
-    strings."""
+    """Each property has the type of its `Part` field (`part_prop_problem`); `on` and `role` may
+    also be None."""
     for key, value in fields.items():
-        if key in _FLAG_PROPS:
-            if not isinstance(value, bool):
-                raise ManifestError(f"{where}: {key!r} must be true or false, got {value!r}")
-        elif key in _LIST_PROPS:
-            if not isinstance(value, (list, tuple)) or not all(isinstance(v, str) for v in value):
-                raise ManifestError(f"{where}: {key!r} must be a list of part names, got "
-                                    f"{value!r}")
-        elif not isinstance(value, str) and not (value is None and key in ("on", "role")):
-            raise ManifestError(f"{where}: {key!r} must be a string, got {value!r}")
+        if value is None and (key == "role" or key in PART_OPTIONAL_STRINGS):
+            continue
+        if why := part_prop_problem(key, value):
+            raise ManifestError(f"{where}: {key!r} {why}")
 
 
 def tag(ob, piece: str, part: str, *, listed: str, group: str, shape: str,
@@ -256,10 +369,10 @@ def tag(ob, piece: str, part: str, *, listed: str, group: str, shape: str,
     if me.users == 1 and bpy.data.meshes.get(full) is None:  # an instance's mesh keeps its name
         me.name = full
     for key, value in fields.items():
-        if value is None or value is False or (key in _LIST_PROPS and not value):
+        if value is None or value is False or (key in PART_LISTS and not value):
             ob.pop(key, None)  # a default is not written, so a part without it is unchanged
         else:
-            ob[key] = list(value) if key in _LIST_PROPS else value
+            ob[key] = list(value) if key in PART_LISTS else value
     flags = [p.use_smooth for p in me.polygons]
     ob.pop("smooth", None)
     ob.pop("shade", None)
@@ -389,10 +502,67 @@ def rounded_profile(pts, segs=4):
     return out
 
 
-def extrude_profile(name, pts, plane, lo, hi, mat, parent, props=None):
+def uv_box(ob, units_per_metre: float) -> None:
+    """A `UVMap` layer (UV set 0) in real metres: each face is projected flat onto the axis plane
+    nearest its normal, on the mesh as it is now, in its own build units (a mesh to scale 1).
+    X faces map (y, z), Y faces (x, z) and Z faces (x, y)."""
+    me = ob.data
+    layer = me.uv_layers.get(UV_LAYER) or me.uv_layers.new(name=UV_LAYER)
+    co = np.empty(len(me.vertices) * 3)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    loop_vert = np.empty(len(me.loops), dtype=np.int64)
+    me.loops.foreach_get("vertex_index", loop_vert)
+    normal = np.empty(len(me.polygons) * 3)
+    me.polygons.foreach_get("normal", normal)
+    total = np.empty(len(me.polygons), dtype=np.int64)
+    me.polygons.foreach_get("loop_total", total)
+    axis = np.repeat(np.abs(normal.reshape(-1, 3)).argmax(axis=1), total)
+    across = np.array(((1, 2), (0, 2), (0, 1)))[axis]  # the two axes each loop's face keeps
+    uv = np.take_along_axis(co[loop_vert], across, axis=1) / units_per_metre
+    layer.uv.foreach_set("vector", uv.reshape(-1))
+
+
+def _unroll(bm, ring2, plane: str, lo: float, units_per_metre: float) -> None:
+    """A `UVMap` layer in metres for the extruded profile in `bm`: a side face runs along the
+    profile in v (the arc length of the ring) and across the extrusion in u; a cap keeps the
+    profile's own two coordinates."""
+    n = len(ring2)
+    arc = [0.0]
+    for i in range(n):
+        arc.append(arc[-1] + (ring2[(i + 1) % n] - ring2[i]).length)
+    layer = bm.loops.layers.uv.new(UV_LAYER)
+
+    def profile(v):  # the vertex's place in the profile, and how far along the extrusion it is
+        p = G3(v.co)
+        return ((p[2], p[1]), p[0] - lo) if plane == "ZY" else ((p[0], p[1]), p[2] - lo)
+
+    def ring_index(v) -> int:  # the vertex is a profile point, to float32
+        a, b = profile(v)[0]
+        return min(range(n), key=lambda i: (ring2[i].x - a) ** 2 + (ring2[i].y - b) ** 2)
+
+    for f in bm.faces:
+        depth = [profile(v)[1] for v in f.verts]
+        if max(depth) - min(depth) < 1e-9:  # a cap: the profile's own coordinates
+            for loop in f.loops:
+                (a, b), _ = profile(loop.vert)
+                loop[layer].uv = (a / units_per_metre, b / units_per_metre)
+            continue
+        ids = {v: ring_index(v) for v in f.verts}
+        wrapped = set(ids.values()) == {0, n - 1}  # the closing edge: vertex 0 is at the far end
+        for loop in f.loops:
+            i = ids[loop.vert]
+            s = arc[n] if wrapped and i == 0 else arc[i]
+            loop[layer].uv = (profile(loop.vert)[1] / units_per_metre, s / units_per_metre)
+
+
+def extrude_profile(name, pts, plane, lo, hi, mat, parent, props=None, uv=None, bevel=BEVEL):
     """Closed profile extruded between lo and hi, then beveled: one shell.
     plane 'ZY': pts are (Z, Y), extruded across X. plane 'XY': pts are (X, Y), extruded
-    across Z."""
+    across Z. `bevel` is the side bevel's width in build units (a thin panel needs less than the
+    default; 0 adds no Bevel modifier). With `uv` set to the pack's units per metre, the part
+    gets a `UVMap` layer in real metres, unrolled along the profile (v) and across the
+    extrusion (u)."""
     bm = bmesh.new()
     ring2 = rounded_profile(pts)
     if plane == "ZY":
@@ -406,12 +576,15 @@ def extrude_profile(name, pts, plane, lo, hi, mat, parent, props=None):
     bmesh.ops.translate(bm, verts=[v for v in r["geom"] if isinstance(v, bmesh.types.BMVert)],
                         vec=vec)
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    if uv is not None:
+        _unroll(bm, ring2, plane, lo, uv)
     ob = mesh_obj(name, bm, mat, parent, props=dict({"shape": "extrude"}, **(props or {})))
-    mod = ob.modifiers.new("bevel", "BEVEL")
-    mod.width = BEVEL
-    mod.segments = 3
-    mod.limit_method = "ANGLE"
-    mod.angle_limit = math.radians(40)
+    if bevel > 0:
+        mod = ob.modifiers.new("bevel", "BEVEL")
+        mod.width = bevel
+        mod.segments = 3
+        mod.limit_method = "ANGLE"
+        mod.angle_limit = math.radians(40)
     return ob
 
 
@@ -652,25 +825,19 @@ def _end(what: str, e) -> End:
 
 @dataclass
 class _Entry:
+    """A registered piece. `piece` is the record as far as the build script has given it: `finish`
+    reads the parts and the measures off the objects and completes it. `off` of a hold is None
+    until then when the script gave none."""
+
     root: object
-    frame: Frame
-    recipe: Recipe
-    listed: tuple[Listed, ...]
-    done: str
-    size_class: str
+    piece: Piece
     meta: dict
-    view: View | None = None
-    outlined: bool = True
-    outlined_why: str = ""
-    cards_of: str = ""
-    uses: list[Use] = field(default_factory=list)
-    holds: list[dict] = field(default_factory=list)
-    seats: list[Seat] = field(default_factory=list)
-    mounts: list[Mount] = field(default_factory=list)
-    keep_offs: list[KeepOff] = field(default_factory=list)
-    connectors: list[Connector] = field(default_factory=list)
-    rig: RigSpec | None = None
-    forms: dict[str, SoftForm] = field(default_factory=dict)
+    forms: dict[str, SoftForm]
+
+    def add(self, name: str, record):
+        """Append `record` to the piece's tuple field `name`, and return it."""
+        self.piece = replace(self.piece, **{name: (*getattr(self.piece, name), record)})
+        return record
 
 
 class PackBuilder:
@@ -689,7 +856,8 @@ class PackBuilder:
     """
 
     def __init__(self, name: str, units_per_metre: float, out_dir: Path,
-                 spacing: float | None, *, crease_deg: float | None = None):
+                 spacing: float | None, *, crease_deg: float | None = None,
+                 materials: Mapping[str, Material] = MappingProxyType({})):
         if not isinstance(name, str) or not _NAME.fullmatch(name):
             raise ManifestError(f"pack name must be letters, digits, '_' or '-', got {name!r}")
         for what, v in (("units_per_metre", units_per_metre), ("spacing", spacing)):
@@ -707,6 +875,7 @@ class PackBuilder:
         self.out_dir = Path(out_dir)
         self.spacing = None if spacing is None else float(spacing)
         self.crease_deg = float(crease_deg)
+        self.materials = dict(materials)
         self._entries: dict[str, _Entry] = {}
 
     def _entry(self, root) -> _Entry:
@@ -775,14 +944,17 @@ class PackBuilder:
             raise ManifestError(f"pack {self.name!r}: piece {root.name!r} has a parent; a "
                                 "piece root stands alone")
         self._entries[root.name] = _Entry(
-            root=root, frame=Frame("gltf", origin), recipe=recipe, listed=tuple(listed),
-            done=done, size_class=size_class,
+            root=root,
+            piece=Piece(
+                name=root.name, frame=Frame("gltf", origin), recipe=recipe, listed=tuple(listed),
+                parts=(), uses=(), holds=(), seats=(), mounts=(), done=done,
+                size_class=size_class, measured={}, rig=rig, view=view, outlined=outlined,
+                outlined_why=outlined_why, cards_of=cards_of),
             meta={"kind": kind, "snap": snap, "zones": list(_names(f"{root.name}.zones", zones)),
                   "skin": skin,
                   "hosts": None if hosts is None else list(_names(f"{root.name}.hosts", hosts)),
                   "fill": fill, "tool": tool},
-            rig=rig, forms={k: v for k, v in forms.items() if v is not None}, view=view,
-            outlined=outlined, outlined_why=outlined_why, cards_of=cards_of,
+            forms={k: v for k, v in forms.items() if v is not None},
         )
         return root
 
@@ -793,27 +965,24 @@ class PackBuilder:
     def use(self, root, id: str, *, point, facing, posture: str) -> Use:
         """A use station: where a user stands or sits to use the piece, and their facing."""
         rec = Use(id, _v3(f"{id}.point", point), _v3(f"{id}.facing", facing), posture)
-        self._entry(root).uses.append(rec)
-        return rec
+        return self._entry(root).add("uses", rec)
 
     def hold(self, root, id: str, *, use: str, side: str, surface: Sequence[str], point,
              grip: bool, off=None, sub_box=None) -> None:
         """A hold on the parts named in `surface`. With no `off`, finish() takes it from the
         normal of the surface point nearest `point`."""
-        self._entry(root).holds.append({
-            "id": id, "use": use, "side": side, "surface": _names(f"{id}.surface", surface),
-            "sub_box": None if sub_box is None else (_v3(f"{id}.sub_box", sub_box[0]),
-                                                     _v3(f"{id}.sub_box", sub_box[1])),
-            "point": _v3(f"{id}.point", point),
-            "off": None if off is None else _v3(f"{id}.off", off), "grip": grip,
-        })
+        self._entry(root).add("holds", Hold(
+            id=id, use=use, side=side, surface=_names(f"{id}.surface", surface),
+            sub_box=None if sub_box is None else (_v3(f"{id}.sub_box", sub_box[0]),
+                                                  _v3(f"{id}.sub_box", sub_box[1])),
+            point=_v3(f"{id}.point", point),
+            off=None if off is None else _v3(f"{id}.off", off), grip=grip))
 
     def seat(self, root, id: str, *, use: str, point, facing, surface: Sequence[str]) -> Seat:
         """A seat top: the point is on the seat, not a rig root (see `seated_root`)."""
         rec = Seat(id, use, _v3(f"{id}.point", point), _v3(f"{id}.facing", facing),
                    _names(f"{id}.surface", surface))
-        self._entry(root).seats.append(rec)
-        return rec
+        return self._entry(root).add("seats", rec)
 
     def mount(self, root, id: str, *, kind: str, point, axis, takes: str,
               fits: Sequence[str] | None = None, part: str | None = None) -> Mount:
@@ -824,15 +993,26 @@ class PackBuilder:
             raise ManifestError(f"{id}.part: must be a part name or None, got {part!r}")
         rec = Mount(id, kind, _v3(f"{id}.point", point), _v3(f"{id}.axis", axis), takes,
                     None if fits is None else _names(f"{id}.fits", fits), part)
-        self._entry(root).mounts.append(rec)
-        return rec
+        return self._entry(root).add("mounts", rec)
+
+    def light(self, root, id: str, *, kind: str, point, part: str, why: str,
+              glow: Sequence[str] = (), axis=None, cone_deg: float | None = None,
+              blend: float | None = None, radius: float | None = None) -> PieceLight:
+        """A light this piece carries (a lamp's bulb): `kind` is `point` or `spot`, `part` the
+        part that holds the bulb, `glow` the parts the light shines through (empty for an opaque
+        shade). A spot also needs `axis`, `cone_deg` and `blend`; `radius` is in pack units.
+        The record refuses a kind or field that does not fit when it is made. The loader
+        refuses a `part` or `glow` name this piece lacks at `finish`, when the writer reads the
+        pack back."""
+        rec = PieceLight(id, kind, _v3(f"{id}.point", point), part, _names(f"{id}.glow", glow), why,
+                         None if axis is None else _v3(f"{id}.axis", axis), cone_deg, blend, radius)
+        return self._entry(root).add("lights", rec)
 
     def keep_off(self, root, id: str, *, point, radius: float, why: str) -> KeepOff:
         """A point a mount must stay `radius` clear of (a coupler, a brace node). The keep-off
         check judges it. `radius` is in model units and above 0."""
-        rec = KeepOff(id, _v3(f"{id}.point", point), _above_zero(f"{id}.radius", radius), why)
-        self._entry(root).keep_offs.append(rec)
-        return rec
+        rec = KeepOff(id, _v3(f"{id}.point", point), radius, why)
+        return self._entry(root).add("keep_off", rec)
 
     def connector(self, root, id: str, *, part: str, ends: Sequence[End], cap: float,
                   why: str) -> Connector:
@@ -850,8 +1030,7 @@ class PackBuilder:
             raise ManifestError(f"{id}.ends: must be two End records, got {ends!r}")
         rec = Connector(id, part, (_end(f"{id}.ends[0]", ends[0]), _end(f"{id}.ends[1]", ends[1])),
                         _above_zero(f"{id}.cap", cap), why)
-        self._entry(root).connectors.append(rec)
-        return rec
+        return self._entry(root).add("connectors", rec)
 
     def finish(self, order: Sequence[str], gate: Callable[[Pack], None] | None = None, *,
                glb_options: Mapping[str, Any] | None = None,
@@ -889,8 +1068,12 @@ class PackBuilder:
         pieces = {name: self._measure(name, self._entries[name], bits) for name in order}
         if self.spacing is not None:
             self._check_spacing(order, pieces)
+        carried = {n for p in pieces.values() for part in p.parts for n in part.materials}
+        if unused := sorted(set(self.materials) - carried):
+            raise ManifestError(f"pack {self.name!r}: materials {unused} are in the table but no "
+                                "part carries them")
         pack = Pack(name=self.name, units_per_metre=self.units_per_metre, pieces=pieces,
-                    spacing=self.spacing)
+                    materials=self.materials, spacing=self.spacing)
         out = self.out_dir
         final = {ext: out / f"{self.name}.{ext}" for ext in ("pack.json", "glb", "blend")}
         pack_text(pack, final["pack.json"])
@@ -927,6 +1110,32 @@ class PackBuilder:
                 raise ManifestError(
                     f"pack {self.name!r}: spacing {self.spacing} lays {a!r} and {b!r} into each "
                     f"other; it must be above {need} (the first's X1 minus the next one's X0)")
+
+    def _table_names(self, piece_name: str, ob) -> tuple[str, ...]:
+        """The table materials on `ob`'s slots that a face uses, in slot order, each once at its
+        first used slot. A slot no face uses is never listed: the exporter writes no primitive
+        for it, so the file would lack the material. A slot with no `material` property is a
+        plain style slot. A name the table lacks raises, and so does a patterned material on a
+        part whose first UV layer is not `UVMap`."""
+        names: list[str] = []
+        faced = {p.material_index for p in ob.data.polygons}
+        for i, m in enumerate(ob.data.materials):
+            used = m.get("material") if m and i in faced else None
+            if used is None:
+                continue
+            if used not in self.materials:
+                raise ManifestError(f"piece {piece_name!r}: part object {ob.name!r} has a slot "
+                                    f"for material {used!r}, which the pack's table lacks: "
+                                    f"{sorted(self.materials)}")
+            if used not in names:
+                names.append(used)
+            if self.materials[used].pattern is not None and (
+                    not ob.data.uv_layers or ob.data.uv_layers[0].name != UV_LAYER):
+                raise ManifestError(
+                    f"piece {piece_name!r}: part object {ob.name!r} carries the patterned "
+                    f"material {used!r} but has no {UV_LAYER!r} as its first UV layer (UV set 0, "
+                    "in metres): make one with uv_box() or extrude_profile(uv=...)")
+        return tuple(names)
 
     def _measure(self, name: str, entry: _Entry, bits: int | None) -> Piece:
         root, meta = entry.root, entry.meta
@@ -966,7 +1175,7 @@ class PackBuilder:
                 raise ManifestError(f"piece {name!r}: {ob.name!r} is a {ob.type}; a piece holds "
                                     "only mesh parts, an armature (a rigged piece) and "
                                     "surface, stand or pivot empties")
-        armature = _check_armature(name, entry.rig, armatures)
+        armature = _check_armature(name, entry.piece.rig, armatures)
         if not meshes:
             raise ManifestError(f"piece {name!r}: no mesh parts under its root")
         for ob in meshes:
@@ -975,7 +1184,9 @@ class PackBuilder:
                                     "parts with mesh_obj (or slab, lathe, extrude_profile) "
                                     "or tag")
         meshes.sort(key=lambda ob: ob["build_order"])
-        parts = _rig_parts(name, entry, armature, [_part(name, ob) for ob in meshes], meshes)
+        parts = [replace(p, materials=self._table_names(name, ob))
+                 for p, ob in zip([_part(name, ob) for ob in meshes], meshes, strict=True)]
+        parts = _rig_parts(name, entry, armature, parts, meshes)
         by_part = dict(zip((p.name for p in parts), meshes, strict=True))
         for ob in meshes:
             tris += tris_of(ob)
@@ -1018,26 +1229,15 @@ class PackBuilder:
                     f"along the tool axis {TIP_AXIS.tolist()} (furthest is {tip:.4f})")
             measured["tip_length"] = r4(tip)
         holds = tuple(
-            Hold(id=h["id"], use=h["use"], side=h["side"], surface=h["surface"],
-                 sub_box=h["sub_box"], point=h["point"],
-                 off=h["off"] if h["off"] is not None else _surface_off(name, root, by_part, h),
-                 grip=h["grip"])
-            for h in entry.holds
+            h if h.off is not None else replace(h, off=_surface_off(name, root, by_part, h))
+            for h in entry.piece.holds
         )
-        for conn in entry.connectors:
+        for conn in entry.piece.connectors:
             if conn.part not in by_part:
                 raise ManifestError(
                     f"piece {name!r}: connector {conn.id!r} names part {conn.part!r}, which the "
                     f"piece does not have; its parts are {sorted(by_part)}")
-        return Piece(
-            name=name, frame=entry.frame, recipe=entry.recipe, listed=entry.listed,
-            parts=tuple(parts), uses=tuple(entry.uses), holds=holds, seats=tuple(entry.seats),
-            mounts=tuple(entry.mounts), done=entry.done, size_class=entry.size_class,
-            measured=measured, rig=entry.rig, connectors=tuple(entry.connectors),
-            keep_off=tuple(entry.keep_offs), view=entry.view,
-            outlined=entry.outlined, outlined_why=entry.outlined_why,
-            cards_of=entry.cards_of,
-        )
+        return replace(entry.piece, parts=tuple(parts), holds=holds, measured=measured)
 
 
 def _pivot_name(piece_name: str, ob) -> str:
@@ -1082,7 +1282,7 @@ def _rig_parts(piece_name: str, entry: _Entry, armature, parts: list[Part], mesh
     if ghosts:
         raise ManifestError(f"piece {piece_name!r}: forms are given for {ghosts}, which are no "
                             f"parts; its parts are {names}")
-    rig = entry.rig
+    rig = entry.piece.rig
     if rig is None:
         return [replace(p, form=entry.forms.get(p.name)) for p in parts]
     loose = sorted(set(rig.bind) ^ set(names))
@@ -1275,27 +1475,14 @@ def _shade(me, smooth: bool, crease_deg: float) -> None:
 def _part(piece_name: str, ob) -> Part:
     def prop(key: str):
         value = ob.get(key)
-        if key in _FLAG_PROPS:
-            if value is not None and not isinstance(value, bool):
-                raise ManifestError(f"piece {piece_name!r}: part {ob.name!r}: {key!r} must be "
-                                    f"true or false, got {value!r}")
-            return bool(value)
-        if key in _LIST_PROPS:
-            if value is None:
-                return ()
-            if not isinstance(value, (list, tuple)) or not all(isinstance(v, str) for v in value):
-                raise ManifestError(f"piece {piece_name!r}: part {ob.name!r}: {key!r} must be a "
-                                    f"list of part names, got {value!r}")
-            return tuple(value)
         if value is None:
             if key in REQUIRED_PART_PROPS:
                 raise ManifestError(f"piece {piece_name!r}: part {ob.name!r} has no {key!r} "
                                     "property")
-            return None
-        if not isinstance(value, str):
-            raise ManifestError(f"piece {piece_name!r}: part {ob.name!r}: {key!r} must be a "
-                                f"string, got {value!r}")
-        return value
+            return False if key in PART_FLAGS else () if key in PART_LISTS else None
+        if why := part_prop_problem(key, value):
+            raise ManifestError(f"piece {piece_name!r}: part {ob.name!r}: {key!r} {why}")
+        return tuple(value) if key in PART_LISTS else value
 
     prefix = object_name(piece_name, "")
     if not ob.name.startswith(prefix):
@@ -1309,20 +1496,20 @@ def _part(piece_name: str, ob) -> Part:
         raise ManifestError(f"piece {piece_name!r}: {exc}") from exc
 
 
-def _surface_off(piece_name: str, root, meshes: dict, hold: dict) -> tuple[float, float, float]:
+def _surface_off(piece_name: str, root, meshes: dict, hold: Hold) -> tuple[float, float, float]:
     """The way off the surface at a hold: the normal at the surface point nearest the hold's
     point, over the hold's surface parts, in the piece's glTF frame."""
     inv_root = root.matrix_world.inverted()
-    world = root.matrix_world @ Vector(B(*hold["point"]))
+    world = root.matrix_world @ Vector(B(*hold.point))
     best = None
-    for part in hold["surface"]:
+    for part in hold.surface:
         ob = meshes.get(part)
         if ob is None:
-            raise ManifestError(f"piece {piece_name!r}: hold {hold['id']!r}: surface names no "
+            raise ManifestError(f"piece {piece_name!r}: hold {hold.id!r}: surface names no "
                                 f"part: {part!r}")
         ok, loc, normal, _ = ob.closest_point_on_mesh(ob.matrix_world.inverted() @ world)
         if not ok:
-            raise ManifestError(f"piece {piece_name!r}: hold {hold['id']!r}: no surface point "
+            raise ManifestError(f"piece {piece_name!r}: hold {hold.id!r}: no surface point "
                                 f"found on {part!r}")
         to_root = inv_root @ ob.matrix_world
         dist = ((to_root @ loc) - (inv_root @ world)).length

@@ -12,12 +12,15 @@ from model_kit.core.geom import (
     clip_to_box,
     closest_points,
     footprint_distance,
+    has_inside,
     inside,
     is_closed,
+    nearest_gap,
     ray_counts,
     self_crossings,
     self_cuts,
     signed_volume,
+    stays_near,
     surface_area,
     surface_gap,
     transform,
@@ -25,6 +28,7 @@ from model_kit.core.geom import (
     weld,
 )
 
+from .checks.bearing_scenes import lathe
 from .shapes import blob, block, box, cylinder, open_plate, plate, soup, wavy_grid
 
 
@@ -255,6 +259,66 @@ def test_footprint_edge_on_triangle_under_random_rotations():
         rot = q * np.sign(np.diag(r))
         got.append(footprint_distance(wall @ rot.T, rot @ UP, point @ rot.T)[0])
     assert np.asarray(got) == pytest.approx(np.ones(2000), abs=1e-9)
+
+
+def _old_cross2(o, x, y):
+    return (x[..., 0] - o[..., 0]) * (y[..., 1] - o[..., 1]) - (
+        x[..., 1] - o[..., 1]) * (y[..., 0] - o[..., 0])
+
+
+def _old_segment_dist2_2d(p, a, b):
+    ab = b - a
+    len2 = (ab * ab).sum(axis=-1)
+    t = np.where(len2 > 0, ((p - a) * ab).sum(axis=-1) / np.where(len2 > 0, len2, 1.0), 0.0)
+    q = a + np.clip(t, 0.0, 1.0)[..., None] * ab
+    return ((p - q) ** 2).sum(axis=-1)
+
+
+def _old_footprint_distance(tris, n, pts):
+    """`geom.footprint_distance` before it worked per component: (m, N, 2) arrays and sums over
+    the last axis, every point's edge distances measured."""
+    tris = geom._as_tris(tris)
+    pts = geom._as_points(pts)
+    n = np.asarray(n, dtype=float)
+    u, v = geom._plane_basis(n / np.linalg.norm(n))
+    flat = np.stack([tris @ u, tris @ v], axis=-1)
+    at = np.stack([pts @ u, pts @ v], axis=-1)
+    a, b, c = flat[None, :, 0], flat[None, :, 1], flat[None, :, 2]
+    area = _old_cross2(a, b, c)
+    longest2 = np.max([((y - x) ** 2).sum(axis=-1) for x, y in ((a, b), (b, c), (c, a))], axis=0)
+    has_area = np.abs(area) > geom.DEGENERATE_SHARE * longest2
+    out = np.empty(len(pts))
+    step = max(1, geom.PAIR_BLOCK // len(tris))
+    for start in range(0, len(pts), step):
+        p = at[start : start + step, None, :]
+        d1, d2, d3 = _old_cross2(a, b, p), _old_cross2(b, c, p), _old_cross2(c, a, p)
+        within = has_area & (((d1 >= 0) & (d2 >= 0) & (d3 >= 0))
+                             | ((d1 <= 0) & (d2 <= 0) & (d3 <= 0)))
+        edge2 = np.minimum(np.minimum(_old_segment_dist2_2d(p, a, b),
+                                      _old_segment_dist2_2d(p, b, c)),
+                           _old_segment_dist2_2d(p, c, a))
+        out[start : start + step] = np.where(within.any(axis=1), 0.0, np.sqrt(edge2.min(axis=1)))
+    return out
+
+
+def test_footprint_per_component_equals_the_old_footprint_bit_for_bit(monkeypatch):
+    """Random soups with edge-on and zero-area triangles, points on corners, edges and inside,
+    tilted normals, and a chunked run: the same bits, sign included, as the (m, N, 2) version."""
+    monkeypatch.setattr(geom, "PAIR_BLOCK", 997)  # several chunks, one ragged
+    rng = np.random.default_rng(44)
+    for _ in range(12):
+        tris = rng.uniform(-1, 1, size=(40, 3, 3))
+        p, d = rng.uniform(-1, 1, size=3), rng.normal(size=3)
+        tris = np.concatenate([tris, [[p, p, p], [p, p + d, p + 2 * d], [p, p, p + d]], tris[:3]])
+        n = rng.normal(size=3)
+        if rng.random() < 0.3:
+            n = np.eye(3)[rng.integers(3)] * rng.choice([-1.0, 2.0])
+        pts = np.concatenate([rng.uniform(-1.5, 1.5, size=(150, 3)), tris.reshape(-1, 3),
+                              ((tris + np.roll(tris, -1, axis=1)) / 2).reshape(-1, 3),
+                              tris.mean(axis=1)])
+        new, old = footprint_distance(tris, n, pts), _old_footprint_distance(tris, n, pts)
+        assert new.dtype == old.dtype and new.shape == old.shape
+        assert np.array_equal(new, old) and np.array_equal(np.signbit(new), np.signbit(old))
 
 
 def _areas(tris):
@@ -605,6 +669,31 @@ def test_faces_that_cut_each_other_and_share_no_vertex_are_pairs():
     assert len({tuple(p) for p in pairs}) == len(pairs)  # each pair once
 
 
+@pytest.mark.parametrize("tilt", [1.1e-6, 1.5e-6, 2e-6, 3e-5])
+def test_nearly_flush_faces_cross_only_where_they_meet(tilt):
+    """Two planes `tilt` radians apart cross along a line, and a corner under a nanometre off the
+    other plane can stand up to a nanometre over `tilt` from that line: a millimetre at a
+    millionth. The faces are drawn in units of 1.5 nm over `tilt`, so at every tilt the corners
+    stand as far off the planes, in nanometres. `near` stands 0.66 units from `face`, with a corner
+    under a nanometre off its plane toward it: no cut. `over` passes through `face` along the line,
+    0.5 units deep: a cut."""
+    unit = 1.5e-9 / tilt
+
+    def on_tilted(corners, line):
+        """A face over (x, y) `corners`, in units, whose plane meets z = 0 along y = `line`."""
+        xy = np.array(corners) * unit
+        return np.column_stack([xy, tilt * (xy[:, 1] - line * unit)])
+
+    face = np.array([[0.4, 0.4, 0.0], [0.0, 3.8, 0.0], [3.2, 2.6, 0.0]]) * unit
+    near = on_tilted([[3.6, 1.2], [3.0, 1.6], [3.8, 2.2]], line=2.1)
+    assert len(self_crossings(np.stack([face, near]))) == 0
+    face = np.array([[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 4.0, 0.0]]) * unit
+    over = on_tilted([[0.98, -0.2], [0.98, 3.0], [-3.0, 1.0]], line=0.5)
+    pairs, depths = self_cuts(np.stack([face, over]))
+    assert pairs.tolist() == [[0, 1]]
+    assert depths[0] == pytest.approx(0.49 * unit, rel=1e-3)
+
+
 def test_a_pair_that_shares_a_vertex_is_not_a_crossing():
     # Two triangles sharing a corner that pierce each other: not a pair, by definition.
     a = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], float)
@@ -687,6 +776,49 @@ def test_surface_gap_is_zero_for_a_cut_and_for_a_part_inside_the_other():
     assert surface_gap(cube, box((0.4, 0.4, 0.4), (0.6, 0.6, 0.6)), within=1.0) > 0.0  # inside
 
 
+def test_stays_near_counts_only_faces_that_are_near_before_and_after_the_move():
+    cube, step = box((0, 0, 0), (1, 1, 1)), np.array([0.0, 0.1, 0.0])
+
+    def up(points):
+        return np.tile(step, (len(points), 1))
+
+    beside, under = box((1, 0, 0), (2, 5, 1)), box((0, -1, 0), (1, 0, 1))
+    over = box((0, 1.1, 0), (1, 2, 1))
+    assert stays_near(cube, beside, up, 0.01)  # it slides along the face it touches
+    assert not stays_near(cube, under, up, 0.01)  # it leaves the face it stood on
+    assert not stays_near(cube, over, up, 0.01)  # it only now reaches what was over it
+    assert not stays_near(cube, box((1, 0, 0), (2, 0.05, 1)), up, 0.01)  # it is past its top
+    # the same over a slope whose box holds the cube's edge: x + y = 2.1, 0.07 from the edge
+    slope = np.array([[(3.0, -0.9, -5.0), (-3.0, 5.1, -5.0), (0.0, 2.1, 8.0)]])
+    assert surface_gap(cube, slope, 0.01) > 0.01 >= surface_gap(cube + step, slope, 0.01)
+    assert not stays_near(cube, slope, up, 0.01)
+    assert stays_near(SurfaceIndex(cube), SurfaceIndex(beside), up, 0.01)
+    assert not stays_near(cube, np.concatenate([under, over]), up, 0.01)  # one, then the other
+
+
+def test_stays_near_moves_each_place_by_its_own_way():
+    # a bar along x beside a rail 0.05 high: its left half is raised past the rail, its right is not
+    bar, rail = box((0, 0, 0), (2, 1, 1)), box((0, -1, 1), (2, 0.05, 2))
+
+    def left_only(points):
+        return np.where(points[:, :1] < 1.0, 0.1, 0.02) * [0.0, 1.0, 0.0]
+
+    assert stays_near(bar, rail, left_only, 0.01)
+    assert stays_near(bar, box((1.5, -1, 1), (2, 0.05, 2)), left_only, 0.01)
+    assert not stays_near(bar, box((0, -1, 1), (0.5, 0.05, 2)), left_only, 0.01)
+    # a face 1.005 up is neared by the longer move alone, and only over the right half, which does
+    # not make it
+    lid = box((1.5, 1.105, 0), (2, 2, 1))
+    assert not stays_near(bar, np.concatenate([lid, box((0, -1, 1), (0.5, 0.05, 2))]), left_only, 0.01)
+
+
+def test_closed_boxes_set_edge_to_edge_have_an_inside_and_an_open_mesh_has_none():
+    a, b = box((0, 0, 0), (1, 1, 1)), box((1, 1, 0), (2, 2, 1))  # they meet along one edge
+    assert has_inside(a) and has_inside(np.concatenate([a, b]))
+    assert not is_closed(np.concatenate([a, b]))
+    assert not has_inside(a[1:]) and not has_inside(np.zeros((0, 3, 3)))
+
+
 def test_surface_gap_sees_two_skew_edges_that_no_corner_is_near():
     # Two sticks cross at right angles, 0.05 apart: the nearest points are mid-edge.
     along_x = box((-1, 0, -0.01), (1, 0.01, 0.01))
@@ -708,6 +840,68 @@ def test_surface_gap_agrees_with_the_nearest_point_query():
         b = box(lo, lo + [0.3, 0.3, 0.3])
         nearest = closest_points(a, b.reshape(-1, 3)).dist.min()
         assert surface_gap(a, b, within=1.0) <= nearest + 1e-12
+
+
+# --- nearest_gap ------------------------------------------------------------------------------
+
+
+def _every_pair_gap(a, b) -> float:
+    """The distance between two soups from every pair of triangles, with no pruning."""
+    a, b = geom._as_tris(a), geom._as_tris(b)
+    return float(geom._gaps(np.repeat(a, len(b), axis=0), np.tile(b, (len(a), 1, 1))).min())
+
+
+def _scattered(rng, count, scale, centre):
+    """`count` boxes of side about `scale`, spread over a cube of side `10 * scale`."""
+    out = []
+    for c in rng.uniform(-5 * scale, 5 * scale, size=(count, 3)) + centre:
+        out.append(box(c, c + rng.uniform(0.2, 1.0, size=3) * scale))
+    return np.concatenate(out)
+
+
+@pytest.mark.parametrize("ratio", [1.0, 1e-3, 1e3])
+def test_nearest_gap_equals_the_search_over_every_pair(ratio):
+    rng = np.random.default_rng(11)
+    for _ in range(6):
+        a = _scattered(rng, 7, 1.0, 0.0)
+        b = _scattered(rng, 5, ratio, rng.uniform(-8, 8, size=3))
+        want = _every_pair_gap(a, b)
+        for near in (0.0, 1e-4, 0.3, 50.0):
+            assert nearest_gap(a, b, near) == want
+
+
+def test_nearest_gap_reads_crossing_touching_near_and_far_parts():
+    a = box((0, 0, 0), (1, 1, 1))
+    for lo, want in (((0.2, 0.9, 0.2), 0.0), ((0, 1, 0), 0.0), ((0, 1.25, 0), 0.25),
+                     ((0, 40, 0), 39.0), ((300, 300, 300), 299.0 * 3 ** 0.5)):
+        b = box(lo, np.add(lo, 1.0))
+        assert nearest_gap(a, b, 0.01) == pytest.approx(want, abs=1e-12)
+        assert nearest_gap(a, b, 0.01) == _every_pair_gap(a, b)
+
+
+def test_nearest_gap_is_not_fooled_by_a_first_answer_that_is_over_the_nearest():
+    a = box((0, 0, 0), (1, 1, 1))
+    # Past the cube's far corner, 0.45 along each axis: its box is within 0.5, its surface is not
+    corner = box((1.45, 1.45, 1.45), (1.5, 1.5, 1.5))
+    # Straight out of one face, 0.6 along one axis: nearer, but its box is not within 0.5
+    face = box((1.6, 0.4, 0.4), (1.7, 0.6, 0.6))
+    b = np.concatenate([corner, face])
+    first = surface_gap(a, b, 0.5)
+    assert 0.5 < first < np.inf and first > 0.6
+    assert nearest_gap(a, b, 0.5) == _every_pair_gap(a, b) == pytest.approx(0.6)
+
+
+@pytest.mark.parametrize("near", [0.0, -1.0, float("nan"), 1e-300, 1e300])
+def test_nearest_gap_ends_for_any_near(near):
+    a = box((0, 0, 0), (1, 1, 1))
+    b = box((0, 5, 0), (1, 6, 1))
+    assert nearest_gap(a, b, near) == 4.0
+    assert nearest_gap(a, a, near) == 0.0
+
+
+def test_nearest_gap_of_a_soup_with_no_triangle_raises():
+    with pytest.raises(ValueError):
+        nearest_gap(np.zeros((0, 3, 3)), box((0, 0, 0), (1, 1, 1)), 0.1)
 
 
 # --- weld -------------------------------------------------------------------------------------
@@ -1136,6 +1330,29 @@ def test_a_point_that_leaves_at_once_goes_nowhere_along_that_way():
     assert geom.shortest_exit([geom.Exit(cube, on_top, ways, leaves)], 0.1) == 0.0
 
 
+@pytest.mark.parametrize("budget", [0, 10**12], ids=["through the index", "face by face"])
+def test_the_way_out_reads_the_same_through_the_meshs_index(monkeypatch, budget):
+    rng = np.random.default_rng(6)
+    tris = blob(24, 48)
+    index, asked = geom.SurfaceIndex(tris), []
+    points = rng.uniform(-1, 1, size=(3000, 3)) * np.abs(tris).max()
+    points = points[index.inside(points)]
+    assert len(points) > 500
+    leaves = rng.random((len(points), 26)) < 0.3
+
+    def along(pts, way):
+        asked.append(len(pts))
+        return index.along(pts, way)
+
+    monkeypatch.setattr(geom, "PAIR_BLOCK", budget)
+    for held in (None, leaves):
+        for reach in (1e-3, 10.0):  # faces near the points only, and every face
+            plain = geom.shortest_exit([geom.Exit(tris, points, geom.DEPTH_WAYS, held)], reach)
+            read = geom.shortest_exit([geom.Exit(tris, points, geom.DEPTH_WAYS, held, along)], reach)
+            assert read == pytest.approx(plain, rel=1e-12)
+    assert bool(asked) == (budget == 0)  # a small question is cheaper face by face
+
+
 def test_two_sides_move_one_way_and_its_reverse():
     # a small cube sunk 0.3 into the top of a big one. Moving the small one up by t takes its
     # points out of the big one at t = 0.3, and moves the big one's points down, relative to the
@@ -1151,3 +1368,132 @@ def test_two_sides_move_one_way_and_its_reverse():
 
 def test_surface_area_of_a_unit_cube_is_6():
     assert surface_area(box((0, 0, 0), (1, 1, 1))) == pytest.approx(6.0)
+
+
+def _same_unique(got, want):
+    got = got if isinstance(got, tuple) else (got,)
+    want = want if isinstance(want, tuple) else (want,)
+    assert len(got) == len(want)
+    for g, w in zip(got, want, strict=True):
+        assert g.dtype == w.dtype and g.shape == w.shape
+        assert np.array_equal(g, w, equal_nan=g.dtype.kind == "f")
+        if g.dtype.kind == "f":
+            assert np.array_equal(np.signbit(g), np.signbit(w))
+
+
+UNIQUE_FLAGS = [{}, {"return_inverse": True}, {"return_counts": True},
+                {"return_inverse": True, "return_counts": True}]
+
+
+@pytest.mark.parametrize("flags", UNIQUE_FLAGS)
+def test_unique_rows_equals_np_unique_on_rows(flags):
+    """The same rows, order, inverse and counts as `np.unique(axis=0)`, dtypes and shapes
+    included, so a numpy upgrade that changes either side shows here."""
+    rng = np.random.default_rng(7)
+    cases = []
+    for _ in range(30):
+        x = rng.integers(-3, 4, size=(int(rng.integers(1, 200)), int(rng.integers(1, 4))))
+        cases += [x, x.astype(float) * 0.25, x.astype(np.int32), x.astype(float)[:, ::-1]]
+    soup = rng.uniform(-1, 1, size=(300, 3))
+    cases += [
+        np.concatenate([soup, soup[::3], soup[::7]]),  # floats with exact repeats
+        np.array([[1.0, 2.0, 3.0]]),  # one row
+        np.zeros((0, 3)),  # no rows
+        np.array([[0.0, 1.0], [-0.0, 1.0], [0.0, 1.0]]),  # -0.0: numpy decides
+        # numpy's sort keeps another zero than a stable lexsort would on this one
+        np.random.default_rng(0).choice([0.0, -0.0, 1.0], size=(200, 2)),
+        np.array([[np.nan, 1.0], [0.0, 1.0], [np.nan, 1.0]]),  # NaN: numpy decides
+        np.array([[np.inf, 1.0], [-np.inf, 1.0], [np.inf, 1.0]]),
+        np.array([[1e-300, 5.0], [1e-300, 5.0], [-1e-300, 5.0], [5e-324, 1.0]]),
+    ]
+    for x in cases:
+        _same_unique(geom.unique_rows(x, **flags), np.unique(x, axis=0, **flags))
+
+
+def test_surface_samples_equal_the_np_unique_of_the_lattice():
+    rng = np.random.default_rng(9)
+    for tris, spacing in [(blob(6, 8), 0.07), (soup(30, 0.4, seed=2), 0.05),
+                          (box((0, 0, 0), (1, 2, 3)), 0.3),
+                          (rng.uniform(-1, 1, size=(20, 3, 3)), 0.2)]:
+        want = np.unique(geom._lattice(geom._as_tris(tris), spacing), axis=0)
+        _same_unique(geom.surface_samples(tris, spacing), want)
+
+
+# --- polygons cut by planes, and heights over a face -----------------------------------------
+
+
+def test_a_polygon_cut_along_its_own_edge_gains_at_most_one_corner():
+    # float noise puts the corners of an edge that lies along the plane on either side of it
+    rng = np.random.default_rng(1)
+    poly, count = rng.uniform(-1, 1, size=(4000, 3, 3)) * [1.0, 0.0, 1.0], np.full(4000, 3)
+    for _ in range(12):
+        edge = poly[np.arange(4000), 1 % np.maximum(count, 1)] - poly[:, 0]
+        way = np.stack([edge[:, 2], np.zeros(4000), -edge[:, 0]], axis=1)
+        room = poly.shape[1] + 1
+        poly, count = geom.clip_convex(poly, count, way, np.einsum("kj,kj->k", poly[:, 0], way))
+        assert poly.shape[1] == room and count.max() <= room
+
+
+def test_two_rounds_of_the_same_facets_are_cut_along_their_edges():
+    # a ball over a bowl of as many sides: seen from above, edges of the one lie along edges of the
+    # other, and float noise alone puts their corners on either side
+    def round_of(radius):
+        a = np.radians(np.linspace(-90, 0, 13))
+        return lathe([(0.0, -radius), *zip(radius * np.cos(a[1:]), radius * np.sin(a[1:]), strict=True),
+                      (0.0, 0.0)], sides=32)
+
+    ball, bowl = round_of(0.06), round_of(0.11)
+    best = max(float(h[:n].max()) for _, count, height in geom.heights_over(bowl, ball)
+               for n, h in zip(count, height, strict=True))
+    assert best == pytest.approx(0.11)  # the ball's flat top over the bowl's lowest point
+
+
+def test_near_pairs_are_the_pairs_whose_boxes_are_near():
+    a, b = soup(120, 0.1, 1), soup(150, 0.1, 2)
+    lo, hi = b.min(axis=1), b.max(axis=1)
+    for within in (0.0, 0.07):
+        want = np.nonzero(((a.min(axis=1)[:, None] <= hi + within)
+                           & (lo <= a.max(axis=1)[:, None] + within)).all(axis=2))
+        np.testing.assert_array_equal(geom.near_pairs(a, b, within), want)
+    assert len(want[0]) > 50
+
+
+def _height_at(tris, x, z):
+    """The height of each triangle over (x, z), NaN where it does not cover it."""
+    def cross(u, v):
+        return u[..., 0] * v[..., 1] - u[..., 1] * v[..., 0]
+
+    a, b, c = (tris[:, k][:, [0, 2]] for k in range(3))
+    way = np.array([x, z]) - a
+    v, w = cross(way, c - a) / cross(b - a, c - a), cross(b - a, way) / cross(b - a, c - a)
+    y = tris[:, 0, 1] * (1 - v - w) + tris[:, 1, 1] * v + tris[:, 2, 1] * w
+    return np.where((v >= 0) & (w >= 0) & (v + w <= 1), y, np.nan)
+
+
+def test_heights_over_holds_the_greatest_height_of_every_pair():
+    low, high = soup(60, 0.4, 5), soup(60, 0.4, 6)
+    corners = [c for at, count, height in geom.heights_over(low, high)
+               for c in zip(at, count, height, strict=True)]
+    best = max(float(height[:n].max()) for _, n, height in corners)
+    # no sampled place is higher, and one comes near it: the greatest is at a corner
+    seen = 0.0
+    for x, z in np.random.default_rng(7).uniform(-1.5, 1.5, size=(6000, 2)):
+        under, over = _height_at(low, x, z), _height_at(high, x, z)
+        if np.isfinite(under).any() and np.isfinite(over).any():
+            seen = max(seen, float(np.nanmax(over) - np.nanmin(under)))
+    assert 0.0 < seen <= best + 1e-9 and seen > 0.9 * best
+    for at, n, height in corners:  # each corner lies on a lower face, its height under an upper one
+        assert (height[:n] >= 0.0).all() and np.isfinite(at[:n]).all()
+
+
+def test_two_ridges_that_cross_are_deepest_between_their_corners():
+    def tent(way):  # a ridge along `way`, 1 long, whose sides fall 45 degrees
+        x, z = np.array(way, float), np.array([way[2], 0.0, way[0]], float)
+        top, foot = [-x, x], [-x - z + [0, -1, 0], x - z + [0, -1, 0]]
+        side = np.array([[foot[0], foot[1], top[1]], [foot[0], top[1], top[0]]])
+        return np.concatenate([side, side * [1, 1, 1] - 2 * z * (side @ z)[..., None]])
+
+    upper = tent((1.0, 0.0, 0.0)) * [1.0, -1.0, 1.0]  # its ridge down, along x
+    found = [float(h[:n].max()) for _, count, height in geom.heights_over(
+        upper - [0.0, 0.25, 0.0], tent((0.0, 0.0, 1.0))) for n, h in zip(count, height, strict=True)]
+    assert max(found) == pytest.approx(0.25)

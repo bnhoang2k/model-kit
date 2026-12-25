@@ -62,8 +62,11 @@ def test_an_open_mesh_fails():
 
 def test_an_edge_on_three_faces_fails():
     extra = np.array([[SLAB[0, 0], SLAB[0, 1], SLAB[0, 1] + [0.0, 0.5, 0.0]]])
-    (found,) = findings({"slab": np.concatenate([SLAB, extra])})
-    assert "3 or more faces" in found.detail
+    # the fin's own two free sides are open too: each fault is a finding of its own rule
+    found = findings({"slab": np.concatenate([SLAB, extra])})
+    assert [(f.item, f.rule) for f in found] == [(ITEM, topology.OPEN),
+                                                 (ITEM, topology.NON_MANIFOLD)]
+    assert "3 or more faces" in found[1].detail
 
 
 def test_a_zero_area_face_fails():
@@ -129,29 +132,60 @@ def test_a_scoped_run_measures_only_the_items_it_is_given():
 
 def test_a_plant_flips_one_face_of_a_clean_part():
     ctx = make_ctx({"slab": SLAB})
-    (unit,) = Topology().plants(ctx)
+    unit = Topology().plants(ctx)[0]
     plant = unit.candidates[0]
+    assert unit.rule == topology.FLIPPED
     assert plant.item == ITEM
     changed = plant.ctx.pieces["kit:Thing"].parts["slab"] != SLAB
     assert changed.any(axis=(1, 2)).sum() == 1
 
 
-def test_a_part_that_fails_already_still_gets_a_unit_and_the_gate_skips_it():
-    ctx = make_ctx({"slab": SLAB[:-1]})
-    (unit,) = Topology().plants(ctx)  # built from the triangles, not from the verdict
-    assert unit.item == ITEM
-    assert run_gate([Topology()], ctx, None).status == "failed"
+@pytest.mark.parametrize("mesh", [SLAB[:-1], SLAB[:1], SLAB[:, ::-1], np.zeros((1, 3, 3)),
+                                  np.concatenate([SLAB, SLAB])],
+                         ids=["open", "one face", "inside out", "a point", "doubled"])
+def test_a_part_that_fails_already_still_gets_its_units_and_the_gate_reports_it(mesh):
+    """The units are built from the triangles, not from the verdict. A broken part can hide another
+    rule's fault (an open one has no volume to read); the dummy then shows that rule, so the run ends
+    with the part's findings and not with `BlindCheck`."""
+    ctx = make_ctx({"slab": mesh, "cap": box((0, 0.02, 0), (0.05, 0.04, 0.05))})
+    units = Topology().plants(ctx)
+    assert {u.rule for u in units if u.item == ITEM} >= {topology.FLIPPED}
+    verdict = run_gate([Topology()], ctx, None)
+    assert verdict.status == "failed" and all(f"| {ITEM} |" in line for line in verdict.lines)
+
+
+def test_a_piece_that_is_one_broken_part_reads_failed_and_not_blind():
+    for mesh in (SLAB[:-1], SLAB[:1], np.concatenate([SLAB, SLAB])):
+        assert run_gate([Topology()], make_ctx({"slab": mesh}), None).status == "failed"
+
+
+def test_each_rule_but_the_flipped_one_is_planted_on_one_part_of_a_piece():
+    ctx = make_ctx({"slab": SLAB, "limb": tube(radius=0.01, length=0.1)})
+    units = Topology().plants(ctx)
+    assert [u.item for u in units if u.rule == topology.FLIPPED] == [ITEM, "kit:Thing limb"]
+    rest = [u for u in units if u.rule != topology.FLIPPED]
+    assert [u.rule for u in rest] == [topology.ZERO_AREA, topology.OPEN, topology.NON_MANIFOLD,
+                                      topology.INSIDE_OUT, topology.EMPTY]
+    assert {u.item for u in rest} == {ITEM}  # the fewest triangles
+
+
+def test_each_plant_on_a_clean_part_and_each_dummy_breaks_its_own_rule_alone():
+    ctx = make_ctx({"slab": SLAB, "cap": box((0, 0.02, 0), (0.05, 0.04, 0.05))})
+    for unit in Topology().plants(ctx):
+        for plant in (*unit.candidates, *([unit.dummy] if unit.dummy else [])):
+            assert [(f.item, f.rule) for f in Topology().run(plant.ctx)] == [
+                (plant.item, unit.rule)], plant.label
 
 
 def test_topology_plants_never_call_the_core(monkeypatch):
     refuses_the_core(monkeypatch, topology, "problems")
     ctx = make_ctx({"slab": SLAB, "cap": box((0, 0.02, 0), (0.05, 0.04, 0.05))})
-    assert [u.item for u in Topology().plants(ctx)] == [ITEM, "kit:Thing cap"]
+    assert {u.item for u in Topology().plants(ctx)} == {ITEM, "kit:Thing cap"}
 
 
 def test_topology_plants_are_caught_on_two_pieces():
     thing = make_ctx({"slab": SLAB, "cap": box((0, 0.02, 0), (0.05, 0.04, 0.05))})
-    assert tried_and_caught(Topology(), thing) == [ITEM, "kit:Thing cap"]
+    assert set(tried_and_caught(Topology(), thing)) == {ITEM, "kit:Thing cap"}
     label = tried_and_caught(Topology(), furniture_ctx("Label"))
     assert label and all(item.startswith("kit:Label ") for item in label)
 
@@ -252,8 +286,9 @@ def test_the_zero_area_test_does_not_depend_on_the_size_of_the_piece():
 def test_three_collinear_corners_are_a_zero_area_face():
     a, _, c = SLAB[0]
     line = np.array([[a, (a + c) / 2.0, c]])
-    (found,) = findings({"slab": np.concatenate([line, SLAB])})
-    assert "zero-area" in found.detail
+    # its long side also lies on an edge of the slab, and its short sides on none
+    found = findings({"slab": np.concatenate([line, SLAB])})
+    assert [f.detail for f in found if f.rule == topology.ZERO_AREA] == ["1 zero-area faces"]
 
 
 def test_a_piece_that_is_a_single_point_has_no_extent():

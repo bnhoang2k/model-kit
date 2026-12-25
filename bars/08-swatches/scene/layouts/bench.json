@@ -1,0 +1,38 @@
+{
+  "layout": "bench",
+  "frame": "gltf",
+  "placements": {
+    "floor": {
+      "pack": "swatches",
+      "piece": "Floor",
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "quaternion": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    "board": {
+      "pack": "swatches",
+      "piece": "Board",
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "quaternion": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rests_on": "floor"
+    }
+  },
+  "stands": {}
+}

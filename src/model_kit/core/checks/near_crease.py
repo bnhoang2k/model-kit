@@ -44,21 +44,33 @@ Items: `<pack>:<piece> <part> edge <i> near` (rest), `... edge <i> bends across`
 `... sliver` (once per part), `... line end <v>`. `i` numbers the edges of the part's mesh in the
 order `core.edges.interior_edges` gives them, and `v` its welded vertices.
 
+An edge that bends across the crease angle and one that a sample brings within its band share an item
+form, and so do a line that stops at rest and one that stops at a sample; each is a rule of its own.
+
 Plants, one unit per rule per piece, built from the piece's manifest and meshes and never from this
 check's verdict or its drop rule. Rule A at rest folds the piece's own part: in the first part with
 an edge whose band is not cut, the edge nearest the crease angle goes to `FOLD_IN_BAND` of its band
-over the angle, and the unit names it again by its two ends. Rule B stands on two small fixture
+over the angle, and the unit names it again by its two ends. The sliver rule splits a face of the
+piece's part with the fewest triangles at a point a tenth of a rounding step off the middle of the
+part's longest edge. Rule B stands on two small fixture
 parts added to the piece, each a unit of its own: a flat plate with one raised vertex of three
 edges, whose spokes turn as far over the crease angle as the ring around them turns under it, and
 a closed tube bent a little over the angle at its middle ring, whose junction ring draws over part
 of its length (a partial ring step). Each fixture is turned toward a side the view shows and sized
 so that its stub is over what the eye resolves. Rule A bending is a real skinned part: its edge
 nearest the crease angle at rest is folded across the angle at one clip sample (the first, middle
-or last), whatever the shipped precision. A unit none of whose candidates the check catches stops
-the gate with `BlindCheck`, and so does a rule that judges an item no plant can be built for: its
-unit has no candidate. A unit is not applicable only when nothing is judged: no part has an
-interior edge or an edge whose band is not cut (rule A at rest), or the view lists all six sides
-as hidden (rule B).
+or last), whatever the shipped precision, and in a unit of its own to half its band on the side it
+rests on. A fold can carry an edge of a small face to where a coarse shipped precision cuts its band,
+so a dummy stands behind each of these folds: a hinge, two right triangles on one edge, turned to the
+same place (at rest, or flat at rest and turned at the first sample). Rule B bending raises one vertex of a real skinned part at one clip sample until some of the
+edges round it draw and a line stops. No raise of the part's flattest vertices may do that, so a
+dummy stands behind it: the plate, flat at rest and raised at the first sample. A unit none of whose
+candidates the check catches, nor its dummy, stops
+the gate with `BlindCheck`, and so does a rule that judges an item when neither a plant nor a dummy
+can be built (a precision so coarse that it cuts even the hinge's band). A unit is not applicable only when nothing is judged: no part has an
+interior edge or an edge whose band is not cut (rule A at rest), the view lists all six sides
+as hidden (rule B), no piece records `measured.export` (the band rules), or no part bound to more than
+one bone has clip samples (the bending rules).
 """
 
 from __future__ import annotations
@@ -95,6 +107,11 @@ from model_kit.core.scene import ClipSamples, RigRest, SceneCtx, piece_key
 from model_kit.core.tolerances import CALIBRATION_FAIL, CALIBRATION_PASS, WELD_OF_PIECE_SIZE
 
 NAME = "near-crease"
+# Its rules. At rest: an edge in its band of the crease angle, a sliver face, a line that stops. Through
+# the clips, on a part bound to more than one bone: an edge that crosses the angle, one that comes
+# within its band of it, a line that stops at a sample.
+NEAR, SLIVER, LINE_END = "near", "sliver", "line end"
+BENDS, BENDS_NEAR, LINE_END_BENT = "bends across", "near in a clip", "line end in a clip"
 PRINCIPLE = ("A drawn line follows a real edge: it runs from corner to corner where two faces "
              "meet, never stops in the middle of a smooth surface, and never comes and goes "
              "because rounding or bending moves an angle.")
@@ -113,6 +130,10 @@ PLANT_EDGES = 12
 # The ring-step fixture bends a tube by one of these shares of the crease angle, in this order, and
 # keeps the first at which a drawn arc of its junction ring stops short of the ring's far side.
 BEND_OF_CREASE = (1.25, 1.5, 2.0, 3.0)
+# The plant for a line that stops at a clip sample raises a vertex by one of these shares of its mean edge
+# length times the crease angle in radians (about the height that tilts its faces that far), in this order: a low raise draws no edge, a high one draws
+# every edge round the vertex, and between them only some.
+RAISE_OF_CREASE = (1.0, 0.75, 1.25, 0.5, 1.5, 2.0)
 # The plant puts an edge this share of its band over the crease angle: inside the band, so the
 # edge fails, and clear of the crease so the plant is not on the line itself.
 FOLD_IN_BAND = CALIBRATION_PASS
@@ -236,15 +257,15 @@ def _rest_findings(item: str, mesh: _Mesh, crease: float, sight: Sight | None = 
             out.append(Finding(NAME, f"{item} sliver", (
                 f"{int(mesh.capped.sum())} edges have a band over "
                 f"{mesh.band[mesh.capped][0]:g} deg, wider than rounding explains for a face "
-                "of ordinary height: a sliver face, for topology and the zero-area rule")))
+                "of ordinary height: a sliver face, for topology and the zero-area rule"), SLIVER))
         for i in np.flatnonzero(_near(edges.turn_deg, mesh.band, mesh.capped, crease)):
             out.append(Finding(NAME, f"{item} edge {i} near", (
                 f"turn {edges.turn_deg[i]:.2f} deg is within {mesh.band[i]:.2f} deg of the "
-                f"crease angle {crease:g}: rounding of the shipped file can flip it")))
+                f"crease angle {crease:g}: rounding of the shipped file can flip it"), NEAR))
     for v in _seen_ends(item, edges, mesh.drawn, mesh.hidden, mesh.ends, sight):
         out.append(Finding(NAME, f"{item} line end {v}", (
             f"a drawn line stops at {np.round(edges.points[v], 4).tolist()}, where one edge "
-            f"over {crease:g} deg meets none; it dashes across a smooth surface")))
+            f"over {crease:g} deg meets none; it dashes across a smooth surface"), LINE_END))
     return out
 
 
@@ -333,11 +354,13 @@ def _bend_findings(item: str, bend: _Bend, clips: list[ClipSamples], part: str, 
                f"clip samples, across the crease angle {crease:g}" if crosses[i] else
                f"comes within its {mesh.band[i]:.2f} deg band of the crease angle {crease:g} "
                "at a clip sample")
-        out.append(Finding(NAME, f"{item} edge {i} bends across", how))
+        out.append(Finding(NAME, f"{item} edge {i} bends across", how,
+                           BENDS if crosses[i] else BENDS_NEAR))
     for v, where in ends.items():
         out.append(Finding(NAME, f"{item} line end {v}", (
             f"a drawn line stops at {np.round(edges.points[v], 4).tolist()} at {where}: the "
-            f"bend turns an edge over {crease:g} deg and leaves its neighbour under it")))
+            f"bend turns an edge over {crease:g} deg and leaves its neighbour under it"),
+            LINE_END_BENT))
     return out
 
 
@@ -365,6 +388,11 @@ def _folded_point(edges: EdgeSet, e: int, target_deg: float, side: int = 1
             return new
     return None
 
+
+# Why a rule that no unit stands for judges nothing in the scene.
+NO_PRECISION = "no piece it judges records measured.export, so no edge has a band"
+ALL_HIDDEN = "the view lists every side as hidden, so no line end can be seen"
+NO_BEND = "no part bound to more than one bone has clip samples and an edge between two faces"
 
 # Rule B's fixtures are small parts added to a piece, so a plant never depends on a real part's
 # mesh. `_plate` is a flat triangle with an inner triangle and one raised vertex at its centre;
@@ -407,6 +435,28 @@ def _plate(outer: float, crease: float) -> tuple[np.ndarray, np.ndarray]:
         j = (i + 1) % 3
         tris += [[top, n[i], n[j]], [c[i], c[j], n[j]], [c[i], n[j], n[i]]]
     return np.array(tris), top
+
+
+def _hinge(radius: float, turn_deg: float) -> np.ndarray:
+    """Two right triangles that share one edge, in the xy plane at no turn, with the edge turned
+    `turn_deg`: as little as a part can be and still have an edge between two faces."""
+    a, b = np.array([0.0, -radius, 0.0]), np.array([0.0, radius, 0.0])
+    t = math.radians(turn_deg)
+    return np.array([[a, b, [-radius, 0.0, 0.0]],
+                     [b, a, [radius * math.cos(t), 0.0, radius * math.sin(t)]]])
+
+
+def _hinge_in_band(piece, radius: float, crease: float, side: float) -> np.ndarray | None:
+    """`_hinge` turned to `FOLD_IN_BAND` of its band over (`side` 1) or under (-1) the crease angle;
+    None when the shipped precision cuts even its band."""
+    turn, capped = crease, np.ones(1, dtype=bool)
+    for _ in range(3):  # to the angle itself, then the band there, then the band where that lands
+        tris = _hinge(radius, turn)
+        edges = interior_edges(tris, WELD_OF_PIECE_SIZE * radius)
+        band, capped = rounding_band_deg(edges.points, edges, position_step(piece, edges.points),
+                                         crease)
+        turn = crease + side * FOLD_IN_BAND * float(band[0])
+    return None if capped[0] else tris
 
 
 def _turned_to(tris: np.ndarray, toward: np.ndarray) -> np.ndarray:
@@ -470,6 +520,39 @@ def _bent_tube(radius: float, sides: int, bend_deg: float) -> np.ndarray:
     return np.array(tris)
 
 
+def _drawn_once(edges: EdgeSet, crease: float) -> Iterator[tuple[int, int]]:
+    """Each (vertex, edge) where the vertex is off an open boundary and the edge is its only drawn
+    one, in the order of the drawn edges."""
+    drawn = np.flatnonzero(edges.turn_deg > crease)
+    count = np.bincount(edges.v[drawn].ravel(), minlength=len(edges.points))
+    for e in drawn:
+        for v in edges.v[e]:
+            if count[v] == 1 and not edges.open_boundary[v]:
+                yield int(v), int(e)
+
+
+def _with_sliver(piece, tris: np.ndarray) -> np.ndarray:
+    """The mesh with the face on its longest edge split into three at a point beside the middle of that
+    edge: one of the three is as long as the edge and a tenth of its ends' rounding step high. The point also
+    stands off the face by that much, so that no coordinate it shares with the edge's ends rounds
+    along with theirs. A mesh of faces with no area is given back as it is."""
+    sides = np.roll(tris, -1, axis=1) - tris
+    flat = ~(np.linalg.norm(np.cross(sides[:, 0], sides[:, 1]), axis=1) > 0.0)
+    if flat.all():
+        return tris
+    square = np.where(flat[:, None], 0.0, np.sum(sides**2, axis=2))
+    face, k = np.unravel_index(int(square.argmax()), square.shape)
+    b, c, a = (tris[face, (k + n) % 3] for n in range(3))
+    along = (c - b) / np.linalg.norm(c - b)
+    inward = (a - b) - along * float((a - b) @ along)
+    inward /= np.linalg.norm(inward)
+    step = position_step(piece, tris.reshape(-1, 3)).reshape(-1, 3)
+    height = 0.1 * float(max(step[face, k], step[face, (k + 1) % 3]))
+    d = 0.5 * (b + c) + height * (inward + np.cross(along, inward))
+    split = np.array([[a, b, d], [b, c, d], [c, a, d]])
+    return np.concatenate([np.delete(tris, face, axis=0), split])
+
+
 # --- the check --------------------------------------------------------------------------------
 
 
@@ -478,6 +561,7 @@ class NearCrease:
     kinds: frozenset[str] = frozenset({"assembly", "branching"})
     principle = PRINCIPLE
     source = SOURCE
+    rules = (NEAR, SLIVER, LINE_END, BENDS, BENDS_NEAR, LINE_END_BENT)
 
     def __init__(self) -> None:
         self._told: tuple[SceneCtx, dict[str, Sight]] | None = None
@@ -513,13 +597,19 @@ class NearCrease:
         crease = self._crease(ctx)
         if crease is None:
             return []
+        whole = only is None and not samples
+        # the unscoped, unsampled run is the pass `_sights` makes, so it keeps its sights for the
+        # coverage lines: every outlined piece with a view, measured or not, as `_sights` has them
+        told = self._new_sights(ctx) if whole else {}
         found: list[Finding] = []
         sights: dict[str, Sight | None] = {}
         for view, part, item in self._parts(ctx, only):
             if view.key not in sights:
-                sights[view.key] = view_sight(ctx, view)
+                sights[view.key] = told.get(view.key) if whole else view_sight(ctx, view)
             found += self._part_findings(ctx, view, part, item, crease, samples,
                                          sights[view.key])
+        if whole:
+            self._told = (ctx, told)
         seen: set[str] = set()
         out = []
         for f in found:
@@ -605,15 +695,18 @@ class NearCrease:
             out: dict[str, Sight] = {}
             crease = self._crease(ctx)
             if crease is not None:
-                for view in self._outlined(ctx):
-                    if (sight := view_sight(ctx, view)) is not None:
-                        out[view.key] = sight
+                out = self._new_sights(ctx)
                 for view, part, item in self._parts(ctx, None):
                     if view.key in out:
                         self._part_findings(ctx, view, part, item, crease, frozenset(),
                                             out[view.key])
             self._told = (ctx, out)
         return self._told[1]
+
+    def _new_sights(self, ctx: SceneCtx) -> dict[str, Sight]:
+        """A fresh, empty Sight for every outlined piece that has a view."""
+        return {view.key: sight for view in self._outlined(ctx)
+                if (sight := view_sight(ctx, view)) is not None}
 
     def _floor_lines(self, ctx: SceneCtx, view: PieceView) -> list[str]:
         """The coverage lines of the seen floor: how many line ends it dropped for being under
@@ -646,7 +739,14 @@ class NearCrease:
         units: list[PlantUnit] = []
         for view in self._outlined(ctx):
             units += self._plant_piece(ctx, view, crease)
-        return units
+        if not units:
+            return []  # no part is judged: the coverage says why
+        held = {rule for unit in units for rule in (unit.rule, *unit.rules)}
+        still = tuple(r for r in (BENDS, BENDS_NEAR, LINE_END_BENT) if r not in held
+                      and not (r == BENDS_NEAR and BENDS in held))  # a part bends: no band then
+        rough = tuple(r for r in (NEAR, SLIVER, BENDS_NEAR) if r not in held and r not in still)
+        return units + [PlantUnit(", ".join(rules), (), not_applicable=why, rules=rules)
+                        for rules, why in ((rough, NO_PRECISION), (still, NO_BEND)) if rules]
 
     def _plant_piece(self, ctx: SceneCtx, view: PieceView, crease: float) -> list[PlantUnit]:
         measured = [p for p in view.parts if _exempt(p) is None and len(p.tris)]
@@ -654,14 +754,32 @@ class NearCrease:
             return []
         units = []
         if "export" in (view.piece.measured or {}):
-            units.append(self._near_unit(ctx, view, measured, crease))
+            units += [self._near_unit(ctx, view, measured, crease),
+                      self._sliver_unit(ctx, view, measured, crease)]
         units += self._dash_units(ctx, view, crease)
         rest = ctx.rests.get(view.key)
-        if rest is not None:
-            bend = self._bend_unit(ctx, view, measured, rest, crease)
-            if bend is not None:
-                units.append(bend)
-        return units
+        if rest is None:
+            return units
+        bends = [self._bend_unit(ctx, view, measured, rest, crease, BENDS)]
+        if "export" in (view.piece.measured or {}):
+            bends.append(self._bend_unit(ctx, view, measured, rest, crease, BENDS_NEAR))
+        bends.append(self._bent_end_unit(ctx, view, measured, rest, crease))
+        return units + [unit for unit in bends if unit is not None]
+
+    def _sliver_unit(self, ctx: SceneCtx, view: PieceView, measured: list[PartMesh],
+                     crease: float) -> PlantUnit:
+        """The sliver rule: a sliver face in the piece's part with the fewest triangles
+        (`_with_sliver`). The dummy is a plate with one, for a part that already has an allowed one."""
+        part = min(measured, key=lambda p: len(p.tris))
+        item = f"{item_of(view, part.name)} sliver"
+        geometry = {p.name: p.tris for p in view.parts}
+        plate = _plate(self._plate_radius(ctx, view), crease)[0] + _centre_of(view)
+        name, dummy = self._with_fixture(ctx, view, "sliver", _with_sliver(view.piece, plate))
+        dummy_item = f"{item_of(view, name)} sliver"
+        return PlantUnit(item, (Plant(
+            f"a face split along its edge: {item}", item, pieces.with_geometry(
+                ctx, view, geometry | {part.name: _with_sliver(view.piece, part.tris)}),
+            rule=SLIVER),), dummy=Plant(f"dummy: {dummy_item}", dummy_item, dummy, rule=SLIVER))
 
     @staticmethod
     def _with_fixture(ctx: SceneCtx, view: PieceView, stem: str, tris: np.ndarray
@@ -682,7 +800,7 @@ class NearCrease:
         candidate, so the gate stops. It is not applicable only when nothing is judged: no part
         has an interior edge, or every edge of every part has its band cut."""
         weld = WELD_OF_PIECE_SIZE * view.size
-        has_edges, unplanted = False, ""
+        has_edges, unplanted, dummy = False, "", self._near_dummy(ctx, view, crease)
         for part in measured:
             edges = interior_edges(part.tris, weld)
             if not len(edges):
@@ -700,14 +818,54 @@ class NearCrease:
             for e in order[:PLANT_EDGES]:
                 unit = self._fold_unit(ctx, view, part, edges, int(e), float(band[e]), crease)
                 if unit is not None:
-                    return unit
-        if unplanted:
-            return PlantUnit(unplanted, ())
-        return PlantUnit(view.key, (), not_applicable=(
+                    return dataclasses.replace(unit, dummy=dummy)
+        if unplanted:  # the dummy proves it, unless no edge at all can be judged
+            return PlantUnit(unplanted, (), rules=(NEAR,) if dummy is None else (), dummy=dummy)
+        return PlantUnit(view.key, (), rules=(NEAR,), not_applicable=(
             "no edge is judged: " + ("every edge of every part has its band cut, the shipped "
                                      "precision being too coarse to call an edge near the "
                                      "crease angle" if has_edges else
                                      "no part has an interior edge")))
+
+    def _near_dummy(self, ctx: SceneCtx, view: PieceView, crease: float) -> Plant | None:
+        """The dummy of rule A at rest: a hinge whose one edge lies in its band."""
+        tris = _hinge_in_band(view.piece, self._plate_radius(ctx, view), crease, 1.0)
+        if tris is None:
+            return None
+        name, planted = self._with_fixture(ctx, view, "hinge", tris + _centre_of(view))
+        item = f"{item_of(view, name)} edge 0 near"
+        return Plant(f"dummy: {item}", item, planted, rule=NEAR)
+
+    def _bent_hinge(self, ctx: SceneCtx, view: PieceView, rest: RigRest, clip: ClipSamples,
+                    crease: float, rule: str) -> Plant | None:
+        """The dummy of an edge that a clip bends: a hinge bound to two bones, flat at rest, whose edge
+        the first sample turns across the crease angle (`BENDS`) or to its band under it
+        (`BENDS_NEAR`)."""
+        radius, centre = self._plate_radius(ctx, view), _centre_of(view)
+        bent = (_hinge(radius, crease * (1.0 + CALIBRATION_PASS)) if rule == BENDS
+                else _hinge_in_band(view.piece, radius, crease, -1.0))
+        if bent is None:
+            return None
+        name, planted = self._bent_fixture(ctx, view, rest, clip, "hinge", _hinge(radius, 0.0) + centre,
+                                           bent + centre)
+        item = f"{item_of(view, name)} edge 0 bends across"
+        return Plant(f"dummy: {item}", item, planted, samples=frozenset({0}), rule=rule)
+
+    def _bent_fixture(self, ctx: SceneCtx, view: PieceView, rest: RigRest, clip: ClipSamples,
+                      stem: str, tris: np.ndarray, bent: np.ndarray) -> tuple[str, SceneCtx]:
+        """The scene with a part bound to two bones added to the piece, `tris` at rest and `bent` at
+        the clip's first sample, and the part's name."""
+        name, planted = self._with_fixture(ctx, view, stem, tris)
+        samples = np.repeat(tris.reshape(1, -1, 3), len(next(iter(clip.shells.values()))), axis=0)
+        samples[0] = bent.reshape(-1, 3)
+        skin = dataclasses.replace(
+            rest, shells={**rest.shells, name: tris.reshape(1, -1, 3)},
+            faces={**rest.faces, name: np.arange(3 * len(tris)).reshape(-1, 3)},
+            vertex_groups={**rest.vertex_groups, name: ("one", "two")})
+        return name, dataclasses.replace(
+            planted, rests={**ctx.rests, view.key: skin}, samples={
+                **ctx.samples, clip.clip: dataclasses.replace(
+                    clip, shells={**clip.shells, name: samples})})
 
     def _fold_unit(self, ctx: SceneCtx, view: PieceView, part: PartMesh, edges: EdgeSet, e: int,
                    band_e: float, crease: float) -> PlantUnit | None:
@@ -744,8 +902,16 @@ class NearCrease:
             item = name
             geometry = {p.name: p.tris for p in view.parts} | {part.name: folded}
             candidates.append(Plant(f"edge folded into its band: {name}", name,
-                                    pieces.with_geometry(ctx, view, geometry)))
+                                    pieces.with_geometry(ctx, view, geometry), rule=NEAR))
         return PlantUnit(item, tuple(candidates)) if candidates else None
+
+    @staticmethod
+    def _plate_radius(ctx: SceneCtx, view: PieceView) -> float:
+        """The circumradius of a plate added to the piece: half the piece, or as much as leaves its
+        inner edges over what the eye resolves."""
+        sight = view_sight(ctx, view)
+        floor = 0.0 if sight is None else sight.floor
+        return max(CALIBRATION_PASS * view.size, CALIBRATION_FAIL * floor / CALIBRATION_PASS)
 
     def _dash_units(self, ctx: SceneCtx, view: PieceView, crease: float) -> list[PlantUnit]:
         """Rule B on two fixtures, each a unit of its own (they name different parts and
@@ -758,11 +924,10 @@ class NearCrease:
         drop rule. Only a view that lists all six sides as hidden makes the unit not applicable;
         any other fixture with no seen end has no candidate, so the gate stops."""
         if len(set(_hidden_of(view))) == len(_SIDES):
-            return [PlantUnit(view.key, (), not_applicable=(
-                "the view lists every side as hidden, so no line end can be seen"))]
+            return [PlantUnit(view.key, (), rules=(LINE_END,), not_applicable=ALL_HIDDEN)]
         sight = view_sight(ctx, view)
         floor = 0.0 if sight is None else sight.floor
-        outer = max(CALIBRATION_PASS * view.size, CALIBRATION_FAIL * floor / CALIBRATION_PASS)
+        outer = self._plate_radius(ctx, view)
         sides = max(3, math.ceil(360.0 / (CALIBRATION_PASS * crease)))
         # every edge of the tube, ring edges included, is over what the eye resolves
         radius = max(CALIBRATION_PASS * outer,
@@ -802,14 +967,10 @@ class NearCrease:
             for toward in _SIDES:
                 tris = _turned_to(tube, toward) + centre
                 edges = interior_edges(tris, WELD_OF_PIECE_SIZE * view.size)
-                drawn = np.flatnonzero(edges.turn_deg > crease)
-                count = np.bincount(edges.v[drawn].ravel(), minlength=len(edges.points))
                 on = faces_on_sides(tris, hidden) if hidden else np.zeros(len(tris), dtype=bool)
-                for e in drawn:
-                    for v in edges.v[e]:
-                        if count[v] == 1 and not edges.open_boundary[v] and not on[
-                                edges.faces[e]].all():
-                            return self._fixture_unit(ctx, view, "ring", tris, int(v))
+                for v, e in _drawn_once(edges, crease):
+                    if not on[edges.faces[e]].all():
+                        return self._fixture_unit(ctx, view, "ring", tris, v)
         return self._fixture_unit(ctx, view, "ring", tubes[0], None)
 
     def _fixture_unit(self, ctx: SceneCtx, view: PieceView, stem: str, tris: np.ndarray,
@@ -818,20 +979,23 @@ class NearCrease:
         unit has no candidate, so the gate stops."""
         name, planted = self._with_fixture(ctx, view, stem, tris)
         if end is None:
-            return PlantUnit(f"{item_of(view, name)} line end", ())
+            return PlantUnit(f"{item_of(view, name)} line end", (), rules=(LINE_END,))
         item = f"{item_of(view, name)} line end {end}"
-        return PlantUnit(item, (Plant(f"a drawn line cut short: {item}", item, planted),))
+        return PlantUnit(item, (Plant(f"a drawn line cut short: {item}", item, planted,
+                                      rule=LINE_END),))
 
     def _bend_unit(self, ctx: SceneCtx, view: PieceView, measured: list[PartMesh],
-                   rest: RigRest, crease: float) -> PlantUnit | None:
+                   rest: RigRest, crease: float, rule: str) -> PlantUnit | None:
         """Rule A bending: on the first skinned part that has clip samples and an edge that can be
-        folded, the edge whose rest turn is nearest the crease angle, folded at one clip sample to
-        `CALIBRATION_PASS` of the crease angle on the other side of it. Whatever the shipped
-        precision, the drawn state then differs between rest and that sample. The three
+        folded, the edge whose rest turn is nearest the crease angle, folded at one clip sample. For
+        `BENDS` it goes to `CALIBRATION_PASS` of the crease angle on the other side of it: whatever
+        the shipped precision, the drawn state then differs between rest and that sample. For
+        `BENDS_NEAR` it goes to `FOLD_IN_BAND` of its band on the side it rests on, so its drawn state
+        stays. The three
         candidates are the first, middle and last sample of the first clip. When no skinned part
         can be folded the unit has no candidate, so the gate stops, and it names the nearest edge
         of the first such part."""
-        unplanted = ""
+        unplanted, coarse, dummy = "", False, None
         for part in measured:
             if not _bends(rest, part.name):
                 continue
@@ -842,30 +1006,156 @@ class NearCrease:
             if not len(edges):
                 continue
             item = item_of(view, part.name)
-            faces = rest.faces[part.name].astype(int)
             clip = clips[0]
             data = clip.shells[part.name]
             gap = np.abs(edges.turn_deg - crease)
-            nearest = np.argsort(gap, kind="stable")[:PLANT_EDGES]
-            unplanted = unplanted or f"{item} edge {int(nearest[0])} bends across"
-            for e in nearest:
+            order = np.argsort(gap, kind="stable")
+            if rule == BENDS_NEAR:  # an edge that rests in its band, or has it cut, is another rule's
+                band, capped = rounding_band_deg(edges.points, edges,
+                                                 position_step(view.piece, edges.points), crease)
+                order, coarse = order[(~capped & (gap > band))[order]], True
+                if not len(order):
+                    continue
+            if not unplanted:
+                unplanted = f"{item} edge {int(order[0])} bends across"
+                dummy = self._bent_hinge(ctx, view, rest, clip, crease, rule)
+            for e in order[:PLANT_EDGES]:
                 e = int(e)
                 name = f"{item} edge {e} bends across"
                 over = edges.turn_deg[e] <= crease
-                target = crease * ((1.0 + CALIBRATION_PASS) if over else (1.0 - CALIBRATION_PASS))
                 candidates = []
                 for s in dict.fromkeys([0, len(data) // 2, len(data) - 1]):
                     at = edges.moved(data[s].astype(float)[rep])
-                    new = _folded_point(at, e, target)
+                    if rule == BENDS:
+                        new = _folded_point(at, e, crease * (
+                            (1.0 + CALIBRATION_PASS) if over else (1.0 - CALIBRATION_PASS)))
+                    else:
+                        new = self._folded_near(view, at, e, crease, -1.0 if over else 1.0)
                     if new is None:
                         continue
-                    shells = np.array(data)
-                    shells[s][faces[edges.corners == edges.wings[e, 1]]] = new
-                    moved = dataclasses.replace(clip, shells={**clip.shells, part.name: shells})
                     candidates.append(Plant(
-                        f"edge bent across the crease angle at sample {s}: {name}", name,
-                        dataclasses.replace(ctx, samples={**ctx.samples, clip.clip: moved}),
-                        samples=frozenset({s})))
+                        f"edge bent {'across' if rule == BENDS else 'near'} the crease angle at "
+                        f"sample {s}: {name}", name, self._posed(
+                            ctx, rest, clip, part.name, s, edges, int(edges.wings[e, 1]), new),
+                        samples=frozenset({s}), rule=rule))
                 if candidates:
-                    return PlantUnit(name, tuple(candidates))
-        return PlantUnit(unplanted, ()) if unplanted else None
+                    return PlantUnit(name, tuple(candidates), dummy=dummy)
+        if unplanted:
+            return PlantUnit(unplanted, (), rules=(rule,) if dummy is None else (), dummy=dummy)
+        return PlantUnit(view.key, (), rules=(rule,), not_applicable=(
+            "every edge of every part that bends rests in its band or has it cut")) if coarse else None
+
+    @staticmethod
+    def _folded_near(view: PieceView, at: EdgeSet, e: int, crease: float, side: float
+                     ) -> np.ndarray | None:
+        """Where the second wing of edge `e` must stand for the edge to turn `FOLD_IN_BAND` of its band
+        over (`side` 1) or under (-1) the crease angle, or None when it cannot, or its band is cut."""
+        target, new, capped = crease, None, np.zeros(0, dtype=bool)
+        for _ in range(3):  # to the angle itself, then the band there, then the band where that lands
+            new = _folded_point(at, e, target)
+            if new is None:
+                return None
+            points = at.points.copy()
+            points[at.wings[e, 1]] = new
+            band, capped = rounding_band_deg(points, at.moved(points),
+                                             position_step(view.piece, points), crease)
+            target = crease + side * FOLD_IN_BAND * float(band[e])
+        return None if capped[e] else new
+
+    @staticmethod
+    def _posed(ctx: SceneCtx, rest: RigRest, clip: ClipSamples, part: str, s: int, edges: EdgeSet,
+               vertex: int, to: np.ndarray) -> SceneCtx:
+        """The scene with one welded vertex of a skinned part moved to `to` at one clip sample. The
+        part's samples are kept in double precision, so the vertex lies where the plant put it."""
+        shells = np.array(clip.shells[part], dtype=float)
+        shells[s][rest.faces[part].astype(int)[edges.corners == vertex]] = to
+        moved = dataclasses.replace(clip, shells={**clip.shells, part: shells})
+        return dataclasses.replace(ctx, samples={**ctx.samples, clip.clip: moved})
+
+    def _bent_end_unit(self, ctx: SceneCtx, view: PieceView, measured: list[PartMesh],
+                       rest: RigRest, crease: float) -> PlantUnit | None:
+        """Rule B bending: on the first skinned part with clip samples, one vertex raised at one sample
+        (`_raised`), and the dummy (`_bent_plate`). None when no part bends through a clip."""
+        skinned = [(part, clips[0]) for part in measured if _bends(rest, part.name)
+                   and (clips := _clips_of(ctx, view.key, part.name))]
+        if not skinned:
+            return None
+        if len(set(_hidden_of(view))) == len(_SIDES):
+            return PlantUnit(view.key, (), rules=(LINE_END_BENT,), not_applicable=ALL_HIDDEN)
+        dummy = self._bent_plate(ctx, view, rest, skinned[0][1], crease)
+        for part, clip in skinned:
+            plant = self._raised(ctx, view, part, clip, rest, crease)
+            if plant is not None:
+                return PlantUnit(plant.item, (plant,), dummy=dummy)
+        return PlantUnit(f"{item_of(view, skinned[0][0].name)} line end", (), dummy=dummy)
+
+    def _raised(self, ctx: SceneCtx, view: PieceView, part: PartMesh, clip: ClipSamples,
+                rest: RigRest, crease: float) -> Plant | None:
+        """One of the part's flattest vertices raised along its normal at the first, middle or last
+        sample, by the shares of `RAISE_OF_CREASE`, to the first raise at which a line stops that did
+        not: on an edge with a face that is not on a hidden side, twice as long as the eye resolves.
+        Read from the turns of the moved mesh, never from the check's stubs or its drop rule."""
+        edges, rep = _skin(rest, part.name, view.size)
+        if not len(edges):
+            return None
+        sight = view_sight(ctx, view)
+        floor = 0.0 if sight is None else CALIBRATION_FAIL * sight.floor
+        faces, hidden = edges.corners, _hidden_of(view)
+        on = (faces_on_sides(edges.points[faces], hidden) if hidden
+              else np.zeros(len(faces), dtype=bool))
+        known = {v for v, _ in _drawn_once(edges, crease)}
+        data = clip.shells[part.name]
+        for s in dict.fromkeys([0, len(data) // 2, len(data) - 1]):
+            at = edges.moved(data[s].astype(float)[rep])
+            before = known | {v for v, _ in _drawn_once(at, crease)}
+            sharpest = np.full(len(at.points), np.inf)  # a vertex with no interior edge goes last
+            sharpest[at.v] = 0.0
+            for k in (0, 1):
+                np.maximum.at(sharpest, at.v[:, k], at.turn_deg)
+            sharpest[at.open_boundary] = np.inf
+            for v in np.argsort(sharpest, kind="stable")[:PLANT_EDGES]:
+                spokes = at.v[(at.v == v).any(axis=1)]
+                if not np.isfinite(sharpest[v]) or not len(spokes):
+                    break
+                corner = at.points[faces[(faces == v).any(axis=1)]]
+                normal = np.cross(corner[:, 1] - corner[:, 0], corner[:, 2] - corner[:, 0]).sum(axis=0)
+                length = float(np.linalg.norm(normal))
+                if not length > 0.0:
+                    continue
+                reach = float(np.linalg.norm(at.points[spokes[:, 0]] - at.points[spokes[:, 1]],
+                                             axis=1).mean())
+                for share in RAISE_OF_CREASE:
+                    points = at.points.copy()
+                    points[v] += normal / length * share * reach * math.radians(crease)
+                    moved = at.moved(points)
+                    for end, e in _drawn_once(moved, crease):
+                        a, b = points[moved.v[e]]
+                        if (end in before or on[moved.faces[e]].all()
+                                or not np.linalg.norm(b - a) > floor):
+                            continue
+                        item = f"{item_of(view, part.name)} line end {end}"
+                        return Plant(f"a vertex raised at sample {s}: {item}", item, self._posed(
+                            ctx, rest, clip, part.name, s, edges, int(v), points[v]),
+                            samples=frozenset({s}), rule=LINE_END_BENT)
+        return None
+
+    def _bent_plate(self, ctx: SceneCtx, view: PieceView, rest: RigRest, clip: ClipSamples,
+                    crease: float) -> Plant | None:
+        """The dummy of a line that stops at a sample: the plate of the dash fixture as a part bound to
+        two bones, flat at rest and raised at the clip's first sample. None when no side it can face
+        shows one of its inner corners."""
+        hidden, centre = _hidden_of(view), _centre_of(view)
+        raised, _ = _plate(self._plate_radius(ctx, view), crease)
+        flat = raised * np.array([1.0, 1.0, 0.0])
+        for toward in _SIDES:
+            tris = _turned_to(flat, toward) + centre
+            on = faces_on_sides(tris, hidden) if hidden else np.zeros(len(tris), dtype=bool)
+            if on.any():  # a flat plate looks one way
+                continue
+            name, planted = self._bent_fixture(ctx, view, rest, clip, "bent", tris,
+                                               _turned_to(raised, toward) + centre)
+            end = _index_at(interior_edges(tris, WELD_OF_PIECE_SIZE * view.size).points, tris[0, 1])
+            item = f"{item_of(view, name)} line end {end}"
+            return Plant(f"dummy: {item}", item, planted, samples=frozenset({0}),
+                         rule=LINE_END_BENT)
+        return None

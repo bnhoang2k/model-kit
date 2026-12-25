@@ -22,7 +22,8 @@ HOME = "core/tolerances.py"
 
 CATEGORIES = frozenset({
     "float guard", "sampling", "plant", "budget", "axis", "units", "version", "layout",
-    "grower model", "build geometry", "card copy", "read point",
+    "grower model", "build geometry", "card copy", "read point", "exporter value",
+    "builder stop",
 })
 
 # Roots the scan walks, repo-relative: the whole package.
@@ -41,47 +42,70 @@ _BY_CATEGORY = {
         core.geom._NO_SPAN core.geom._PARALLEL core.geom._PLANE_SLACK core.geom._RAY_EDGE_SLACK
         core.geom._RAY_T_MIN core.geom._SLAB_PAD
         core.grow.shape.FLAT_EPS core.grow.shape.KEEP_EPS core.grow.shape.LEAF_FRAME_EPS
+        core.grow.shape.CELL_DECIMALS core.grow.shape.STATE_DECIMALS
+        core.grow.shape.PIPE_DECIMALS
         core.grow.shape.PERP_EPS core.grow.shape.PETIOLE_FLAT_EPS core.grow.shape.SEAT_T_EPS
         core.grow.shape.SEGMENT_EPS core.grow.shape.TRANSPORT_EPS
         core.manifest.forms.AXIS_PARALLEL_SINE core.manifest.rig.LIMIT_SLACK_RAD
         core.scene.DUE_SLACK_FRAMES core.slices.NO_DIRECTION
-        blender.export.STEP_TOL blender.export.UNIT_SCALE_TOL blender.export.WORLD_DRIFT_TOL
-        blender.export.ZERO_LOCATION_TOL blender.grow.WELD_DECIMALS blender.soft._FRAME_MIN
-        blender.bake_render.DENSITY_TOL blender.bake_render.FIT_TOL blender.bake_render.INSIDE_EPS
+        blender.export.STEP_TOL blender.export.UNIT_SCALE_TOL
+        blender.export.ZERO_LOCATION_TOL core.grow.shape.WELD_DECIMALS
+        core.grow.shape.WELD_REACH blender.soft._FRAME_MIN
+        blender.bake_render.FIT_TOL blender.bake_render.INSIDE_EPS
+        blender.bake_render.SOLVER_ANGLES
+        core.checks._turned._END
         core.checks.seam_jump.WELD core.checks.seam_jump.SAME_UV core.checks.seam_jump.SAME_NORMAL
+    """,
+    # How far a Blender step's own result may be off before the step stops with a `ManifestError`:
+    # an armature that moves in the world during a clip, islands the packer resized. Each is
+    # compared with a measured value, but by the builder and never by a check of the gate.
+    "builder stop": """
+        blender.bake_render.DENSITY_TOL blender.export.WORLD_DRIFT_TOL
     """,
     # How finely a check or a measure looks: counts of probes, rings, points and samples.
     # `compare._GAP_PERCENTILE` is here because no check compares a measured value against it:
     # it picks which statistic of the gap is judged, and the limit that judges it is in tolerances.
     "sampling": """
         core.checks.bend_quality.SLICES core.checks.branching._pairs.PLACE_SAMPLES
-        core.checks.seam_jump.ALONG
+        core.checks.seam_jump.ALONG core.checks.seam_jump.LANDINGS core.checks.seam_jump.WIDTH_STEP
         core.checks.branching.skeleton_match._OFFSETS
         core.geom.CUT_SAMPLES core.manifest.forms.MIN_RINGS core.manifest.forms.MIN_SEGMENTS
         core.pose.stress.FPS core.compare._GAP_PERCENTILE
         blender.build.FILL_GRID blender.soft.SEAT_RAY_MARGIN blender.bake_render.RAYS_LONG_SIDE
+        blender.bake_render.SHOW_POINTS blender.bake_render.AIM_STEPS
+        blender.bake_strips.THICK_EXACT blender.bake_strips.THICK_GRID
+        blender.patterns.SAMPLES core.lamp_light.ANGLE_STEP
     """,
     # How hard a planted fault pushes, and how many it tries.
     "plant": """
         core.checks.bend_quality.PINCH_PLANT
-        core.checks.lightmap_density.PLANT_FACTOR
+        core.checks.lightmap_density.PLANT_FACTOR core.checks.pieces.DUMMY_SIDE
+        core.checks.joints._NEAR
+        core.checks.lightmap_overlap.DUMMY_TEXELS core.checks.seam_jump.DUMMY_CELL
         core.checks.seam_jump.BRIGHTEN core.checks.seam_jump.STEP_SIGMAS
         core.checks.inset_seat.SINK_STEPS
         core.checks.near_crease.BEND_OF_CREASE core.checks.near_crease.PLANT_EDGES
+        core.checks.near_crease.RAISE_OF_CREASE
         core.checks.overlap.ROOM_FRACTIONS core.checks.overlap._PROBE_RATIO
         core.checks.stress_poses.PLANT_BEYOND
         core.checks.stress_poses.PLANT_VERTICES
     """,
     # Memory, time and iteration caps: they change how long a run takes, never an answer.
+    # `_pairs.GRID_ENTRIES_PER_BOX` and `_pairs._INDEX_LIMIT` decide only whether the grid route
+    # of `_box_pairs` runs or the x sweep does; both return the same pairs in the same order.
     "budget": """
         core.bvh.BVH_LEAF core.bvh.SEED_STRIDE core.bvh.START_PAIRS
-        core.checks.branching._pairs.CHUNK
+        core.checks.branching._pairs.CHUNK core.checks.clearance.CHUNK
+        core.checks.branching._pairs.GRID_ENTRIES_PER_BOX core.checks.branching._pairs._INDEX_LIMIT
         core.checks.branching.reference_range.SCALE_STEPS core.geom.LEAF_SIZE
-        core.geom.PAIR_BLOCK core.geom.PAIR_BUDGET core.geom._MORTON_BITS
-        core.checks.overlap._MOST_PROBES
+        core.geom.PAIR_BLOCK core.geom.PAIR_BUDGET core.geom._MORTON_BITS core.geom._RANK_KEY_LIMIT
+        core.checks.overlap._MOST_PROBES core.checks.seam_jump.NEAR_CHUNK
         core.grow.shape.PAIR_CHUNK core.solve.SOLID_STEPS core.solve.STEPS
         cli.PROFILE_TIMEOUT sheet.RENDER_TIMEOUT bake.BAKE_TIMEOUT compare.COMPARE_TIMEOUT
-        blender.bake_render.FILL blender.bake_render.MAX_ATLAS blender.bake_render.THREADS
+        blender.bake_render.FILL blender.bake_render.MAX_ATLAS
+        blender.bake_strips.THICK_CHUNK
+        blender.bake_strips.THICK_POINTS
+        blender.cloth.SMOOTH_LEVELS blender.cloth.SETTLE_PASSES
     """,
     # Where a check reads the picture. Unlike a sampling count, `seam_jump.INSETS` CHANGES the
     # answer a little (the extrapolation is exact for a linear light only), and the threshold's
@@ -107,11 +131,13 @@ _BY_CATEGORY = {
     # page lists (32 bits; the source is cited beside it in units.py). It bounds what a style may
     # declare, so a declaration is refused or accepted; no measured value is compared with it.
     "version": """
-        core.gate.CANNOT_START core.glb._CHUNK_HEAD core.glb._HEADER blender.export.MIN_BLENDER
+        core.bake_record.VERSION core.gate.CANNOT_START core.glb._CHUNK_HEAD core.glb._HEADER blender.export.MIN_BLENDER
+        core.glb._WHITE
         core.units.MAX_DEPTH_BITS blender.grow.ALPHA_CUT
         blender.stage_scene.WHITE blender.stage_scene.UNIT
-        core.exr._BLOCK_ROWS core.exr._HALF core.exr._NOT_PLAIN core.exr._ZIP
+        core.exr._BLOCK_ROWS core.exr._DEFLATE_MOST core.exr._HALF core.exr._NOT_PLAIN core.exr._ZIP core.hdr_png.BIAS core.hdr_png.WORST
         core.checks.seam_jump.NORMAL_DIGITS
+        core.lamp_light.SUN_ANGLE core.lamp_light.TRACK_EPS
     """,
     # The contact sheet's drawing numbers: paper, inks, cell sizes, the scale post. `sheet.py`
     # and `blender/sheet_render.py` only.
@@ -126,9 +152,32 @@ _BY_CATEGORY = {
     "build geometry": """
         blender.build.BEVEL core.grow.card_image._RIB_HALF_WIDTH
         blender.bake_render.COLLAPSE_AT blender.bake_render.MARGIN_PX
-        blender.bake_render.SMART_ANGLE blender.bake_render.SMART_STRETCH
+        blender.bake_render.SMART_STRETCH blender.bake_render.ROW_PX
         blender.bake_render.BAKE_MARGIN_PX
-        blender.bake_render.DILATE_PX
+        blender.bake_render.DILATE_PX blender.bake_cut.CDT_CONSTRAINTS
+        core.cloth.PIPING_CLEAR_OF_EYE core.cloth.RING_STEP core.cloth.ROUND_IN
+        core.cloth.FIT_STEP core.cloth.FIT_ROUNDS core.cloth.EDGE_WELD core.cloth.PIECE_OF_COVER
+        core.upholstery.FOLD_SPREAD core.upholstery.WIDTH_KEPT core.upholstery.LEAST_WITHIN core.upholstery.LEAST_TRIES
+        core.upholstery.SAG_SAMPLES core.cloth.BALL_ROOM core.cloth.BALL_TIP core.upholstery.PAD_CORNER
+        core.upholstery.PAD_EDGE core.upholstery.PAD_STEPS core.upholstery.PAD_TURN
+        core.upholstery.CORD_TURN
+        blender.patterns.GRAIN_LENGTH_M blender.patterns.GRAIN_SPACING_M
+        blender.patterns.GRAIN_DETAIL blender.patterns.NOISE_LOW blender.patterns.NOISE_HIGH
+        blender.patterns.PLANK_SLICE blender.patterns.PLANK_TONE_SPREAD
+        blender.patterns.GRAIN_RELIEF_M blender.patterns.SEAM_DEPTH_M
+        blender.patterns.SEAM_WIDTH_M blender.patterns.ROUGH_LINE blender.patterns.ROUGH_PORE
+        blender.patterns.ROUGH_SEAM blender.patterns.WOOD_BUMP_DISTANCE
+        blender.patterns.SLUB_LENGTH_M blender.patterns.SLUB_TONE blender.patterns.SLUB_WIDTH
+        blender.patterns.THREAD_FILL blender.patterns.THREAD_RELIEF
+        blender.patterns.UNDER_SHADE blender.patterns.ROUGH_THREAD blender.patterns.ROUGH_GAP
+        core.manifest.records.NAP_M blender.patterns.NAP_SHARE blender.patterns.NAP_RELIEF_M
+        blender.patterns.PATCH_DETAIL blender.patterns.ROUGH_PILE blender.patterns.ROUGH_PILE_DARK
+    """,
+    # A number Blender's glTF exporter owns, which a pack refuses so the file keeps what the
+    # pack says. `test/blender` holds the test that it equals the add-on's own number.
+    "exporter value": """
+        core.manifest.records.EXPORTER_COAT_ROUGHNESS core.manifest.records.COAT_ROUGHNESS_WINDOW
+        core.manifest.records.GLTF_IOR
     """,
     # The card copy: Razel's foliage.js numbers, named in `cards.py`, and the budget draws
     # around them. Not a check's limit.
@@ -274,6 +323,7 @@ VOCABULARIES: list[tuple[tuple, object]] = [
     (records.POSTURES, _literal(records.Stand, "posture")),
     (records.SIDES, _literal(records.Hold, "side")),
     (records.AXES, _literal(records.MirrorSpec, "axis")),
+    (records.PIECE_LIGHT_KINDS, _literal(records.PieceLight, "kind")),
     (records.SIZE_CLASSES, _literal(records.Piece, "size_class")),
     (records.AUTHORING, _literal(records.Clip, "authoring")),
     (records.CLIP_POSTURES, _literal(records.Clip, "posture")),

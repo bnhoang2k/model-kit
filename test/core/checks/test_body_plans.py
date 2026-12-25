@@ -97,10 +97,13 @@ NOT_BODY = {
     "connectors": f"{NOT_LISTED}: it reads the pack's connector table",
     "export-hygiene": f"{NOT_LISTED}: it reads the packed file",
     "clearance": f"{NOT_LISTED}: it measures the gaps between the pieces of a layout",
+    "standing": f"{NOT_LISTED}: it measures what the pieces of a layout stand on",
     "bake-files": f"{NOT_LISTED}: it reads the light bake's record and files",
     "lightmap-overlap": f"{NOT_LISTED}: it reads the light bake's lightmap UV",
     "seam-jump": f"{NOT_LISTED}: it reads the light bake's pictures at the lightmap seams",
     "lightmap-density": f"{NOT_LISTED}: it reads the light bake's noise and error record",
+    "material-export": f"{NOT_LISTED}: it reads the materials tables of the packed and baked files",
+    "pattern-blank": f"{NOT_LISTED}: it reads the pictures in the materials tables of the files",
     "coverage": f"{NOT_LISTED}: it is built from the other checks of a run and judges parts",
 }
 

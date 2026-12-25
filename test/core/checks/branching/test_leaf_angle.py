@@ -181,7 +181,7 @@ def test_leaf_angle_leafless_not_applicable(path):
     """A scan has no leaves: no finding, no raise, and not `Unmeasured`."""
     ctx = grown_ctx(load_skeleton(path))
     assert CHECK.run(ctx) == []
-    assert CHECK.plants(ctx) == []
+    assert all(u.not_applicable == "no leaves" for u in CHECK.plants(ctx))
     assert CHECK.measured(ctx) == set()
     lines = CHECK.coverage(ctx)
     assert not [c for c in lines if isinstance(c, Unmeasured)]
@@ -194,7 +194,7 @@ def test_too_few_leaves_are_not_judged():
     assert len(sk.host) < LEAF_ANGLE_MIN_LEAVES
     ctx = grown_ctx(turned(sk, LEAF_ANGLE_PLANT_STEEP_DEG))
     assert CHECK.run(ctx) == []  # 85 deg, but too few leaves to judge
-    assert CHECK.plants(ctx) == []
+    assert all("fewer than 26 leaves" in u.not_applicable for u in CHECK.plants(ctx))
     lines = CHECK.coverage(ctx)
     assert not [c for c in lines if isinstance(c, Unmeasured)]
     assert any("not judged (3 leaves, fewer than 26)" in c and c.endswith(item("mean"))

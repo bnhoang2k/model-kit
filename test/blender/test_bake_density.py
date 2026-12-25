@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from bake_fixtures import make_scene, write_stage
+from run_limits import HANG
 from test_bake_unwrap import channel_of, corner_uv, uv_areas, world_tris
 
 from model_kit import bake
@@ -41,7 +42,7 @@ def test_one_placement_bakes_at_its_own_density(box_on_slab):
     data["placement_texels_per_m"] = {"box_b": 32}
     stage_file.write_text(json.dumps(data))
     out = bake.run_bake(bake.plan_bake(box_on_slab / "scene", stage_file), replace=True,
-                        timeout=300)
+                        timeout=HANG)
     js = json.loads((out / "bake.json").read_text())
     assert px_per_m2(out, js, "box_b/body") == pytest.approx(64 ** 2, rel=0.02)
     for node in ("slab/body", "Box/body"):

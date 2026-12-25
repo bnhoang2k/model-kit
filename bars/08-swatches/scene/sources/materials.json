@@ -1,0 +1,56 @@
+{
+  "materials": {
+    "Velvet": {
+      "base": [0.3, 0.04, 0.07], "metal": 0.0, "roughness": 0.9,
+      "sheen": {"color": [0.8, 0.5, 0.55], "roughness": 0.5},
+      "why": "a look choice, judged in the swatch picture"
+    },
+    "Woven": {
+      "base": [0.45, 0.38, 0.28], "metal": 0.0, "roughness": 0.95,
+      "why": "a look choice, judged in the swatch picture"
+    },
+    "Sheer": {
+      "base": [0.9, 0.9, 0.88], "metal": 0.0, "roughness": 0.5, "transmission": 0.8,
+      "why": "a look choice, judged in the swatch picture"
+    },
+    "Oak": {
+      "base": [1.0, 1.0, 1.0], "metal": 0.0, "roughness": 1.0,
+      "pattern": {
+        "name": "wood_grain", "tile_m": [0.2, 0.25], "px_per_m": 6875,
+        "params": {"light": [0.55, 0.38, 0.2], "dark": [0.25, 0.14, 0.07], "plank_m": 0.05}
+      },
+      "why": "a look choice, judged in the swatch picture"
+    },
+    "Brass": {
+      "base": [0.9, 0.65, 0.25], "metal": 1.0, "roughness": 0.3,
+      "why": "a look choice, judged in the swatch picture"
+    },
+    "DarkMetal": {
+      "base": [0.05, 0.05, 0.06], "metal": 0.0, "roughness": 0.4,
+      "why": "a look choice, judged in the swatch picture"
+    },
+    "WallPaint": {
+      "base": [0.45, 0.42, 0.38], "metal": 0.0, "roughness": 0.9,
+      "why": "a look choice, judged in the swatch picture"
+    },
+    "Ceramic": {
+      "base": [0.85, 0.85, 0.8], "metal": 0.0, "roughness": 0.4,
+      "clear_coat": {"amount": 1.0, "roughness": 0.1},
+      "why": "a look choice, judged in the swatch picture"
+    },
+    "Glass": {
+      "base": [0.95, 0.97, 0.96], "metal": 0.0, "roughness": 0.05, "transmission": 1.0,
+      "ior": 1.52,
+      "why": "ior: 'Typical crown glass' 1.52, HyperPhysics, Index of Refraction, https://hyperphysics.gsu.edu/hbase/tables/indrf.html; the other values: a look choice, judged in the swatch picture"
+    },
+    "Vinyl": {
+      "base": [0.1, 0.1, 0.12], "metal": 0.0, "roughness": 0.35,
+      "anisotropy": {"strength": 0.6, "rotation_deg": 0.0},
+      "why": "a look choice, judged in the swatch picture"
+    },
+    "Paper": {
+      "base": [0.9, 0.88, 0.82], "metal": 0.0, "roughness": 0.95,
+      "why": "a look choice, judged in the swatch picture"
+    }
+  }
+}

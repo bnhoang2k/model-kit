@@ -5,7 +5,7 @@ Pure numpy, so a plain `uv run pytest` runs it without Blender."""
 import numpy as np
 import pytest
 
-from model_kit.core.bake_grid import phase_error, shrink_covered
+from model_kit.core.bake_grid import judged_masks, layer_record, phase_error, shrink_covered
 
 
 def _edge_on_a_border(shift: int) -> tuple[np.ndarray, np.ndarray, dict, float]:
@@ -64,3 +64,23 @@ def test_phase_error_refuses_a_covered_texel_on_the_edge():
     covered[0, 10] = True
     with pytest.raises(ValueError, match="edge"):
         phase_error(mean, covered, masks)
+
+
+def test_judged_masks_leave_out_the_hidden_parts_and_a_placement_of_them_has_no_reading():
+    """A placement's mask is its parts' union less `left_out`; a placement whose every part is
+    left out gets an empty mask, and `layer_record` gives it neither noise nor error."""
+    n2 = 16
+    parts = {name: np.zeros((n2, n2), dtype=bool)
+             for name in ("lamp/glass", "lamp/base", "jar/glass")}
+    parts["lamp/glass"][2:6, 2:6] = True
+    parts["lamp/base"][2:6, 8:12] = True
+    parts["jar/glass"][9:13, 2:6] = True
+    masks = judged_masks(parts, {"lamp/glass", "jar/glass"})
+    assert np.array_equal(masks["lamp"], parts["lamp/base"])
+    assert not masks["jar"].any()
+    covered = np.logical_or.reduce(list(parts.values()))
+    rng = np.random.default_rng(0)
+    a, b = (rng.normal(0.5, 0.02, (n2, n2, 3)) * covered[..., None] for _ in range(2))
+    noise, error = layer_record(a, b, covered, masks)
+    assert set(noise) == set(error) == {"lamp"}
+    assert noise["lamp"] == pytest.approx(np.sqrt(np.mean(((a - b) / 2)[parts["lamp/base"]] ** 2)))

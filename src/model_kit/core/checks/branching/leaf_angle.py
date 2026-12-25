@@ -30,7 +30,8 @@ heights alone (never `_findings`, `blade_angles` or `spreads`): every blade set 
 measured range of species means ("plates", one unit for each judged third, item `third.<k>`);
 every blade set to `LEAF_ANGLE_PLANT_STEEP_DEG` ("steep", item `mean`); every blade laid flat,
 0 degrees ("flat", item `mean`). A plant turns each blade about its own base, keeping the way it
-faces, and leaves the leaf's other numbers alone.
+faces, and leaves the leaf's other numbers alone. A rule with too few leaves to judge is not
+applicable.
 """
 
 from __future__ import annotations
@@ -55,6 +56,8 @@ from model_kit.core.tolerances import (
 
 NAME = "leaf-angle"
 MEAN = "mean"
+TOO_FLAT, TOO_STEEP, SPREAD = "mean too flat", "mean too steep", "third spread"
+RULES = (TOO_FLAT, TOO_STEEP, SPREAD)
 THIRDS = ("bottom", "middle", "top")  # item `third.<index>`
 UP = np.array([0.0, 1.0, 0.0])
 SIDE = np.array([1.0, 0.0, 0.0])  # the way a vertical blade is turned from: it has no outward side
@@ -123,13 +126,14 @@ def _findings(g: Grown, only) -> list[Finding]:
         found.append(Finding(NAME, item, f"mean blade angle {whole.mean:.2f} deg over {whole.n} "
                                          f"leaves, outside the measured range "
                                          f"{LEAF_ANGLE_MEAN_MIN_DEG} to {LEAF_ANGLE_MEAN_MAX_DEG} "
-                                         "deg of species means"))
+                                         "deg of species means",
+                             TOO_FLAT if whole.mean < LEAF_ANGLE_MEAN_MIN_DEG else TOO_STEEP))
     for k, s in enumerate(thirds):
         item = g.item(f"third.{k}")
         if enough(s) and g.wants(only, item) and s.sd < LEAF_ANGLE_SD_MIN_DEG:
             found.append(Finding(NAME, item, f"blade angles of the {THIRDS[k]} third spread "
                                              f"{s.sd:.2f} deg (SD over {s.n} leaves), under the "
-                                             f"smallest measured {LEAF_ANGLE_SD_MIN_DEG} deg"))
+                                             f"smallest measured {LEAF_ANGLE_SD_MIN_DEG} deg", SPREAD))
     return found
 
 
@@ -166,6 +170,7 @@ def _units(g: Grown, ctx: SceneCtx) -> list[PlantUnit]:
     sk = g.skeleton
     whole, thirds = _judged_counts(sk)
     units = []
+    few = "no leaves" if not whole else f"fewer than {LEAF_ANGLE_MIN_LEAVES} leaves"
     if any(n >= LEAF_ANGLE_MIN_LEAVES for n in thirds):
         # Every blade at one angle, inside the range of species means, so the mean stands apart.
         plates = g.with_skeleton(ctx, turned(sk, 0.5 * (LEAF_ANGLE_MEAN_MIN_DEG
@@ -173,12 +178,18 @@ def _units(g: Grown, ctx: SceneCtx) -> list[PlantUnit]:
         for k, n in enumerate(thirds):
             if n >= LEAF_ANGLE_MIN_LEAVES:
                 item = g.item(f"third.{k}")
-                units.append(PlantUnit(item, (Plant(f"plates: {item}", item, plates),)))
+                units.append(PlantUnit(item, (Plant(f"plates: {item}", item, plates, rule=SPREAD),)))
+    else:
+        units.append(PlantUnit(g.key, (), not_applicable=few if not whole else f"{few} in each third",
+                               rules=(SPREAD,)))
     if whole >= LEAF_ANGLE_MIN_LEAVES:
-        for label, degrees in (("steep", LEAF_ANGLE_PLANT_STEEP_DEG), ("flat", 0.0)):
+        for label, degrees, rule in (("steep", LEAF_ANGLE_PLANT_STEEP_DEG, TOO_STEEP),
+                                     ("flat", 0.0, TOO_FLAT)):
             item = g.item(MEAN)
             units.append(PlantUnit(item, (Plant(f"{label}: {item}", item,
-                                                g.with_skeleton(ctx, turned(sk, degrees))),)))
+                                                g.with_skeleton(ctx, turned(sk, degrees)), rule=rule),)))
+    else:
+        units.append(PlantUnit(g.key, (), not_applicable=few, rules=(TOO_FLAT, TOO_STEEP)))
     return units
 
 
@@ -186,6 +197,7 @@ class LeafAngle:
     name = NAME
     kinds: frozenset[str] = KINDS
     scope = "piece"
+    rules = RULES
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
         return [u for g in grown(ctx) for u in _units(g, ctx)]

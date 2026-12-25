@@ -23,6 +23,7 @@ from model_kit.core.checks.frames import Frames
 from model_kit.core.checks.inset_seat import InsetSeat
 from model_kit.core.checks.mirror_pair import MirrorPair
 from model_kit.core.checks.receiver import Receiver
+from model_kit.core.checks.standing import Standing
 from model_kit.core.checks.trace import Trace
 from model_kit.core.manifest import View
 from model_kit.core.metagate import Unmeasured, run_gate
@@ -42,6 +43,7 @@ from . import (
     test_inset_seat,
     test_mirror_pair,
     test_receiver,
+    test_standing,
     test_trace,
 )
 from .piece_scenes import make_ctx
@@ -111,6 +113,7 @@ CONSUMERS = {
     "floaters": (Floaters, _post_lifted),
     "bearing": (Bearing, lambda: bearing_scenes.stack(x=0.35)),
     "clearance": (Clearance, lambda: test_clearance.stacked(10 * test_clearance.TOUCH)),
+    "standing": (Standing, test_standing.lamp_up),
     "inset-seat": (InsetSeat, lambda: test_inset_seat.scene(
         {"mark": test_inset_seat.patch(y=test_inset_seat.HOST_TOP + 0.05)},
         test_inset_seat.MARK_SPEC)),

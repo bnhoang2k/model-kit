@@ -7,7 +7,7 @@ at a distance is `units.depth_step`: it comes from the style's reference camera 
 `far_m`, `depth_bits`), and the coarsest step is at the farthest distance a piece is seen from
 (`View.farthest_m`). That step, in the pack's units, is the **gap**. No number is chosen.
 
-Two items, in every piece of a kind in `kinds` (assembly):
+Two rules, each with its own items, in every piece of a kind in `kinds` (assembly):
 
 - **piece** `<pack>:<piece> <a> x <b> flicker` (parts sorted). A face of part `a` and a face of
   part `b` that face the same way, overlap, and lie within the gap of one plane over the whole
@@ -46,13 +46,15 @@ measure, only the reason a hidden face is not judged. A part that is not closed 
 A piece without a `farthest_m`, or a style without a depth camera, reads `Unmeasured`: there is
 no depth step to judge by. A piece of another recipe kind (a tree) is not judged. A piece with
 fewer than two parts that have triangles has no pair; a layout with fewer than two measurable
-placements has none. Each says so in a plain line.
+placements has none. Each says so in a plain line, and that line stands for the rule's plant.
 
 Plants, one unit per piece with two parts that have triangles, and one per layout with two
 measurable placements, built from the geometry alone (never from the gap or a verdict). Piece:
 the largest triangle of one part is copied exactly, into the plane it already lies in, into the
 other part; the other direction is the second candidate. A copy in the same plane is closer than
-any gap above 0. Layout: one placement is copied under a new id at the same position and turn,
+any gap above 0. The copied face can lie where a closed part hides it (the underside of a cap set
+on its base), and then it is no fault, so the unit also carries a dummy: two equal boxes in one
+place beside the piece, clear of every part. Layout: one placement is copied under a new id at the same position and turn,
 so every face of it lies in the plane of its original.
 """
 
@@ -67,16 +69,18 @@ import numpy as np
 
 from model_kit.core import kinds as recipe_kinds
 from model_kit.core.checks import pieces
+from model_kit.core.checks.entries import Gap
 from model_kit.core.checks.pieces import PartMesh, PieceView, item_of
 from model_kit.core.geom import NO_DIRECTION, PAIR_BLOCK, TIE_DISTANCE, SurfaceIndex, is_closed
 from model_kit.core.manifest import Layout, LayoutPlacement, Placement
-from model_kit.core.metagate import Finding, Plant, PlantUnit, Unmeasured
+from model_kit.core.metagate import Finding, Plant, PlantUnit
 from model_kit.core.scene import SceneCtx, piece_key
 from model_kit.core.sight import depth_gap
 from model_kit.core.tolerances import COPLANAR_NORMAL_COS
 
 NAME = "coplanar"
 KINDS = frozenset({"assembly"})
+PARTS, PLACEMENTS = "two parts", "two placements"
 PRINCIPLE = ("A perspective depth buffer resolves depth in steps that grow with the square of the "
              "distance, so two faces that face the same way, overlap and lie closer than one step "
              "draw in the same depth and flicker.")
@@ -361,6 +365,9 @@ def _occluders(view: PieceView, placement: LayoutPlacement | None = None) -> lis
             for p in view.parts if p.solid and len(p.tris) and is_closed(p.tris)]
 
 
+NO_LAYOUT, NO_PLACEMENTS = "no layout", "nothing to compare placements"
+
+
 class _Scan:
     """One scene: the pieces it can judge, and the placements of its layouts."""
 
@@ -408,6 +415,11 @@ class _Scan:
         return [i for i, p in layout.placements.items()
                 if (v := self.view_of(p)) is not None and self.placed(layout, p, v)]
 
+    def readable(self, layout: Layout) -> list[str]:
+        """The measurable placements whose piece has a depth step to judge by."""
+        return [i for i in self.measurable(layout)
+                if _reading(self.ctx, self.view_of(layout.placements[i])) is not None]
+
     def pairs(self, layout: Layout, ids: Collection[str]):
         """Every pair of these placements, ids sorted."""
         ordered = [i for i in layout.placements if i in set(ids)]
@@ -437,7 +449,7 @@ class _Scan:
                     if (hit := _find(a, b, reading.gap, reading.contact,
                                      hiders)) is not None:
                         found.append(Finding(NAME, item, _detail(
-                            a.name, b.name, *hit, reading.gap, reading.farthest_m, bits)))
+                            a.name, b.name, *hit, reading.gap, reading.farthest_m, bits), PARTS))
         for layout in self.ctx.layouts.values():
             for pair in self.pairs(layout, self.measurable(layout)):
                 item = self.item(layout, pair)
@@ -459,23 +471,27 @@ class _Scan:
                     where = ", ".join(f"{pair[0]} {h[0]} with {pair[1]} {h[1]}" for h in hits)
                     found.append(Finding(NAME, item, _detail(
                         f"{pa.piece} ({pair[0]})", f"{pb.piece} ({pair[1]})", area, count,
-                        reading.gap, reading.farthest_m, bits) + f": {where}"))
+                        reading.gap, reading.farthest_m, bits) + f": {where}", PLACEMENTS))
         return found
 
     # --- plants ---
 
     def plants(self) -> list[PlantUnit]:
+        if not self.views:
+            return []  # no piece this check judges
         units: list[PlantUnit] = []
         for view in self.views.values():
-            reading = _reading(self.ctx, view)
-            faces = self.faces(view)
-            if reading is not None and len(faces) >= 2:
-                units.append(self._piece_unit(view, faces))
+            if (gap := self.piece_gap(view)) is None:
+                units.append(self._piece_unit(view, self.faces(view)))
+            else:
+                units.append(gap.unit())
+        if not self.ctx.layouts:
+            units.append(Gap(PLACEMENTS, NO_LAYOUT, NO_PLACEMENTS).unit())
         for layout in self.ctx.layouts.values():
-            ids = [i for i in self.measurable(layout)
-                   if _reading(self.ctx, self.view_of(layout.placements[i])) is not None]
-            if len(ids) >= 2:
+            if len(ids := self.readable(layout)) >= 2:
                 units.append(self._layout_unit(layout, layout.placements[ids[0]]))
+            else:
+                units += [gap.unit() for gap in self.layout_gaps(layout)]
         return units
 
     def _piece_unit(self, view: PieceView, faces: list[_Faces]) -> PlantUnit:
@@ -489,18 +505,32 @@ class _Scan:
             copied = np.concatenate([geometry[target.name], source.largest[None]])
             candidates.append(Plant(
                 f"a face of {source.name} copied into {target.name}: {item}", item,
-                pieces.with_geometry(self.ctx, view, geometry | {target.name: copied})))
-        return PlantUnit(item, tuple(candidates))
+                pieces.with_geometry(self.ctx, view, geometry | {target.name: copied}),
+                rule=PARTS))
+        return PlantUnit(item, tuple(candidates), dummy=self._dummy(view))
+
+    def _dummy(self, view: PieceView) -> Plant:
+        """Two equal boxes in one place, clear of the piece: every face of one lies on a face of the
+        other, over far more than one resolvable spot, and no part of the piece can hide it."""
+        reading = _reading(self.ctx, view)
+        side = pieces.DUMMY_SIDE * max(reading.gap, reading.contact)
+        a, b = pieces.dummy_names(view, "a", "b")
+        lo = pieces.beside(view, side)
+        mesh = pieces.box_mesh(lo, lo + side)
+        item = f"{item_of(view, a, b)} flicker"
+        return Plant(f"dummy, two boxes in one place: {item}", item,
+                     pieces.with_dummy(self.ctx, view, {a: mesh, b: mesh}), rule=PARTS)
 
     def _layout_unit(self, layout: Layout, placement: LayoutPlacement) -> PlantUnit:
         """A copy of one placement, at the same position and turn under a new id."""
         copy_id = pieces.free_name(set(layout.placements), placement.id)
-        copy = dataclasses.replace(placement, id=copy_id, on=None, rests_on=None)
+        copy = dataclasses.replace(placement, id=copy_id, on=None, rests_on=None,
+                                   against=())
         planted = dataclasses.replace(layout, placements={**layout.placements, copy_id: copy})
         item = self.item(layout, tuple(sorted((placement.id, copy_id))))
         ctx = dataclasses.replace(self.ctx, layouts={**self.ctx.layouts, layout.name: planted})
         return PlantUnit(item, (Plant(f"{placement.id} copied in place as {copy_id}: {item}",
-                                      item, ctx),))
+                                      item, ctx, rule=PLACEMENTS),))
 
     # --- measured ---
 
@@ -514,9 +544,7 @@ class _Scan:
             if _reading(self.ctx, view) is not None and len(faces) >= 2:
                 out |= {item_of(view, f.name) for f in faces}
         for layout in self.ctx.layouts.values():
-            ids = [i for i in self.measurable(layout)
-                   if _reading(self.ctx, self.view_of(layout.placements[i])) is not None]
-            if len(ids) >= 2:
+            if len(ids := self.readable(layout)) >= 2:
                 for i in ids:
                     view = self.view_of(layout.placements[i])
                     out |= {item_of(view, f.name) for f in self.faces(view)}
@@ -524,40 +552,42 @@ class _Scan:
 
     # --- coverage ---
 
-    def coverage(self) -> list[str]:
-        lines: list[str] = []
-        for pack, name, _ in recipe_kinds.pieces_of_kind(self.ctx, KINDS):
-            key = piece_key(pack, name)
-            view = self.views.get(key)
-            if view is None:
-                continue  # `pieces.coverage` says there is no geometry
-            if (why := _unmeasured_why(self.ctx, view)) is not None:
-                lines.append(Unmeasured(f"{NAME}: skipped ({why}): {key}"))
-            elif len(self.faces(view)) < 2:
-                lines.append(f"{NAME}: not applicable (fewer than two parts with a face to "
-                             f"compare): {key}")
-        if not self.ctx.layouts:
-            return lines + [f"{NAME}: not applicable (no layout): nothing to compare placements"]
-        for layout in self.ctx.layouts.values():
-            lines += self._layout_lines(layout)
-        return lines
+    def piece_gap(self, view: PieceView) -> Gap | None:
+        """Why no two parts of this piece can be compared, or None when they can."""
+        if (why := _unmeasured_why(self.ctx, view)) is not None:
+            return Gap(PARTS, why, view.key, measured=False)
+        if len(self.faces(view)) < 2:
+            return Gap(PARTS, "fewer than two parts with a face to compare", view.key)
+        return None
 
-    def _layout_lines(self, layout: Layout) -> list[str]:
-        lines: list[str] = []
+    def layout_gaps(self, layout: Layout) -> list[Gap]:
+        """The placements that cannot be read, and whether too few are left to compare."""
         ids = self.measurable(layout)
-        for pid in ids:
-            view = self.view_of(layout.placements[pid])
-            if (why := _unmeasured_why(self.ctx, view)) is not None:
-                lines.append(Unmeasured(f"{NAME}: skipped ({why}): {layout.name} {pid}"))
+        gaps = [Gap(PLACEMENTS, why, f"{layout.name} {i}", measured=False) for i in ids
+                if (why := _unmeasured_why(self.ctx, self.view_of(layout.placements[i])))
+                is not None]
         if len(ids) < 2:
-            lines.append(f"{NAME}: not applicable (fewer than two pieces to compare): "
-                         f"{layout.name}")
-        return lines
+            gaps.append(Gap(PLACEMENTS, "fewer than two pieces to compare", layout.name))
+        return gaps
+
+    def coverage(self) -> list[str]:
+        gaps = []
+        for pack, name, _ in recipe_kinds.pieces_of_kind(self.ctx, KINDS):
+            view = self.views.get(piece_key(pack, name))
+            # with no view, `pieces.coverage` says there is no geometry
+            if view is not None and (gap := self.piece_gap(view)) is not None:
+                gaps.append(gap)
+        if not self.ctx.layouts:
+            gaps.append(Gap(PLACEMENTS, NO_LAYOUT, NO_PLACEMENTS))
+        for layout in self.ctx.layouts.values():
+            gaps += self.layout_gaps(layout)
+        return [gap.line(NAME) for gap in gaps]
 
 
 class Coplanar:
     name = NAME
     kinds: frozenset[str] = KINDS
+    rules = (PARTS, PLACEMENTS)
     principle = PRINCIPLE
     source = SOURCE
 

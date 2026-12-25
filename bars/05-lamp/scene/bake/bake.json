@@ -2,7 +2,8 @@
  "bake": 1,
  "layout": "desk",
  "mode": "indirect",
- "size": 1638,
+ "full_layers": [],
+ "size": 1654,
  "uv_channel": {
   "desk/top": 0,
   "lamp/arm_lower": 0,
@@ -20,6 +21,7 @@
   "lamp/blade_neutral"
  ],
  "live": [],
+ "left_out": {},
  "format": "exr-half-zip",
  "units": "irradiance/pi",
  "samples": 256,
@@ -33,14 +35,14 @@
    "picture": "window.exr",
    "seed": 1,
    "noise": {
-    "desk": 2.0352594219730236e-05,
-    "lamp": 4.832168997381814e-05,
-    "strip": 5.60505322937388e-05
+    "desk": 2.0728981326101348e-05,
+    "lamp": 4.9268037400906906e-05,
+    "strip": 5.544319355976768e-05
    },
    "error": {
-    "desk": 2.931443094876139e-05,
-    "lamp": 4.7122447116356086e-05,
-    "strip": 6.509619803300033e-05
+    "desk": 1.8708395599416216e-05,
+    "lamp": 4.782777429518867e-05,
+    "strip": 5.457304876049645e-05
    },
    "baked_lights": {
     "window": {
@@ -61,14 +63,14 @@
    "picture": "sky.exr",
    "seed": 3,
    "noise": {
-    "desk": 0.0014591400977224112,
-    "lamp": 0.0028411445673555136,
-    "strip": 0.0035806684754788876
+    "desk": 0.0014817473711445928,
+    "lamp": 0.002869819989427924,
+    "strip": 0.0035306764766573906
    },
    "error": {
-    "desk": 0.0018035504919787094,
-    "lamp": 0.002782420537041447,
-    "strip": 0.003966464212897169
+    "desk": 0.0013084363968290842,
+    "lamp": 0.0028251413919783796,
+    "strip": 0.0033534895744874423
    },
    "baked_lights": {
     "sky": {
@@ -90,14 +92,14 @@
    "picture": "ground.exr",
    "seed": 5,
    "noise": {
-    "desk": 0.0006114666466601193,
-    "lamp": 0.0002907042216975242,
-    "strip": 0.0003918502770829946
+    "desk": 0.0006212102016434073,
+    "lamp": 0.0003035928530152887,
+    "strip": 0.0003988287062384188
    },
    "error": {
-    "desk": 0.0005377467030221777,
-    "lamp": 0.0002531769300567019,
-    "strip": 0.0003561498448294257
+    "desk": 0.0005446359695482335,
+    "lamp": 0.0002642822545425318,
+    "strip": 0.0003463669251122285
    },
    "baked_lights": {
     "ground": {
@@ -114,22 +116,22 @@
   },
   "bulb": {
    "lights": [
-    "bulb"
+    "lamp.bulb"
    ],
    "picture": "bulb.exr",
    "seed": 7,
    "noise": {
-    "desk": 0.0010581680107861757,
-    "lamp": 0.00035807385575026274,
-    "strip": 0.00012631936988327652
+    "desk": 0.001166792237199843,
+    "lamp": 0.0003818026452790946,
+    "strip": 0.00012679067731369287
    },
    "error": {
-    "desk": 0.0009539556619157283,
-    "lamp": 0.00031082610949931066,
-    "strip": 0.00010925406954505368
+    "desk": 0.0010544747605833998,
+    "lamp": 0.0003316054829731646,
+    "strip": 0.00011259037935303034
    },
    "baked_lights": {
-    "bulb": {
+    "lamp.bulb": {
      "kind": "point",
      "color": [
       1.0,
@@ -140,5 +142,90 @@
     }
    }
   }
- }
+ },
+ "lights": [
+  {
+   "id": "window",
+   "kind": "area",
+   "position": [
+    -1.1,
+    1.085,
+    0.65
+   ],
+   "direction": [
+    1.2,
+    -1.1,
+    -0.9
+   ],
+   "size": [
+    1.2,
+    1.2
+   ],
+   "cone_deg": null,
+   "blend": null,
+   "radius_m": null,
+   "sky_ground": null,
+   "layer": "window",
+   "glow": [],
+   "scale": 1.0,
+   "live": true
+  },
+  {
+   "id": "sky",
+   "kind": "hemisphere",
+   "position": [
+    0.0,
+    1.0,
+    0.0
+   ],
+   "direction": null,
+   "size": null,
+   "cone_deg": null,
+   "blend": null,
+   "radius_m": null,
+   "sky_ground": "sky",
+   "layer": "sky",
+   "glow": [],
+   "scale": 1.0,
+   "live": true
+  },
+  {
+   "id": "ground",
+   "kind": "hemisphere",
+   "position": [
+    0.0,
+    1.0,
+    0.0
+   ],
+   "direction": null,
+   "size": null,
+   "cone_deg": null,
+   "blend": null,
+   "radius_m": null,
+   "sky_ground": "ground",
+   "layer": "ground",
+   "glow": [],
+   "scale": 1.0,
+   "live": true
+  },
+  {
+   "id": "lamp.bulb",
+   "kind": "point",
+   "position": [
+    0.3798177242279053,
+    0.25422370433807373,
+    0.0
+   ],
+   "direction": null,
+   "size": null,
+   "cone_deg": null,
+   "blend": null,
+   "radius_m": 0.012,
+   "sky_ground": null,
+   "layer": "bulb",
+   "glow": [],
+   "scale": 1.0,
+   "live": true
+  }
+ ]
 }

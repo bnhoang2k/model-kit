@@ -46,7 +46,6 @@ from model_kit.core.metagate import Finding, Plant, PlantUnit, Unmeasured
 from model_kit.core.scene import (
     ClipSamples,
     SceneCtx,
-    check_windows,
     due,
     effector_radius,
     piece_geom,
@@ -155,7 +154,6 @@ def _item(clip: Clip, index: int, hold: ClipHold) -> str:
 def _resolve(ctx: SceneCtx, clip: Clip, index: int, hold: ClipHold) -> _Job:
     """Everything about a hold that needs no samples. A bad hold raises here."""
     item = _item(clip, index, hold)
-    check_windows(clip, hold.when, item)
     found = anchor(ctx.packs, hold.ref, clip=clip)
     if found.kind != "hold":
         raise ManifestError(f"{item}: {hold.ref} names a {found.kind}, not a hold")
@@ -306,6 +304,7 @@ def _plants(ctx: SceneCtx, job: _Job) -> list[PlantUnit]:
 class MustTouch:
     name = NAME
     kinds: frozenset[str] = frozenset()  # a clip check: it measures no piece's recipe
+    reads = "clips"
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
         return [p for job in _jobs(ctx) if isinstance(job, _Job) for p in _plants(ctx, job)]

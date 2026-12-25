@@ -213,6 +213,21 @@
           "why": "the lamp's own cable is 70.9 in (1.80 m) long (maker's sheet); it runs from the cord exit on the base to the plug standing in an outlet of the strip"
         }
       ],
+      "lights": [
+        {
+          "id": "bulb",
+          "kind": "point",
+          "point": [
+            0.3798177242279053,
+            0.25422370433807373,
+            0.0
+          ],
+          "part": "shade",
+          "glow": [],
+          "why": "The bulb sits on the shade's axis at the middle of its length. The metal shade is opaque, so no part glows.",
+          "radius": 0.012
+        }
+      ],
       "view": {
         "nearest_m": 0.5,
         "why": "A desk lamp, seen from the chair. The person's eyes are about an arm's length, 0.5 m, from the shade they reach for and move, and nobody looks at it from nearer in use. This is an estimate from that use, not a measured study.",

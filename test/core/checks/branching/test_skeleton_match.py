@@ -62,7 +62,8 @@ def test_clean_passes():
 def test_plants_caught():
     for ctx in (grown_ctx(small_tree()), tiny_ctx()):
         caught = plants_caught(CHECK, ctx)
-        assert [label.split(":")[0] for label, _ in caught] == ["vertex"]
+        assert [label.split(":")[0].split(" ")[0] for label, _ in caught] == [
+            *["vertex"] * 4, "triangle", "given", "a"]
         assert all(ok for _, ok in caught), caught
 
 

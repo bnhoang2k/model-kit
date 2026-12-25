@@ -78,6 +78,26 @@ def humanoid():
     return crease_25(unviewed(humanoid_scene()))
 
 
+@functools.cache
+def animal():
+    """The quadruped with a crease angle its low-poly limbs stay under, so nothing on it fails."""
+    return with_export(dataclasses.replace(quadruped_scene(), style=style(60.0)), None)
+
+
+@pytest.mark.parametrize("body", [animal, humanoid])
+def test_a_coarse_precision_that_cuts_every_folded_band_is_proved_on_a_hinge(body, monkeypatch):
+    """At 4 bits the band of a small face's edge is cut once the edge is folded near the crease angle,
+    so no plant on the body can show the rules that need a band."""
+    ctx = with_export(body(), 4)
+    near = [u for u in CHECK.plants(ctx) if u.rule == near_crease.BENDS_NEAR]
+    assert near and all(not caught(CHECK, p) for u in near for p in u.candidates)
+    lines = [x for x in run_gate([NearCrease()], ctx, None).coverage if "proved on a dummy" in x]
+    assert any(x.endswith(f"({near_crease.BENDS_NEAR} rule)") for x in lines)
+    blind_to(monkeypatch, near_crease.BENDS_NEAR)
+    with pytest.raises(BlindCheck, match=f"{near_crease.BENDS_NEAR} rule"):
+        run_gate([NearCrease()], ctx, None)
+
+
 def lathe_parts():
     return {"ball": sphere(12, 24)}
 
@@ -85,15 +105,28 @@ def lathe_parts():
 CHECK = NearCrease()
 
 
-def kind_of(item: str) -> str:
-    return re.search(r"( near| bends across| sliver| line end(?: \d+)?)$", item).group(1).split()[0]
+KINDS = {near_crease.NEAR: "near", near_crease.SLIVER: "sliver", near_crease.LINE_END: "line",
+         near_crease.BENDS: "bends", near_crease.BENDS_NEAR: "bends near",
+         near_crease.LINE_END_BENT: "bent line"}
+
+
+def kind_of(unit) -> str:
+    """The short name of the rule a unit plants, or should have planted; empty for a unit that does
+    not apply."""
+    return "" if unit.not_applicable else KINDS[unit.rule or unit.rules[0]]
+
+
+def unplanted(ctx, rule):
+    """The unit that says why this rule has no plant."""
+    (unit,) = [u for u in CHECK.plants(ctx) if u.not_applicable and rule in u.rules]
+    return unit
 
 
 def plants_of(check, ctx, kind, key=""):
-    """The first candidate of each plant unit of this kind (`near`, `line` or `bends`), of the
+    """The first candidate of each plant unit of this kind (a value of `KINDS`), of the
     piece `key` when one is given."""
     return [u.candidates[0] for u in check.plants(ctx)
-            if kind_of(u.item) == kind and u.item.startswith(key)]
+            if kind_of(u) == kind and u.item.startswith(key)]
 
 
 def caught(check, plant) -> bool:
@@ -115,9 +148,9 @@ def test_the_check_is_registered_and_states_its_principle():
 def test_a_smooth_scene_passes_and_its_plants_are_caught():
     ctx = scene(lathe_parts())
     assert CHECK.run(ctx) == []
-    kinds = {kind_of(u.item) for u in CHECK.plants(ctx)}
-    assert kinds == {"near", "line"}  # a rigid ball has no bending to plant
-    assert len(tried_and_caught(CHECK, ctx)) == 3  # a fold, a plate and a ring step
+    kinds = {kind_of(u) for u in CHECK.plants(ctx) if not u.not_applicable}
+    assert kinds == {"near", "sliver", "line"}  # a rigid ball has no bending to plant
+    assert len(tried_and_caught(CHECK, ctx)) == 4  # a fold, a sliver, a plate and a ring step
     assert run_gate([NearCrease()], ctx, None).status == "passed"
 
 
@@ -242,7 +275,7 @@ def test_the_dash_fixtures_turn_to_a_side_the_view_shows(side):
 def test_a_piece_with_every_side_hidden_has_no_dash_plant_and_says_why():
     every = ("front", "back", "left", "right", "top", "bottom")
     ctx = viewed(scene(lathe_parts()), 1e-9, every)
-    (unit,) = [u for u in CHECK.plants(ctx) if u.not_applicable]
+    unit = unplanted(ctx, near_crease.LINE_END)
     assert unit.candidates == () and "every side as hidden" in unit.not_applicable
     verdict = run_gate([NearCrease()], ctx, None)
     assert "near-crease: not applicable (the view lists every side as hidden, so no line end "\
@@ -255,7 +288,7 @@ def test_a_piece_of_boxes_gets_a_dash_plant():
     boxes, which would read partial. The plate stands on any piece."""
     ctx = scene({"block": box((0, 0, 0), (0.2, 0.1, 0.05))}, bits=14)
     assert CHECK.run(ctx) == []
-    assert {kind_of(u.item) for u in CHECK.plants(ctx)} == {"near", "line"}
+    assert {kind_of(u) for u in CHECK.plants(ctx)} == {"near", "sliver", "line", ""}
     assert not [x for x in CHECK.coverage(ctx) if "no plant can fail" in x]
     assert run_gate([NearCrease()], ctx, None).status == "passed"
 
@@ -665,7 +698,7 @@ def test_one_unlined_piece_leaves_its_neighbour_judged():
     lines = CHECK.coverage(gone)
     assert na_line("kit:Thing") in lines and na_line("kit:Twin") not in lines
     assert {i.split()[0] for i in CHECK.measured(gone)} == {"kit:Twin"}
-    assert {p.item.split()[0] for p in CHECK.plants(gone)} == {"kit:Twin"}
+    assert {u.item.split()[0] for u in CHECK.plants(gone) if not u.not_applicable} == {"kit:Twin"}
 
 
 def test_the_style_that_draws_no_outline_still_says_so_once_and_wins():
@@ -696,8 +729,8 @@ def test_the_plants_never_call_the_verdict(monkeypatch):
     refuses_the_core(monkeypatch, near_crease, "_near", "_rest_findings", "_bend_findings",
                      "_seen_ends", "_stubs", "_dropped", "_unseen_edges", "line_ends", "_mesh",
                      "_bend_mesh")
-    kinds = {kind_of(u.item) for ctx in scenes for u in CHECK.plants(ctx)}
-    assert kinds == {"near", "line", "bends"}
+    kinds = {kind_of(u) for ctx in scenes for u in CHECK.plants(ctx)}
+    assert kinds == {*KINDS.values(), ""}
 
 
 @pytest.mark.parametrize(("kind", "make", "key"), [
@@ -707,12 +740,22 @@ def test_the_plants_never_call_the_verdict(monkeypatch):
     ("line", humanoid, "humanoid:Person "),
     ("bends", humanoid, "humanoid:Person "),
     ("bends", lambda: crease_25(quadruped_scene()), "quadruped:Animal "),
-], ids=["near-bar", "near-lathe", "line-lathe", "line-person", "bends-humanoid", "bends-quadruped"])
+    ("sliver", bar03, "chibi:chibi "),
+    ("sliver", lambda: scene(lathe_parts(), bits=14), "kit:Thing "),
+    ("bends near", humanoid, "humanoid:Person "),
+    ("bends near", lambda: crease_25(quadruped_scene()), "quadruped:Animal "),
+    ("bent line", humanoid, "humanoid:Person "),
+    ("bent line", lambda: crease_25(quadruped_scene()), "quadruped:Animal "),
+], ids=["near-bar", "near-lathe", "line-lathe", "line-person", "bends-humanoid", "bends-quadruped",
+        "sliver-bar", "sliver-lathe", "bends-near-humanoid", "bends-near-quadruped",
+        "bent-line-humanoid", "bent-line-quadruped"])
 def test_every_unit_is_tried_and_caught_on_two_pieces(kind, make, key):
     """The gate would try each unit and accept a candidate. For each of two named pieces per kind,
     a unit of THAT piece was tried and caught (a unit of another piece in the scene does not
     count); a line end is planted twice, on the plate and on the bent tube."""
-    tried = [i for i in tried_and_caught(CHECK, make()) if kind_of(i) == kind and i.startswith(key)]
+    ctx = make()
+    mine = {u.item for u in CHECK.plants(ctx) if kind_of(u) == kind}
+    tried = [i for i in tried_and_caught(CHECK, ctx) if i in mine and i.startswith(key)]
     assert tried, (kind, key)
     if kind == "line":
         assert {i.split()[1] for i in tried} == {"dash_plant", "ring_plant"}
@@ -722,7 +765,7 @@ def test_every_unit_is_tried_and_caught_on_two_pieces(kind, make, key):
 
 def test_a_unit_has_its_candidates_on_one_item():
     ctx = humanoid()
-    (unit,) = [u for u in CHECK.plants(ctx) if kind_of(u.item) == "bends"
+    (unit,) = [u for u in CHECK.plants(ctx) if kind_of(u) == "bends"
                and u.item.startswith("humanoid:Person ")]
     assert len(unit.candidates) == 3 and {p.item for p in unit.candidates} == {unit.item}
     assert min(next(iter(p.samples)) for p in unit.candidates) == 0
@@ -746,7 +789,8 @@ def test_the_bending_plant_stands_without_a_shipped_precision():
     bending unit is planted and caught on a piece that records none."""
     for label, ctx in (("humanoid", without_export(humanoid())),
                        ("quadruped", without_export(crease_25(quadruped_scene())))):
-        assert not [u for u in CHECK.plants(ctx) if kind_of(u.item) == "near"], label
+        for rule in (near_crease.NEAR, near_crease.SLIVER, near_crease.BENDS_NEAR):
+            assert "measured.export" in unplanted(ctx, rule).not_applicable, label
         (plant, *_) = plants_of(CHECK, ctx, "bends")
         assert caught(CHECK, plant), label
         assert plant.item not in {f.item for f in CHECK.run(ctx, only={plant.item})}, label
@@ -826,7 +870,7 @@ def test_a_precision_too_coarse_to_call_any_edge_near_says_so_and_is_not_blind()
     """At 2 bits every edge of the ball has its band cut (a sliver's), so rule A judges nothing:
     the unit says why, where the gate prints it, and rule B still stands."""
     ctx = scene(lathe_parts(), bits=2)
-    (unit,) = [u for u in CHECK.plants(ctx) if u.not_applicable]
+    unit = unplanted(ctx, near_crease.NEAR)
     assert unit.item == "kit:Thing" and unit.candidates == ()
     assert "every edge of every part has its band cut" in unit.not_applicable
     verdict = run_gate([NearCrease()], ctx, None)
@@ -839,7 +883,7 @@ def test_a_piece_with_no_interior_edge_says_that_not_a_cut_band():
     the precision."""
     ctx = scene({"card": np.array([[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]])},
                 bits=14)
-    (unit,) = [u for u in CHECK.plants(ctx) if u.not_applicable]
+    unit = unplanted(ctx, near_crease.NEAR)
     assert unit.item == "kit:Thing" and unit.not_applicable.endswith("no part has an interior edge")
     assert "band" not in unit.not_applicable
 
@@ -868,18 +912,32 @@ def test_the_bent_tube_draws_only_part_of_its_junction_ring_and_its_lines_stop(c
 
 def test_the_ring_step_is_a_unit_of_its_own_beside_the_plate():
     ctx = scene(lathe_parts())
-    items = [u.item for u in CHECK.plants(ctx) if kind_of(u.item) == "line"]
+    items = [u.item for u in CHECK.plants(ctx) if kind_of(u) == "line"]
     assert [i.split()[1] for i in items] == ["dash_plant", "ring_plant"]
 
 
-def test_a_judged_part_that_cannot_be_folded_stops_the_gate(monkeypatch):
-    """No substitute fixture: when the parts rule A judges cannot be folded by name, the unit
-    names the nearest judged edge and has no candidate, so the gate raises BlindCheck."""
+def blind_to(monkeypatch, *rules):
+    real = NearCrease.run
+    monkeypatch.setattr(NearCrease, "run", lambda self, *a, **k: [
+        f for f in real(self, *a, **k) if f.rule not in rules])
+
+
+def test_a_judged_part_that_cannot_be_folded_is_proved_on_the_hinge(monkeypatch):
+    """When the parts rule A judges cannot be folded by name, the unit names the nearest judged edge
+    and has no candidate. Only the hinge can then show the rule, and the gate says so; it stops when
+    the check misses the hinge or the hinge cannot be built."""
     monkeypatch.setattr(near_crease, "_find_edge", lambda *args: None)
     ctx = scene(lathe_parts(), bits=14)
-    (unit,) = [u for u in CHECK.plants(ctx) if kind_of(u.item) == "near"]
+    (unit,) = [u for u in CHECK.plants(ctx) if kind_of(u) == "near"]
     assert unit.candidates == () and not unit.not_applicable
     assert re.fullmatch(r"kit:Thing ball edge \d+ near", unit.item)
+    (line,) = [x for x in run_gate([NearCrease()], ctx, None).coverage if "on a dummy" in x]
+    assert line.endswith(f"{unit.item} (near rule)")
+    with monkeypatch.context() as m:
+        blind_to(m, near_crease.NEAR)
+        with pytest.raises(BlindCheck, match="near-crease: kit:Thing ball edge"):
+            run_gate([NearCrease()], ctx, None)
+    monkeypatch.setattr(near_crease, "_hinge_in_band", lambda *args: None)
     with pytest.raises(BlindCheck, match="near-crease: kit:Thing ball edge"):
         run_gate([NearCrease()], ctx, None)
 
@@ -887,7 +945,7 @@ def test_a_judged_part_that_cannot_be_folded_stops_the_gate(monkeypatch):
 def test_the_bending_plant_passes_to_the_next_skinned_part_and_names_an_edge_when_none_folds(
         monkeypatch):
     ctx = humanoid()
-    first = next(u for u in CHECK.plants(ctx) if kind_of(u.item) == "bends"
+    first = next(u for u in CHECK.plants(ctx) if kind_of(u) == "bends"
                  and u.item.startswith("humanoid:Person ")).item.split()[1]
     skin, at = near_crease._skin, {}
 
@@ -899,13 +957,86 @@ def test_the_bending_plant_passes_to_the_next_skinned_part_and_names_an_edge_whe
     monkeypatch.setattr(near_crease, "_skin", watching)
     monkeypatch.setattr(near_crease, "_folded_point",
                         lambda *a, **k: None if at.get("part") == first else fold(*a, **k))
-    (unit,) = [u for u in CHECK.plants(ctx) if kind_of(u.item) == "bends"
+    (unit,) = [u for u in CHECK.plants(ctx) if kind_of(u) == "bends"
                and u.item.startswith("humanoid:Person ")]
     assert unit.candidates and unit.item.split()[1] != first
     monkeypatch.setattr(near_crease, "_folded_point", lambda *a, **k: None)
-    (unit,) = [u for u in CHECK.plants(ctx) if kind_of(u.item) == "bends"
+    (unit,) = [u for u in CHECK.plants(ctx) if kind_of(u) == "bends"
                and u.item.startswith("humanoid:Person ")]
-    assert unit.candidates == () and kind_of(unit.item) == "bends"
+    assert unit.candidates == () and kind_of(unit) == "bends"
     assert unit.item.startswith(f"humanoid:Person {first} edge ")
-    with pytest.raises(BlindCheck, match="near-crease"):
+    assert unit.dummy is not None  # the hinge then proves the rule, and a blind check still stops
+    run_gate([NearCrease()], ctx, None)
+    blind_to(monkeypatch, near_crease.BENDS)
+    with pytest.raises(BlindCheck, match=f"{first} edge .* bends across .bends across rule"):
         run_gate([NearCrease()], ctx, None)
+
+
+# --- the rules that share an item form ----------------------------------------------------------
+
+
+def reported(ctx, plant):
+    return [f.rule for f in CHECK.run(ctx, only=plant.scope, samples=plant.samples)
+            if f.item == plant.item]
+
+
+@pytest.mark.parametrize("make", [humanoid, lambda: crease_25(quadruped_scene())],
+                         ids=["humanoid", "quadruped"])
+def test_an_edge_bent_into_its_band_keeps_its_drawn_state_and_is_a_rule_of_its_own(make):
+    ctx = make()
+    (plant, *_) = plants_of(CHECK, ctx, "bends near")
+    assert reported(ctx, plant) == [] and reported(plant.ctx, plant) == [near_crease.BENDS_NEAR]
+    rest_turn, sample_turn = _turns_of(ctx, plant)
+    assert (rest_turn > CREASE) == (sample_turn > CREASE)
+    assert abs(sample_turn - CREASE) < abs(rest_turn - CREASE)
+
+
+@pytest.mark.parametrize("make", [humanoid, lambda: crease_25(quadruped_scene())],
+                         ids=["humanoid", "quadruped"])
+def test_a_line_that_stops_at_a_sample_is_planted_on_the_part_and_on_a_bound_plate(make):
+    ctx = make()
+    (unit, *_) = [u for u in CHECK.plants(ctx) if kind_of(u) == "bent line"]
+    for plant in (*unit.candidates, unit.dummy):
+        assert reported(ctx, plant) == [], plant.label
+        assert reported(plant.ctx, plant) == [near_crease.LINE_END_BENT], plant.label
+        # nothing is wrong at rest: a run on the rest pose alone does not report it
+        still = dataclasses.replace(plant.ctx, samples={})
+        assert plant.item not in {f.item for f in CHECK.run(still, only=plant.scope)}, plant.label
+
+
+def test_a_bent_line_that_no_raise_shows_is_proved_on_the_bound_plate(monkeypatch):
+    monkeypatch.setattr(NearCrease, "_raised", lambda *a: None)
+    lines = run_gate([NearCrease()], humanoid(), None).coverage
+    assert any("proved on a dummy" in x and x.endswith("(line end in a clip rule)") for x in lines)
+
+
+def test_a_sliver_is_planted_on_a_box_and_no_other_face_is_called_one():
+    """A box's faces lie in the axis planes, where corners that share a coordinate round together: a
+    sliver in the plane of its face would have no band at all."""
+    for bits in (None, 14):
+        ctx = scene({"block": box((0, 0, 0), (0.2, 0.1, 0.05))}, bits=bits)
+        (unit,) = [u for u in CHECK.plants(ctx) if kind_of(u) == "sliver"]
+        assert unit.item == "kit:Thing block sliver" and CHECK.run(ctx) == []
+        for plant in (*unit.candidates, unit.dummy):
+            assert reported(plant.ctx, plant) == [near_crease.SLIVER], (bits, plant.label)
+
+
+def test_a_scene_with_nothing_that_bends_says_so_once_for_the_three_rules():
+    (line,) = run_gate([NearCrease()], scene(lathe_parts()), None).coverage
+    assert line == ("near-crease: not applicable (no part bound to more than one bone has clip "
+                    "samples and an edge between two faces): bends across, near in a clip, line "
+                    "end in a clip")
+
+
+def test_a_bending_part_with_every_band_cut_has_no_edge_to_bend_near_and_says_so(monkeypatch):
+    real = near_crease.rounding_band_deg
+
+    def cut(*args, **kwargs):
+        band, capped = real(*args, **kwargs)
+        return band, np.ones_like(capped)
+
+    ctx = animal()
+    monkeypatch.setattr(near_crease, "rounding_band_deg", cut)
+    unit = unplanted(ctx, near_crease.BENDS_NEAR)
+    assert unit.rules == (near_crease.BENDS_NEAR,) and unit.candidates == ()
+    assert "rests in its band or has it cut" in unit.not_applicable

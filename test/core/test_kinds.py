@@ -75,6 +75,14 @@ def test_assembly_rules_md_intro_names_every_kindless_check():
     assert sorted(named) == sorted(kindless)
 
 
+def test_reference_table_names_every_check():
+    """REFERENCE.md's table gives each registered check one row, and names no other check."""
+    text = (KINDS_DIR.parents[2] / "REFERENCE.md").read_text()
+    table = text.split("\n## Checks\n", 1)[1].split("\n## ", 1)[0]
+    cells = [line.split("|")[2] for line in table.splitlines() if line.startswith("|")]
+    assert sorted(n for cell in cells for n in re.findall(r"`([^`]+)`", cell)) == sorted(gate.CHECKS)
+
+
 def test_branching_rules_md_names_its_checks():
     """even-cover and leonardo are taste-only: their headings carry the word, so not a check."""
     assert _headings("branching") == [

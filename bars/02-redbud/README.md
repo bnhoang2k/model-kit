@@ -27,28 +27,24 @@ glance whether the crown, trunk, limbs and leaves read right at the same scale.
 
 | Piece | Grown as | Grow time | Triangles | Nearest view (intended) |
 | --- | --- | --- | --- | --- |
-| `Redbud` (the bar) | 5.0 m, seed 6, full | about 35 s | 349,392 | 5 m |
-| `Redbud_Lite` | 5.0 m, seed 7, lite | about 35 s | 128,322 | 20 m |
-| `Redbud_Cards` | the card copy of `Redbud` (same skeleton) | none: shares `Redbud`'s | 40,008 | 10 m |
+| `Redbud` (the bar) | 5.0 m, seed 6, full | 286 s | 305,232 | 5 m |
+| `Redbud_Lite` | 5.0 m, seed 7, lite | 271 s | 131,386 | 20 m |
+| `Redbud_Cards` | the card copy of `Redbud` (same skeleton) | none: shares `Redbud`'s | 36,490 | 10 m |
 
-Grow time is `perf_counter` around one `grow_buds` call, as `build.py` prints it, one grow at a
-time on one machine. The budget is 60 s for `Redbud`.
+Grow time is `perf_counter` around one `grow_buds` call, as `build.py` prints it, on a 4-core cloud
+machine that ran other work beside it. The budget is 60 s for `Redbud`; this machine does not meet
+it.
 
-Triangles are report-only: no target, no pass or fail. Before the tubes took their resolution
-from the view (the fixed 12, 9, 7, 5, 4 sides per level; full / lite): 257,746 / 104,648. After:
-349,548 / 128,274. After every bend that shows was rounded or kept a sharp crease:
-349,392 / 128,322. An earlier version of the grower gave pieces of 51,726 (full) and 39,282 (lite). By part, now (before the
-view in brackets), `Redbud`: trunk and roots 7,262 (1,814), leaders 11,470 (9,370), branches
-41,332 (34,594), twigs 62,326 (38,294), shoots 107,674 (54,346), leaves 119,328 (119,328).
-`Redbud_Lite`: 1,692 (1,558), 5,200 (5,256), 18,416 (18,354), 33,296 (22,480), 43,600 (30,882)
-and 26,118 (26,118).
+Triangles are report-only: no target, no pass or fail. By part, `Redbud`: trunk and roots 7,854,
+leaders 11,434, branches 39,276, twigs 58,584, shoots 84,644, leaves 103,440. `Redbud_Lite`:
+1,398, 5,012, 19,142, 33,810, 45,852 and 26,172.
 
 `Redbud_Cards` is the game-weight copy of `Redbud`: the same wood levels plus leaf cards (a painted
-leaf image on squares, alpha-cut), from the same seed-6 skeleton. Its build prints 25,019 vertices
-(wood 20,775, leaves 4,244), the vertices its .glb holds, which a game loads; its wood is shaded
-smooth, with no crease, and its leaf part holds 1,061 cards (2,122 triangles). By part, in
-triangles: trunk and roots 3,574, leaders 4,900, branches 9,656, twigs 9,706, shoots 10,050, cards
-2,122. These counts are report-only: no target, no pass or fail. The cards come from rules ported
+leaf image on squares, alpha-cut), from the same seed-6 skeleton. Its build prints 22,553 vertices
+(wood 18,937, leaves 3,616), the vertices its .glb holds, which a game loads; its wood is shaded
+smooth, with no crease, and its leaf part holds 904 cards (1,808 triangles). By part, in
+triangles: trunk and roots 3,398, leaders 4,996, branches 9,624, twigs 8,980, shoots 7,684, cards
+1,808. These counts are report-only: no target, no pass or fail. The cards come from rules ported
 from Razel's "Just a simple tree" (credit in `REFERENCE.md`). Its outline is off
 (`outlined_why` in `build.py`): the shipping look draws it without lines.
 `tools/tree_cards_page/index.html` draws it beside `Redbud` in three.js.
@@ -139,10 +135,9 @@ chooses a tube's sides and axis rings when it is cut, from the piece's `view.nea
 fewest sides whose gap to the curve the eye cannot see at that distance, and enough to be round
 at the style's crease angle), so a skeleton serves a full piece and its lite piece. A bend that
 would show is rounded by an arc wider than the tube; the arc may take the whole of a band its
-neighbour does not need (the two 50 to 63 degree bends on a `Redbud` leader limb, which half a
-band could not round). A bend whose bands leave no room for such an arc stays the skeleton's
-sharp crease, as a limb can turn sharply where it grew so: `Redbud_Lite`'s trunk keeps one, a
-41 degree bend beside a seat. The detail check judges its edges like any other edge, and the
+neighbour does not need. A bend whose bands leave no room for such an arc stays the skeleton's
+sharp crease where it does not show from the piece's view, as a limb can turn sharply where it grew so: `Redbud_Lite`'s trunk keeps two, of
+41 and 53 degrees. The detail check judges their edges like any other edge, and the
 whole gate passes, so the bar has no pinned output.
 
 The species tags have no "guess" tag. A stand-in from other species is tagged `measured`, and
@@ -153,20 +148,22 @@ its row says it is a stand-in.
 `spread_of_height` is 0.67 to 1.67. The low end is the one young tree measured: about 5 ft wide
 and 7.5 ft tall at about 4 years [WK] (a semi-compact cultivar). The high end is the widest
 mature ratio, 10 m over 6 m [W]. A 10-year tree lies between the two ages; no wild 10-year tree
-was found. The mature band alone (0.89 to 1.67) was the first choice, but no `apical.control`
-from 0.44 to 0.56 put four seeds inside it: the bud grower's spread varies with the seed by more
-than that band allows. There is no `crown_base_of_height` range: the photo read (0.30 to
+was found. Every seed below also lies in the mature band alone (0.89 to
+1.67); the wider range stays because the piece is a young tree. There is no `crown_base_of_height` range: the photo read (0.30 to
 0.45) is unverified, so the gate prints a not-judged line for it.
 
-`apical.control` was fitted on seeds 1 to 4 (spread 0.75, 0.86, 0.94 and 0.90 at 0.49). Every
-held-out seed 5 to 8 passes the gate's eight branching checks, full and lite:
+`apical.control` was fitted on seeds 1 to 4 (spread 1.20, 1.26, 1.29 and 1.26 at 0.49).
+Held-out seeds 5 to 8 (all inside the range):
 
 | Seed | Spread / height, full | Lite | Crown base / height, full (report-only) |
 | --- | --- | --- | --- |
-| 5 | 0.759 | 0.761 | 0.276 |
-| 6 | 0.782 | 0.788 | 0.308 |
-| 7 | 0.721 | 0.719 | 0.072 |
-| 8 | 0.732 | 0.737 | 0.177 |
+| 5 | 1.240 | 1.246 | 0.100 |
+| 6 | 1.282 | 1.286 | 0.037 |
+| 7 | 1.217 | 1.223 | 0.151 |
+| 8 | 1.225 | 1.229 | 0.065 |
+
+One low limb of seed 5 would reach into the soil, full and lite, so the grower turns it up to
+stand clear. No limb of the other three needs it.
 
 Seed 6 (full) and seed 7 (lite) are the bar's pieces, so the two are different trees.
 
@@ -181,7 +178,7 @@ Seed 6 (full) and seed 7 (lite) are the bar's pieces, so the two are different t
 ## What the page camera shows
 
 Looking down 52 degrees, turned 14 degrees: a loose, irregular dome of leaf clusters, a little
-taller than wide, on a short trunk that forks low and flares into the soil. Gaps between the
+wider than tall, on a short trunk that forks low and flares into the soil. Gaps between the
 clusters show dark limbs. The twig and shoot levels, and the leaves, are marked to skip the
 outline.
 
@@ -228,4 +225,4 @@ On the sheet the pieces read as good enough for scenery. Two things are noted, n
 
 - Limbs bend smoothly: relay shoots left at the full branch angle, so limbs kinked every year and looped. A relay now leaves at `RELAY_SHARE_OF_ANGLE` (0.25) of it, for every species (`core/grow/shape.py`).
 - No antlers at the top: the beech and ash set-points (135, 125) stood the top shoots up as spikes. The redbud's set-points are now 115 and 100 (`gsa.by-order`), its spreading habit; spread / height is now about 1.2 to 1.3.
-- Seed 5 dips a low limb 1.25 cm into the soil, so the lite piece uses seed 7. Triangles are roughly three times the earlier count (report-only).
+- A limb whose wood would sink into the soil as it thickens turns up from its seat until it clears it (`core/grow/buds.py`). Seeds 5 and 12 have one; the bar's trees have none. Triangles are roughly three times the earlier count (report-only).

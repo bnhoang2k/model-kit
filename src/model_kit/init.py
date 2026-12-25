@@ -3,29 +3,34 @@
 init installs this release of the kit for a project and adds one line to the project's CLAUDE.md
 (made if missing) and to its AGENTS.md when it has one. The line sends a coding agent to
 `model-kit guide`, which prints the kit's AGENTS.md. A step already done is skipped, so a second
-run changes nothing.
+run changes nothing. Where another version is installed, it says so and prints the command to change it.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
-from importlib import metadata, resources
+import tomllib
+from importlib import metadata
 from pathlib import Path
 
 from model_kit import bars as bars_module
 from model_kit.core.errors import ManifestError
 
 REPO = "https://github.com/bnhoang2k/model-kit"
-INIT_LINE = ("For any 3D model you build or check with Blender, run `model-kit guide` and follow "
+INIT_LINE = ("For any 3D model you build or check with Blender, run `model-kit guide` "
+             "(`uv run model-kit guide` if the kit is a dependency of this project) and follow "
              "the steps it prints.")
 MARK = "model-kit guide"
+IMPORT_LINE = "@AGENTS.md"
 BLENDER_ENV = "MODEL_KIT_BLENDER"
-# A dependency line in pyproject.toml that already names the kit.
-DEPENDS = re.compile(r"""["']model-kit\b""")
+# A dependency line that names the kit, and the release it is pinned to.
+DEPENDS = re.compile(r"model[-_.]kit\s*(?:$|[\[@=<>~!;(])", re.IGNORECASE)
+PINNED = re.compile(r"(?:@v?|==\s*)(\d+\.\d+\.\d+)(?=$|[\s;#])")
 
 
 def kit_version() -> str:
@@ -33,36 +38,79 @@ def kit_version() -> str:
 
 
 def _run(cmd: list[str]) -> str:
-    return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+    done = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if done.returncode:
+        raise ManifestError(f"`{shlex.join(cmd)}` failed:\n{done.stderr.strip()}")
+    return done.stdout
+
+
+def _doc(name: str) -> Path:
+    """One of the kit's own documents: shipped in the wheel, or read from the source tree."""
+    package = Path(__file__).resolve().parent
+    for path in (package / name, package.parents[1] / name):
+        if path.is_file():
+            return path
+    raise ManifestError(f"{name} is missing from this install of model-kit")
 
 
 def guide_text() -> str:
-    """The kit's AGENTS.md: shipped in the wheel, or read from the source tree."""
-    shipped = resources.files("model_kit") / "AGENTS.md"
-    if shipped.is_file():
-        return shipped.read_text()
-    tree = Path(__file__).resolve().parents[2] / "AGENTS.md"
-    if tree.is_file():
-        return tree.read_text()
-    raise ManifestError("AGENTS.md is missing from this install of model-kit")
+    """The kit's AGENTS.md."""
+    return _doc("AGENTS.md").read_text()
+
+
+def _change(command: list[str]) -> str:
+    """Another version is a choice someone made, so init names the command and does not run it."""
+    return f"This is {kit_version()}. To use it, run:\n  {shlex.join(command)}"
+
+
+def _dependency(project: Path) -> tuple[bool, str | None]:
+    """Whether pyproject.toml depends on the kit, and the release it names, if it names one."""
+    try:
+        doc = tomllib.loads(project.read_text())
+    except tomllib.TOMLDecodeError as error:
+        raise ManifestError(f"{project} cannot be read: {error}") from error
+    table, uv = doc.get("project", {}), doc.get("tool", {}).get("uv", {})
+    groups = [table.get("dependencies", []), uv.get("dev-dependencies", []),
+              *table.get("optional-dependencies", {}).values(),
+              *doc.get("dependency-groups", {}).values()]
+    lines = [line for group in groups for line in group
+             if isinstance(line, str) and DEPENDS.match(line)]
+    source = uv.get("sources", {}).get("model-kit", {})
+    named = [f"@{source[key]}" for key in ("tag", "rev") if key in source] \
+        if isinstance(source, dict) else []
+    found = [match[1] for line in named + lines if (match := PINNED.search(line))]
+    return bool(lines), found[0] if found else None
 
 
 def _install(root: Path) -> str:
-    spec = f"git+{REPO}@v{kit_version()}"
+    # The sheet extra (Pillow) is not optional for an agent: step 5 of the guide draws a sheet.
+    spec = f"model-kit[sheet] @ git+{REPO}@v{kit_version()}"
     project = root / "pyproject.toml"
     if project.is_file():
-        if DEPENDS.search(project.read_text()):
+        depends, now = _dependency(project)
+        if depends and now is None:
+            return ("model-kit is already a dependency of this project, with no release named. "
+                    + _change(["uv", "add", spec]))
+        if depends and now != kit_version():
+            return f"this project depends on model-kit {now}. " + _change(["uv", "add", spec])
+        if depends:
             return "model-kit is already a dependency of this project"
-        _run(["uv", "add", f"model-kit @ {spec}"])
+        _run(["uv", "add", spec])
         return f"added model-kit {kit_version()} to pyproject.toml"
-    if any(line.split()[:1] == ["model-kit"] for line in _run(["uv", "tool", "list"]).splitlines()):
-        return "model-kit is already installed as a uv tool"
+    for line in _run(["uv", "tool", "list"]).splitlines():
+        name, *rest = line.split() or [""]
+        if name == "model-kit":
+            now = rest[0].removeprefix("v") if rest else kit_version()
+            if now != kit_version():
+                return f"model-kit {now} is installed as a uv tool. " + _change(
+                    ["uv", "tool", "install", "--force", spec])
+            return "model-kit is already installed as a uv tool"
     _run(["uv", "tool", "install", spec])
     return f"installed model-kit {kit_version()} as a uv tool"
 
 
-def _point(path: Path) -> str | None:
-    now = path.read_text() if path.is_file() else ""
+def _point(path: Path, start: str = "") -> str | None:
+    now = path.read_text() if path.is_file() else start
     if MARK in now:
         return None
     body = now.rstrip()
@@ -74,10 +122,13 @@ def init(root: Path) -> int:
     if shutil.which("uv") is None:
         raise ManifestError("init needs uv: https://docs.astral.sh/uv/getting-started/installation/")
     print(_install(root))
-    # Claude Code reads CLAUDE.md, so it always gets the line; other tools read AGENTS.md.
-    names = ["CLAUDE.md", "AGENTS.md"] if (root / "AGENTS.md").is_file() else ["CLAUDE.md"]
-    for name in names:
-        print(_point(root / name) or f"{name} already has the guide line")
+    # Claude Code reads AGENTS.md by itself only where there is no CLAUDE.md. A CLAUDE.md made here
+    # beside an AGENTS.md must import it, or Claude Code stops reading the project's own rules.
+    has_agents = (root / "AGENTS.md").is_file()
+    print(_point(root / "CLAUDE.md", IMPORT_LINE if has_agents else "")
+          or "CLAUDE.md already has the guide line")
+    if has_agents:
+        print(_point(root / "AGENTS.md") or "AGENTS.md already has the guide line")
     if not os.environ.get(BLENDER_ENV):
         print(f"set {BLENDER_ENV} to your Blender executable to build, render and profile")
     return 0
@@ -91,6 +142,7 @@ def run_guide(args) -> int:
     if args.where:
         print(f"bars: {bars_module.bars_root()}")
         print(f"kinds: {Path(__file__).resolve().parent / 'kinds'}")
+        print(f"reference: {_doc('REFERENCE.md')}")
         return 0
     sys.stdout.write(guide_text())
     return 0

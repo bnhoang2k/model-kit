@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from model_kit.core import gate
-from model_kit.core.checks.sides import Sides
+from model_kit.core.checks.sides import OVERHEAD, Sides
 from model_kit.core.errors import BlindCheck, ManifestError
 from model_kit.core.manifest import Cross, Use
 from model_kit.core.metagate import Unmeasured, run_gate
@@ -356,10 +356,10 @@ def test_the_plants_swap_a_side_and_turn_a_placement():
     # passing: those units are caught by the second candidate, moving across the band
     check, ctx = Sides(), make_ctx()
     labels = {accepted(check, u).label.split(":")[0] for u in check.plants(ctx)}
-    assert labels == {"moved across", "turned"}
+    assert labels == {"moved across", "turned", "moved over the root"}
     far = wide(hold_at(hold_at(ctx, "Deck", "hold_R", OUT, "R"), "Deck", "hold_L", -OUT, "L"))
     labels = {accepted(check, u).label.split(":")[0] for u in check.plants(far)}
-    assert labels == {"swapped", "turned"}  # past the band the swap is caught first
+    assert labels == {"swapped", "turned", "moved over the root"}  # past the band the swap is caught first
 
 
 def test_a_swapped_side_is_not_caught_inside_the_band_but_a_move_across_is():
@@ -380,6 +380,15 @@ def test_a_move_across_lands_past_the_band_whatever_the_start_and_the_side():
         (u,) = [u for u in check.plants(ctx) if u.item == "kit:Deck hold hold_R side"]
         across = next(p for p in u.candidates if p.label.startswith("moved across"))
         assert "kit:Deck hold hold_R side" in {f.item for f in check.run(across.ctx)}, (x, side)
+
+
+def test_holds_straight_over_the_root_fail_by_their_own_rule_on_two_stations():
+    ctx = with_bench()
+    for item in (USE, "rest use Bench.front"):
+        (unit,) = [u for u in Sides().plants(ctx) if (u.item, u.rule) == (item, OVERHEAD)]
+        (plant,) = unit.candidates
+        (found,) = findings(plant.ctx, only={item})
+        assert found.rule == OVERHEAD and "no direction" in found.detail
 
 
 def test_every_item_that_can_fail_has_a_plant():
@@ -413,7 +422,7 @@ def test_sides_plants_never_call_the_core(monkeypatch):
     refuses_the_core(monkeypatch, sides, "_findings", "_piece_entry", "_hold_entry", "_use_entry",
                      "_wrong")
     monkeypatch.setattr(Sides, "run", lambda *a, **k: 1 / 0)
-    assert sorted(u.item for u in Sides().plants(ctx)) == want and len(want) == 8
+    assert sorted(u.item for u in Sides().plants(ctx)) == want and len(want) == 10
 
 
 def test_sides_plants_caught_on_two_stations():
@@ -423,7 +432,7 @@ def test_sides_plants_caught_on_two_stations():
     got = tried_and_caught(Sides(), ctx)
     assert {"kit:Deck hold hold_R side", "kit:Bench hold hold_L side", "play use Deck.front",
             "rest_L use Bench.front", "rest holds[0]: hand.R on kit:Bench.hold_R side"} <= set(got)
-    assert len(got) == 16
+    assert len(got) == 20  # each station twice: off its facing, and straight over the root
     assert run_gate([Sides()], ctx, None).status == "passed"
 
 

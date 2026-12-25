@@ -13,8 +13,8 @@ each pack that has one:
   parts): a position is exact up to float32 noise, so the pack's wall thickness is the wrong
   scale. Each root adds `NODE_FLOAT32_ULPS` float32 epsilons of its distance from the origin,
   the rounding a far-out root carries. A piece with no geometry has no size, and its root is
-  `Unmeasured`. Item
-  `<pack>:<piece> root-offset`.
+  `Unmeasured`. Three rules share the item `<pack>:<piece> root-offset`, each with its own
+  finding: `no root node`, `place` (the grid, or the layout's position) and `carried`.
 - **no-node, not-a-part.** Every part of the pack has a mesh node named `<piece>/<part>`
   (`glb.node_name`), and every mesh node is a part of the pack. A part with no node is
   `<pack>:<piece> <part> no-node`; a mesh node no part owns is `<pack> <node> not-a-part`. A
@@ -28,13 +28,14 @@ and a piece of a pack with no spacing that no layout places and no clip carries 
 places it and no clip carries it").
 
 The plants are one unit per rule and pack, built from the node table and the pack alone, never
-from the findings: a second node copied from the first node; a root of the first piece that has
-one, a size, and a grid, a placement or a clip carrying it (the rule judges those), moved
-`CALIBRATION_FAIL` times the tolerance, along x, then y, then z; the first part's mesh
-node taken out; the first part's mesh node renamed (or, when no part owns one, the first mesh
-node). The gate skips a unit whose item already fails, and stops the run when a unit's plant is
-not caught. A rule with nothing in the table to plant on (a pack with no node, no piece with a
-root and a size, no mesh node) has no unit.
+from the findings: a second node copied from the first node; the first root taken out; the root of
+the first piece that has a size and a grid or a placement moved `CALIBRATION_FAIL` times the
+tolerance, along x, then y, then z; the root of the first carried piece moved the same way (when no
+clip carries a piece, a clip of the copy is given one); the first part's mesh node taken out; the
+first part's mesh node renamed (or, when no part owns one, the first mesh node). The gate skips a
+unit whose rule already fails on its item, and stops the run when a unit's plant is not caught. A
+rule with nothing in the scene to plant on (no clip, no piece with a root and a size) is not
+applicable, and a line says why.
 """
 
 from __future__ import annotations
@@ -45,9 +46,11 @@ from collections.abc import Collection
 
 import numpy as np
 
+from model_kit.core.checks.entries import unit
+from model_kit.core.checks.pieces import free_name
 from model_kit.core.glb import GlbNode, node_name
-from model_kit.core.manifest import Pack
-from model_kit.core.metagate import Finding, Plant, PlantUnit, Unmeasured
+from model_kit.core.manifest import Pack, Prop
+from model_kit.core.metagate import Finding, PlantUnit, Unmeasured
 from model_kit.core.scene import SceneCtx, part_key, piece_key
 from model_kit.core.tolerances import (
     CALIBRATION_FAIL,
@@ -57,6 +60,12 @@ from model_kit.core.tolerances import (
 )
 
 NAME = "export-hygiene"
+DUPLICATE = "duplicate-name"
+NO_ROOT = "no root node"
+PLACE = "place"
+CARRIED = "carried"
+NO_NODE = "no-node"
+NOT_A_PART = "not-a-part"
 
 
 def _limit(ctx: SceneCtx, pack: str, piece: str) -> float | None:
@@ -95,25 +104,26 @@ def _off_grid(at: np.ndarray, spacing: float) -> float:
 
 
 def _root_problems(ctx: SceneCtx, pack: Pack, name: str, at: np.ndarray, limit: float
-                   ) -> list[str]:
+                   ) -> list[tuple[str, str]]:
+    """(rule, why) for each rule this root breaks."""
     out = []
     if pack.spacing is not None:
         gap = _off_grid(at, pack.spacing)
         if gap > limit:
-            out.append(f"root at {np.round(at, 4).tolist()} is {gap:.4f} off the "
-                       f"{pack.spacing:g} grid (limit {limit:.4f})")
+            out.append((PLACE, (f"root at {np.round(at, 4).tolist()} is {gap:.4f} off the "
+                               f"{pack.spacing:g} grid (limit {limit:.4f})")))
     else:
         places = _placed(ctx, pack.name, name)
         if places:
             gap = min(float(np.linalg.norm(at - np.asarray(p))) for p in places)
             if gap > limit:
-                out.append(f"root at {np.round(at, 4).tolist()} is {gap:.4f} from where the "
-                           f"layout places the piece (limit {limit:.4f})")
+                out.append((PLACE, (f"root at {np.round(at, 4).tolist()} is {gap:.4f} from where "
+                                   f"the layout places the piece (limit {limit:.4f})")))
     if _carried(ctx, pack.name, name):
         gap = float(np.linalg.norm(at))
         if gap > limit:
-            out.append(f"a clip carries the piece, so its root belongs at the origin, but it "
-                       f"stands {gap:.4f} from it (limit {limit:.4f})")
+            out.append((CARRIED, (f"a clip carries the piece, so its root belongs at the origin, "
+                                 f"but it stands {gap:.4f} from it (limit {limit:.4f})")))
     return out
 
 
@@ -122,31 +132,31 @@ def _pack_findings(ctx: SceneCtx, pack: Pack, nodes: list[GlbNode]) -> list[Find
     counts = Counter(n.name for n in nodes)
     for name in sorted(n for n, c in counts.items() if c > 1):
         out.append(Finding(NAME, f"{pack.name} {name} duplicate-name",
-                           f"{counts[name]} nodes are named {name!r}"))
+                           f"{counts[name]} nodes are named {name!r}", DUPLICATE))
     for name in pack.pieces:
         item = f"{piece_key(pack.name, name)} root-offset"
         limit = _limit(ctx, pack.name, name)
         roots = [i for i, n in enumerate(nodes) if n.name == name and n.parent is None]
         if not roots:
             out.append(Finding(NAME, item, f"the table has no root node (a parentless node "
-                                           f"named {name!r})"))
+                                           f"named {name!r})", NO_ROOT))
             continue
         if limit is None:
             continue  # no size to judge a position by: unmeasured, and coverage says so
         problems = [why for i in roots for why in _root_problems(
             ctx, pack, name, np.asarray(nodes[i].translation, dtype=float),
             _at(limit, nodes[i].translation))]
-        if problems:
-            out.append(Finding(NAME, item, "; ".join(dict.fromkeys(problems))))
+        out += [Finding(NAME, item, why, rule) for rule, why in dict.fromkeys(problems)]
     meshes = {n.name for n in nodes if n.mesh is not None}
     owned = {node_name(name, part.name): part_key(pack.name, name, part.name)
              for name, piece in pack.pieces.items() for part in piece.parts}
     for node, key in owned.items():
         if node not in meshes:
-            out.append(Finding(NAME, f"{key} no-node", f"no mesh node named {node!r}"))
+            out.append(Finding(NAME, f"{key} no-node", f"no mesh node named {node!r}", NO_NODE))
     for name in sorted(meshes - set(owned)):
         out.append(Finding(NAME, f"{pack.name} {name} not-a-part",
-                           f"the mesh node {name!r} is no part of pack {pack.name!r}"))
+                           f"the mesh node {name!r} is no part of pack {pack.name!r}",
+                           NOT_A_PART))
     return out
 
 
@@ -168,52 +178,96 @@ def _with_nodes(ctx: SceneCtx, pack: str, nodes: list[GlbNode]) -> SceneCtx:
     return dataclasses.replace(ctx, nodes={**ctx.nodes, pack: nodes})
 
 
+def _off_place(nodes: list[GlbNode], root: int, limit: float) -> list[list[GlbNode]]:
+    """The table with one root moved off its place, along x, then y, then z."""
+    out = []
+    for axis in range(3):
+        at = list(nodes[root].translation)
+        at[axis] += CALIBRATION_FAIL * _at(limit, nodes[root].translation)
+        out.append([*nodes[:root], dataclasses.replace(nodes[root], translation=tuple(at)),
+                    *nodes[root + 1:]])
+    return out
+
+
+def _made_carried(ctx: SceneCtx, pack: str, piece: str) -> SceneCtx | None:
+    """The scene with its first clip carrying the piece as a prop, or None with no clip."""
+    for clip in ctx.clips.values():
+        id = free_name({*clip.props, *clip.floor_gear.pieces}, "planted")
+        # only the piece is read here, so the prop sits on no bone
+        prop = Prop(id, piece, pack, "", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0), (clip.frames,))
+        carrying = dataclasses.replace(clip, props={**clip.props, id: prop})
+        return dataclasses.replace(ctx, clips={**ctx.clips, clip.name: carrying})
+    return None
+
+
 def _plant_units(ctx: SceneCtx, pack: Pack, nodes: list[GlbNode]) -> list[PlantUnit]:
-    """The units of one pack, one per rule that has a node to plant on."""
+    """One unit per rule of the check: its fault, or why the pack has nothing to plant it on."""
     out: list[PlantUnit] = []
 
-    def unit(rule: str, item: str, *planted: list[GlbNode]) -> None:
-        out.append(PlantUnit(item, tuple(Plant(f"{rule}: {item}", item,
-                                               _with_nodes(ctx, pack.name, table))
-                                         for table in planted)))
+    def plant(rule: str, item: str, *planted: list[GlbNode], on: SceneCtx = ctx) -> None:
+        out.append(unit(item, [(rule, _with_nodes(on, pack.name, table)) for table in planted],
+                        rule=rule))
+
+    def none(rule: str, why: str) -> None:
+        out.append(PlantUnit(f"{pack.name} {rule}", (), not_applicable=why, rules=(rule,)))
+
+    def offset(piece: str) -> str:
+        return f"{piece_key(pack.name, piece)} root-offset"
 
     if nodes:
-        unit("duplicate-name", f"{pack.name} {nodes[0].name} duplicate-name", [*nodes, nodes[0]])
-    for name in pack.pieces:
-        limit = _limit(ctx, pack.name, name)
-        root = next((i for i, n in enumerate(nodes) if n.name == name and n.parent is None), None)
-        # a piece with no grid, no placement and no clip is not judged: coverage says so
-        judged = (pack.spacing is not None or _placed(ctx, pack.name, name)
-                  or _carried(ctx, pack.name, name))
-        if limit is None or root is None or not judged:
-            continue
-        moved = []
-        for axis in range(3):
-            at = list(nodes[root].translation)
-            at[axis] += CALIBRATION_FAIL * _at(limit, nodes[root].translation)
-            moved.append([*nodes[:root], dataclasses.replace(nodes[root], translation=tuple(at)),
-                          *nodes[root + 1:]])
-        unit("root-offset", f"{piece_key(pack.name, name)} root-offset", *moved)
-        break
+        plant(DUPLICATE, f"{pack.name} {nodes[0].name} duplicate-name", [*nodes, nodes[0]])
+    else:
+        none(DUPLICATE, "the node table is empty")
+    # the root's index and the limit of each piece that has them, in the pack's order
+    roots = {name: i for name in pack.pieces for i in reversed(range(len(nodes)))
+             if nodes[i].name == name and nodes[i].parent is None}
+    sized = [(name, roots[name], limit) for name in roots
+             if (limit := _limit(ctx, pack.name, name)) is not None]
+    if roots:
+        name = next(iter(roots))
+        plant(NO_ROOT, offset(name), [n for n in nodes if n.name != name or n.parent is not None])
+    else:
+        none(NO_ROOT, "no piece of the pack has a root node to take out")
+    judged = [s for s in sized if pack.spacing is not None or _placed(ctx, pack.name, s[0])]
+    if judged:
+        name, root, limit = judged[0]
+        plant(PLACE, offset(name), *_off_place(nodes, root, limit))
+    else:
+        none(PLACE, "no piece with a root and a size has a grid or a layout position")
+    carried = [s for s in sized if _carried(ctx, pack.name, s[0])]
+    if carried:
+        name, root, limit = carried[0]
+        plant(CARRIED, offset(name), *_off_place(nodes, root, limit))
+    elif sized and (on := _made_carried(ctx, pack.name, sized[0][0])) is not None:
+        name, root, limit = sized[0]
+        plant(CARRIED, offset(name), *_off_place(nodes, root, limit), on=on)
+    else:
+        none(CARRIED, "no clip to carry a piece" if sized else
+             "no piece of the pack has a root and a size")
     parts = [(name, part.name) for name, piece in pack.pieces.items() for part in piece.parts]
     if parts:
         name, part = parts[0]
         full = node_name(name, part)
-        unit("no-node", f"{part_key(pack.name, name, part)} no-node",
-             [n for n in nodes if not (n.name == full and n.mesh is not None)])
+        plant(NO_NODE, f"{part_key(pack.name, name, part)} no-node",
+              [n for n in nodes if not (n.name == full and n.mesh is not None)])
+    else:
+        none(NO_NODE, "the pack has no part")
     owned = {node_name(name, part) for name, part in parts}
     first = next((i for i, n in enumerate(nodes) if n.mesh is not None and n.name in owned),
                  next((i for i, n in enumerate(nodes) if n.mesh is not None), None))
     if first is not None:
         renamed = f"{nodes[first].name}_renamed"
-        unit("not-a-part", f"{pack.name} {renamed} not-a-part",
-             [*nodes[:first], dataclasses.replace(nodes[first], name=renamed), *nodes[first + 1:]])
+        plant(NOT_A_PART, f"{pack.name} {renamed} not-a-part",
+              [*nodes[:first], dataclasses.replace(nodes[first], name=renamed), *nodes[first + 1:]])
+    else:
+        none(NOT_A_PART, "the node table has no mesh node")
     return out
 
 
 class ExportHygiene:
     name = NAME
     kinds: frozenset[str] = frozenset()  # a pack check: the packed file, not a recipe
+    rules = (DUPLICATE, NO_ROOT, PLACE, CARRIED, NO_NODE, NOT_A_PART)
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
         return [u for pack_name, nodes in ctx.nodes.items() if (pack := ctx.packs.get(pack_name))

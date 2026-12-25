@@ -14,7 +14,8 @@ reference rig they give those lengths back.
 - **slide**: a clip's supports do not slide while it stands. A standing sample is one outside the
   clip's seat windows (`seat_windows`: the `seat_when` windows, the whole clip when there are
   none); a clip with no `seat` stands at every sample. Only pairs of consecutive samples that both
-  stand are measured. Per sample the support's lowest point (by y) is followed; a support is
+  stand are measured. Per sample the support's lowest point (by y) is followed, the first
+  of them where several are lowest within `COMPARE_TOL` (a flat sole); a support is
   planted at a standing sample when that point is within `FLOOR_OF_EFFECTOR` times its `r`.
   Between two consecutive planted samples the lowest point may move at most `SLIDE_OF_EFFECTOR`
   times `r` across the floor (x and z).
@@ -51,7 +52,9 @@ sunk too far for that is set that high above the floor instead); move one vertex
 windows so one using sample falls outside (or drop them all). A unit holds the faults to try, at
 the middle, first and last sample, and the gate keeps the first the rule catches. Under a view the
 floor, slide and pop plants move by `CALIBRATION_FAIL` times the larger of the tolerance and the
-seen floor, so they stay visible. An item that already fails is skipped by the gate. A fault no
+seen floor, so they stay visible. Each unit has a dummy: the same fault on a still copy of the clip
+under a new name. An item that already fails is skipped by the gate, and when that finding is
+allowed, the dummy shows that the rule still works. A fault no
 candidate makes fail stops the run (`BlindCheck`).
 
 Coverage. A rule with nothing to measure in a clip is a plain `not applicable` line: no loop, no
@@ -69,22 +72,24 @@ The check measures clips, not a recipe, so `kinds` is empty.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass
+from functools import partial
 from itertools import pairwise
 
 import numpy as np
 
-from model_kit.core.checks.entries import first_middle_last, unit
-from model_kit.core.checks.pieces import Sight, sight_of, under_floor_line
+from model_kit.core.checks.entries import Gap, first_middle_last, unit
+from model_kit.core.checks.pieces import Sight, free_name, sight_of, under_floor_line
 from model_kit.core.errors import Unmeasurable
 from model_kit.core.manifest import Clip, Ref, RigSpec, anchor, seat_windows
 from model_kit.core.metagate import Finding, PlantUnit, Unmeasured
-from model_kit.core.scene import ClipSamples, RigRest, SceneCtx, due, rig_spec
+from model_kit.core.scene import ClipSamples, RigRest, SceneCtx, due, rig_spec, with_clip_copy
 from model_kit.core.supports import body_radius, support_radius
 from model_kit.core.targets import sample_at
 from model_kit.core.tolerances import (
     CALIBRATION_FAIL,
+    COMPARE_TOL,
     FLOOR_OF_EFFECTOR,
     POP_OF_EFFECTOR,
     SKIN_OF_EFFECTOR,
@@ -92,6 +97,7 @@ from model_kit.core.tolerances import (
 )
 
 NAME = "clip-hygiene"
+FLOOR, SLIDE, STAND, POP, PROP = "floor", "slide", "stand", "pop", "prop"
 RIGHT = np.array([1.0, 0.0, 0.0])  # the way a plant moves when there is no better direction
 
 
@@ -195,17 +201,15 @@ def _push(c: _Clip, tolerance: float) -> float:
 
 
 # --- the rules: what each measures -----------------------------------------------------------------
-# A rule reads a prepared clip and returns its worst finding for one item (or None). Its `status`
-# says first whether the item can be measured at all: a coverage line, or None when it can.
+# A rule reads a prepared clip and returns its worst finding for one item (or None). A
+# `gap` says first why the item cannot be measured, or None when it can.
 
 
-def _floor_status(c: _Clip) -> str | None:
-    item = f"{c.clip.name} floor"
+def _body_gap(c: _Clip) -> str | None:
+    """Why no body vertex can be measured (the floor and pop rules), or None when one can."""
     if not c.samples.shells:
-        return Unmeasured(f"{NAME}: skipped (no body shells): {item}")
-    if c.base is None:
-        return Unmeasured(f"{NAME}: skipped (no radius to measure by): {item}")
-    return None
+        return "no body shells"
+    return "no radius to measure by" if c.base is None else None
 
 
 def _floor(c: _Clip, ids: list[int]) -> Finding | None:
@@ -219,14 +223,19 @@ def _floor(c: _Clip, ids: list[int]) -> Finding | None:
         return None
     return Finding(NAME, f"{c.clip.name} floor",
                    f"lowest body vertex y {low[worst]:.4f}, under the floor limit "
-                   f"{-c.floor:.4f} at frame {c.samples.times[worst]:g}")
+                   f"{-c.floor:.4f} at frame {c.samples.times[worst]:g}", FLOOR)
 
 
 def _planted(c: _Clip, group: str) -> tuple[np.ndarray, np.ndarray]:
     """(the lowest point of the group at each sample, whether it is planted and standing there)."""
     pts = np.asarray(c.samples.groups[group], dtype=float)
-    low = pts[np.arange(len(pts)), np.argmin(pts[:, :, 1], axis=1)]
-    return low, (low[:, 1] <= c.planted_within(group)) & c.standing()
+    height = pts[:, :, 1]
+    lowest = height.min(axis=1)
+    # A flat sole's points are all lowest, equal but for float noise, so a bare argmin picks the heel
+    # at one sample and the toe at the next on some processors. The first of the tied points is
+    # followed instead: one point, at every sample where the sole is flat.
+    low = pts[np.arange(len(pts)), np.argmax(height <= lowest[:, None] + COMPARE_TOL, axis=1)]
+    return low, (lowest <= c.planted_within(group)) & c.standing()
 
 
 def _pairs(planted: np.ndarray) -> list[int]:
@@ -251,7 +260,7 @@ def _slide(c: _Clip, group: str, ids: list[int]) -> Finding | None:
     t = c.samples.times
     return Finding(NAME, f"{c.clip.name} slide {group}",
                    f"planted support moved {d:.4f} between frames {t[s - 1]:g} and {t[s]:g}, "
-                   f"over the allowed {tol:.4f}")
+                   f"over the allowed {tol:.4f}", SLIDE)
 
 
 def _judged(c: _Clip, group: str) -> list[int]:
@@ -272,7 +281,7 @@ def _stand(c: _Clip, group: str, ids: list[int]) -> Finding | None:
     return Finding(NAME, f"{c.clip.name} stand {group}",
                    f"lowest point of {group} is {low[worst]:.4f} above the floor at frame "
                    f"{c.samples.times[worst]:g}, over the allowed {band:.4f}, and no lift names "
-                   "that frame")
+                   "that frame", STAND)
 
 
 def _loop_sample(c: _Clip) -> int:
@@ -292,7 +301,7 @@ def _pop(c: _Clip, ids: list[int]) -> Finding | None:
     start = "its first sample" if c.clip.loop_from is None else f"loop_from {c.clip.loop_from}"
     return Finding(NAME, f"{c.clip.name} pop",
                    f"the last sample (frame {t[last]:g}) is {d:.4f} from {start} (frame "
-                   f"{t[first]:g}), over the allowed {tol:.4f}")
+                   f"{t[first]:g}), over the allowed {tol:.4f}", POP)
 
 
 def _on_prop(c: _Clip, ref: Ref, prop_id: str) -> bool:
@@ -325,7 +334,8 @@ def _prop(c: _Clip, prop_id: str, ids: list[int]) -> Finding | None:
     windows = [list(w) for w in c.clip.props[prop_id].show_frames]
     return Finding(NAME, f"{c.clip.name} prop {prop_id}",
                    f"the clip uses it at frame {c.samples.times[bad[0]]:g}, outside its show "
-                   f"windows {windows}: {len(bad)} sample{'s' if len(bad) > 1 else ''} outside")
+                   f"windows {windows}: {len(bad)} sample{'s' if len(bad) > 1 else ''} outside",
+                   PROP)
 
 
 # --- what a clip has to measure ---------------------------------------------------------------------
@@ -333,88 +343,81 @@ def _prop(c: _Clip, prop_id: str, ids: list[int]) -> Finding | None:
 
 @dataclass
 class _Work:
-    """The items measurable in one clip and the coverage lines for the rest."""
+    """The items measurable in one clip, and why the rest are not."""
 
     floor: bool = False
     slides: list[str] = dataclasses.field(default_factory=list)  # supports
     stands: list[str] = dataclasses.field(default_factory=list)  # supports
     pop: bool = False
     props: list[str] = dataclasses.field(default_factory=list)
-    lines: list[str] = dataclasses.field(default_factory=list)
+    gaps: list[Gap] = dataclasses.field(default_factory=list)
 
 
-def _support_status(c: _Clip, group: str, item: str) -> Unmeasured | None:
-    """The coverage line for a support that cannot be measured (no radius, no points), or None."""
+def _support_gap(c: _Clip, group: str) -> str | None:
+    """Why a support cannot be measured (no radius, no points), or None when it can."""
     if group in c.unsized:
-        return Unmeasured(f"{NAME}: skipped (no radius for support {group}: "
-                          f"{c.unsized[group]}): {item}")
-    if group not in c.samples.groups:
-        return Unmeasured(f"{NAME}: skipped (no points for group {group}): {item}")
-    return None
+        return f"no radius for support {group}: {c.unsized[group]}"
+    return f"no points for group {group}" if group not in c.samples.groups else None
 
 
 def _work(c: _Clip) -> _Work:
     w = _Work()
     name = c.clip.name
 
-    def n_a(why: str, item: str) -> None:
-        w.lines.append(f"{NAME}: not applicable ({why}): {item}")
+    def gap(rule: str, why: str, item: str, measured: bool = True) -> None:
+        w.gaps.append(Gap(rule, why, f"{name} {item}", measured))
 
-    if (line := _floor_status(c)) is not None:
-        w.lines.append(line)
+    if (why := _body_gap(c)) is not None:
+        gap(FLOOR, why, "floor", measured=False)
     else:
         w.floor = True
     # slide
     supports = c.spec.supports
     if not c.standing().any():
-        n_a("seated clip: it is seated at every sample", f"{name} slide")
+        gap(SLIDE, "seated clip: it is seated at every sample", "slide")
     elif not supports:
-        n_a("the rig names no supports", f"{name} slide")
+        gap(SLIDE, "the rig names no supports", "slide")
     else:
         for group in supports:
-            item = f"{name} slide {group}"
-            if (line := _support_status(c, group, item)) is not None:
-                w.lines.append(line)
+            if (why := _support_gap(c, group)) is not None:
+                gap(SLIDE, why, f"slide {group}", measured=False)
             elif not _pairs(_planted(c, group)[1]):
-                n_a("the support is never planted in two samples in a row", item)
+                gap(SLIDE, "the support is never planted in two samples in a row", f"slide {group}")
             else:
                 w.slides.append(group)
     # stand
     posture = c.clip.posture
     if posture is None:
-        w.lines.append(Unmeasured(f"{NAME}: skipped (the clip has no posture): {name} stand"))
+        gap(STAND, "the clip has no posture", "stand", measured=False)
     elif posture != "stand":
-        n_a(f"{posture} clip: only a standing body's supports bear its weight", f"{name} stand")
+        gap(STAND, f"{posture} clip: only a standing body's supports bear its weight", "stand")
     elif not supports:
-        w.lines.append(Unmeasured(f"{NAME}: skipped (the rig names no supports): {name} stand"))
+        gap(STAND, "the rig names no supports", "stand", measured=False)
     else:
         for group in supports:
-            item = f"{name} stand {group}"
-            if (line := _support_status(c, group, item)) is not None:
-                w.lines.append(line)
+            if (why := _support_gap(c, group)) is not None:
+                gap(STAND, why, f"stand {group}", measured=False)
             elif not _judged(c, group):
-                n_a("the support is inside a lift window at every sample", item)
+                gap(STAND, "the support is inside a lift window at every sample", f"stand {group}")
             else:
                 w.stands.append(group)
     # pop
     if not c.clip.loop:
-        n_a("no loop", f"{name} pop")
-    elif not c.samples.shells:
-        w.lines.append(Unmeasured(f"{NAME}: skipped (no body shells): {name} pop"))
-    elif c.base is None:
-        w.lines.append(Unmeasured(f"{NAME}: skipped (no radius to measure by): {name} pop"))
+        gap(POP, "no loop", "pop")
+    elif (why := _body_gap(c)) is not None:
+        gap(POP, why, "pop", measured=False)
     elif _loop_sample(c) == len(c.samples.times) - 1:
-        n_a("the loop starts at the last sample, so its seam has no jump", f"{name} pop")
+        gap(POP, "the loop starts at the last sample, so its seam has no jump", "pop")
     else:
         w.pop = True
     # props
     if not c.clip.props:
-        n_a("no props", f"{name} prop")
+        gap(PROP, "no props", "prop")
     for prop_id in c.clip.props:
         if _uses(c, prop_id):
             w.props.append(prop_id)
         else:
-            n_a("not used by a hold, target or tool", f"{name} prop {prop_id}")
+            gap(PROP, "not used by a hold, target or tool", f"prop {prop_id}")
     return w
 
 
@@ -496,7 +499,7 @@ def _floor_unit(c: _Clip) -> PlantUnit:
         sunk[s, 0, 1] = -_push(c, c.floor)
         cands.append(("under the floor",
                       _with(c.ctx, c.clip.name, shells={**c.samples.shells, part: sunk}), {s}))
-    return unit(item, cands)
+    return unit(item, cands, rule=FLOOR)
 
 
 def _slide_unit(c: _Clip, group: str) -> PlantUnit:
@@ -511,7 +514,7 @@ def _slide_unit(c: _Clip, group: str) -> PlantUnit:
         pts[s] += _offset(c, away, SLIDE_OF_EFFECTOR, c.radii[group])
         cands.append(("slides", _with(c.ctx, c.clip.name, groups={**c.samples.groups, group: pts}),
                       {s}))
-    return unit(f"{c.clip.name} slide {group}", cands)
+    return unit(f"{c.clip.name} slide {group}", cands, rule=SLIDE)
 
 
 def _stand_unit(c: _Clip, group: str) -> PlantUnit:
@@ -527,7 +530,7 @@ def _stand_unit(c: _Clip, group: str) -> PlantUnit:
             else CALIBRATION_FAIL * band
         cands.append(("hovers",
                       _with(c.ctx, c.clip.name, groups={**c.samples.groups, group: pts}), {s}))
-    return unit(f"{c.clip.name} stand {group}", cands)
+    return unit(f"{c.clip.name} stand {group}", cands, rule=STAND)
 
 
 def _pop_unit(c: _Clip) -> PlantUnit:
@@ -540,7 +543,7 @@ def _pop_unit(c: _Clip) -> PlantUnit:
     moved[last, 0] = moved[last, 0] + _offset(c, away, POP_OF_EFFECTOR, c.base)
     return unit(f"{c.clip.name} pop",
                 [("pops", _with(c.ctx, c.clip.name, shells={**c.samples.shells, part: moved}),
-                  {last})])
+                  {last})], rule=POP)
 
 
 def _unshown_instant(c: _Clip) -> float | None:
@@ -576,12 +579,47 @@ def _prop_unit(c: _Clip, prop_id: str) -> PlantUnit:
         clip = dataclasses.replace(c.clip, props={**c.clip.props, prop_id: prop})
         cands.append(("used while hidden",
                       dataclasses.replace(c.ctx, clips={**c.ctx.clips, clip.name: clip})))
-    return unit(f"{c.clip.name} prop {prop_id}", cands)
+    return unit(f"{c.clip.name} prop {prop_id}", cands, rule=PROP)
+
+
+def _still(c: _Clip) -> _Clip:
+    """A copy of the clip under a new name that holds its first sample throughout, with the body and
+    each support raised or lowered onto the floor. No floor, slide, stand or pop fault of the real
+    clip is left in it."""
+    def held(points: np.ndarray, low: float) -> np.ndarray:
+        first = np.array(points[:1])
+        first[..., 1] -= low
+        return np.repeat(first, len(c.samples.times), axis=0)
+
+    lowest = min((float(np.asarray(v)[0, :, 1].min()) for v in c.samples.shells.values()
+                  if np.asarray(v).shape[1]), default=0.0)
+    samples = dataclasses.replace(
+        c.samples, shells={k: held(v, lowest) for k, v in c.samples.shells.items()},
+        groups={k: held(v, float(np.min(np.asarray(v)[0, :, 1], initial=np.inf)))
+                for k, v in c.samples.groups.items()})
+    name = free_name(c.ctx.clips, c.clip.name)
+    ctx = with_clip_copy(c.ctx, c.clip, samples, name)
+    return dataclasses.replace(c, ctx=ctx, clip=ctx.clips[name], samples=ctx.samples[name])
+
+
+def _units(c: _Clip, w: _Work) -> Iterator[PlantUnit]:
+    """The unit of each measured item, with the same fault on a still copy of the clip as its dummy:
+    an allowed finding of the real clip then does not leave the rule untried."""
+    makes = [*([_floor_unit] if w.floor else []), *(partial(_slide_unit, group=g) for g in w.slides),
+             *(partial(_stand_unit, group=g) for g in w.stands), *([_pop_unit] if w.pop else []),
+             *(partial(_prop_unit, prop_id=p) for p in w.props)]
+    still = _still(c) if makes else c
+    for make in makes:
+        shown = next(iter(make(still).candidates), None)
+        yield dataclasses.replace(make(c), dummy=None if shown is None else dataclasses.replace(
+            shown, label=f"dummy, a still copy of the clip: {shown.label}"))
 
 
 class ClipHygiene:
     name = NAME
     kinds: frozenset[str] = frozenset()  # a clip check: it measures no piece's recipe
+    reads = "clips"
+    rules = (FLOOR, SLIDE, STAND, POP, PROP)
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
         units: list[PlantUnit] = []
@@ -591,13 +629,8 @@ class ClipHygiene:
             if isinstance(c, Unmeasured):
                 continue
             w = _work(c)
-            if w.floor:
-                units.append(_floor_unit(c))
-            units += [_slide_unit(c, g) for g in w.slides]
-            units += [_stand_unit(c, g) for g in w.stands]
-            if w.pop:
-                units.append(_pop_unit(c))
-            units += [_prop_unit(c, p) for p in w.props]
+            units += _units(c, w)
+            units += [gap.unit() for gap in w.gaps]
         return units
 
     def run(self, ctx: SceneCtx, only: Collection[str] | None = None,
@@ -609,7 +642,8 @@ class ClipHygiene:
         sights: dict[str, Sight | None] = {}
         for clip in ctx.clips.values():
             c = _prepare(ctx, clip, sights)
-            lines += [c] if isinstance(c, Unmeasured) else _work(c).lines
+            lines += [c] if isinstance(c, Unmeasured) else [
+                gap.line(NAME) for gap in _work(c).gaps]
         return list(dict.fromkeys(lines + self._floor_lines(ctx)))
 
     def _floor_lines(self, ctx: SceneCtx) -> list[str]:

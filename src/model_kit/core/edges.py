@@ -274,6 +274,34 @@ def sagittas(tris: np.ndarray, edges: EdgeSet) -> np.ndarray:
     return chord_sagitta(face_widths(tris, edges).min(axis=1), edges.turn_deg)
 
 
+def smooth_edges(edges: EdgeSet, crease_deg: float) -> np.ndarray:
+    """Per edge (E,), True when the edge stands for a curve: its turn is under the crease angle
+    (so it shades smooth) and over the rounding a float32 mesh carries (`rounding_band_deg` at
+    `float32_step`: under that the two faces are flat, as the diagonal of a flat quad is), and it
+    is not beside a sliver face (its band is capped, so its turn cannot be trusted). `detail`
+    judges these edges' sagittas and `_contact` reads them as the facets' own error."""
+    if len(edges) == 0:
+        return np.zeros(0, dtype=bool)
+    band, capped = rounding_band_deg(edges.points, edges, float32_step(edges.points), crease_deg)
+    return (edges.turn_deg < crease_deg) & (edges.turn_deg > band) & ~capped
+
+
+def face_sagittas(tris: np.ndarray, weld: float, crease_deg: float) -> np.ndarray:
+    """Per row of `tris` (N, 3, 3), the largest sagitta (`sagittas`) of the face's smooth edges
+    (`smooth_edges`), in the units of `tris`: how far the face may lie from the curve it stands
+    for. 0 for a face with no smooth edge (a flat face, or one bounded only by creases)."""
+    tris = np.asarray(tris, dtype=float).reshape(-1, 3, 3)
+    out = np.zeros(len(tris))
+    edges = interior_edges(tris, weld)
+    if len(edges) == 0:
+        return out
+    smooth = smooth_edges(edges, crease_deg)
+    gap = sagittas(tris, edges)[smooth]
+    for side in range(2):
+        np.maximum.at(out, edges.faces[smooth, side], gap)
+    return out
+
+
 def segments_for(radius: float, turn_deg: float, gap: float) -> int:
     """The fewest segments that cut a circular arc of `radius` through `turn_deg` degrees so that
     no joint's gap to the curve is over `gap`: `detail`'s inequality (`sagittas`) turned round.

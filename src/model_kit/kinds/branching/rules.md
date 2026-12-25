@@ -3,7 +3,10 @@
 A branching piece is a tree grown from cited rules and a seed, with a skeleton (each limb's
 axis and radii, each leaf's frame) kept beside its mesh. A check lists here only if its `kinds`
 names `branching`. Each heading below is the name of a check, with what it measures, its rules,
-the tolerance factors it uses and the plants that prove it can fail.
+the tolerance factors it uses and the plants that prove it can fail. Rules of one check that share an
+item are named apart: a plant of `limb-seat`, `floor-organic`, `skeleton-match` or `leaf-angle` counts
+only when the rule it was built for reports it. Every rule has a plant, or a `not
+applicable` line where the scene gives it nothing to judge; one with neither makes the run `partial`.
 
 A limb is one branch, twig or root. A leaf is one card with a node on its host limb and a blade.
 A card piece (`cards_of`) is the game-weight copy of a grown piece: its wood levels plus leaf cards,
@@ -48,9 +51,12 @@ Rules, per leaf (item `<pack>:<piece> leaf.<n>`):
 
 Plants, one unit each, built from the skeleton's points, not by calling the rules above (the
 leaf plant copies the petiole allowance on purpose):
-- On a piece with a seated limb, one limb with a grandparent (else the first limb with a parent)
-  is moved off its parent's axis, across the parent's tangent and away from the axis, by
-  `CALIBRATION_FAIL` x the parent's radius.
+- On every piece, one limb with a grandparent (else the first limb with a parent, else the first
+  limb) loses its parent and its `rooted` mark, so it floats.
+- That limb, when it has a parent, is moved off its parent's axis, across the parent's tangent and away from the axis, by
+  `CALIBRATION_FAIL` x the parent's radius. The axis rule and the base ring rule must each report it.
+- On a piece with a leaf, leaf 0 is moved whole, its node with it, off its host's axis by
+  `CALIBRATION_FAIL` x the host's radius. A second candidate moves it past the host's whole box.
 - On a piece with a leaf, leaf 0's blade base and blade are moved out along its petiole by
   `CALIBRATION_FAIL` x the host's radius, plus any shortfall of its base distance below its
   allowance. The plant clears the line whatever the start.
@@ -82,11 +88,22 @@ triangles alone:
 - Lift: the whole skeleton is lifted until the deepest rooted base sits `CALIBRATION_FAIL` x
   `tol` above the soil.
 - Sunk: the whole skeleton is sunk until that base sits at `CALIBRATION_FAIL` x its depth limit
-  below the soil. Lift and sunk share one item, the deepest rooted limb.
-- Sink leaf: the leaf whose node is lowest is sunk so its lowest vertex sits at
-  `-CALIBRATION_FAIL` x `tol`. A piece with no leaves sinks the free limb with the lowest point
-  (less radius) the same way; if the limb's seat part hides that point, a second candidate sinks
+  below the soil.
+- Given a parent: the deepest rooted limb is given a parent. Bent down: its last point is moved out
+  sideways, past the stub that may stand in the soil, and down to `CALIBRATION_FAIL` x `tol` below
+  it. These two, lift and sunk share one item, the deepest rooted limb.
+- Cut off, seat raised, tip raised: the first buried limb of a rooted one loses its parent, has its
+  first point raised to `CALIBRATION_FAIL` x the buried seat height, or has its last point raised
+  `CALIBRATION_FAIL` x `tol` above the soil.
+- Sink limb: the free limb with the lowest point (less radius) is sunk so that point sits at
+  `-CALIBRATION_FAIL` x `tol`; if the limb's seat part hides that point, a second candidate sinks
   the limb until its highest point (plus radius) sits there.
+- Sink leaf: the leaf whose node is lowest is sunk so its lowest vertex sits at
+  `-CALIBRATION_FAIL` x `tol`.
+
+A piece with no rooted, no buried or no free limb proves that kind's rules on a dummy: a small limb
+of the kind added beside the trunk, with the same fault. The free limb's unit has the dummy on
+every piece, as its last candidate.
 
 A card piece (`cards_of`, the game-weight copy of a grown tree) is judged on its limbs the same
 way, read from its skeleton. Its leaves are the triangles of its shipped `Cards_<shade>` part.
@@ -149,24 +166,31 @@ Rules, per part:
 - Every shipped triangle must match a triangle of the skeleton's part, and the reverse. Two
   triangles match when each corner of one lies within `tol` of a corner of the other, both ways,
   and their normals point the same way. A re-wired, flipped or zero-area triangle over the
-  right vertices fails.
+  right vertices fails. A shipped triangle whose corners match and whose normal does not is
+  reported by a rule of its own.
 - Every shipped vertex must lie within `tol` of a vertex of the skeleton's part, and the
   reverse, so a vertex missing from the shipped mesh fails.
 
 A branching piece with a skeleton but no geometry in the scene is not measured. It is listed
 in coverage, and the run is partial.
 
-Plant, one unit per grown piece: one shipped vertex is moved along +Y by `CALIBRATION_FAIL` x `tol`.
+Plants, on each grown piece: one shipped vertex is moved along +Y by `CALIBRATION_FAIL` x `tol`.
 The plant picks a vertex whose nearest other vertex of the skeleton's part lies over
 `PLANT_CLEAR_OF_TOL` (3.0) x `tol` away, so the move cannot land near another vertex. Every
 copy of that vertex in the part moves. If no vertex of the part stands that clear, a second
-candidate moves the part's first vertex along +Y by the part's bounding box diagonal.
+candidate moves the part's first vertex along +Y by the part's bounding box diagonal. Four rules
+must each report the fault: the shipped triangle, the skeleton's triangle, the extra vertex and the
+lost vertex. For the two that look for a hole in the shipped part, the last candidate moves the whole
+part past its own box, since a neighbour can fill the hole of one vertex. The other rules have a fault
+each: one shipped triangle with two corners swapped (its corners all match, so only its normal can
+tell; the last candidate gives a triangle no area instead), the first shipped triangle given twice
+(the count), and a copy of the part under a name the skeleton does not grow.
 
 A card piece (`cards_of`) is compared with the card copy the skeleton makes (`card_parts`: the
 wood levels and the `Cards_<shade>` part of leaf cards), not with the full tree's mesh. It
 needs a view, the style's crease angle, and `dials.cards` and `dials.leaves`; with one missing it
 is not measured, and coverage says which. The same rules apply, and the same plant moves one
-shipped vertex of the first part both meshes hold, and a second unit moves one of the first
+shipped vertex of the first part both meshes hold, and the same units move one of the first
 `Cards_<shade>` part, so the leaf cards are planted too.
 
 ## near-crease
@@ -192,7 +216,7 @@ every part but those of shape `cable` or `decal` and of the roles that draw no o
   the end to the next junction or the other end) is shorter than one arcminute at the piece's
   `view.nearest_m` (`EYE_RESOLUTION_ARCMIN`) is dropped and counted in a coverage line, and so is
   one whose stub lies wholly on a side the view lists as `hidden`. A piece with no `view` is
-  judged as before.
+  judged at every line end, however short or hidden its stub.
 
 A piece that declares `outlined: false` (with an `outlined_why`) is skipped with a
 not-applicable line: its shipping look draws no outline on it, so no line can dash or flip.
@@ -237,9 +261,11 @@ finely cut curve is, whatever the piece's size.
 
 A limb can turn sharply where it grew so; a tree is not a hose bent smooth. Where a bend's
 bands leave no room for an arc wider than the tube, the mesher does not round it (the arc would
-fold the wall) and keeps the skeleton's sharp crease. A crease whose band is shared with another
-bend may still fold its mitre's inner wall a little. The build does not refuse either, and adds
-no finding of its own: this check judges their edges like any other edge.
+fold the wall) and keeps the skeleton's sharp crease, unless the crease would show from the piece's
+view or lies in a trunk's root flare. Then the node that crowds the bend is dropped, so the arc has
+a longer band, as long as every point the limb grew through stays inside its wall. A crease whose
+band is shared with another bend may still fold its mitre's inner wall a little. The build does not
+refuse either, and adds no finding of its own: this check judges their edges like any other edge.
 
 Limit and source: `EYE_RESOLUTION_ARCMIN` (1.0), the minimum angle of resolution of normal sight
 (EyeWiki, https://eyewiki.aao.org/Visual_Acuity_Testing_in_Adults, secondary; a design call of
@@ -286,6 +312,11 @@ kit file it was grown from. A copy that differs fails, naming both hashes (item
 belong to another file. A rules file missing from the scene is `Unmeasured`, so the run is
 `partial`. A skeleton with no hashes (one saved before the bud grower, or a measured tree) is not applicable: a
 coverage line says so, and it never fails.
+
+Plants, one for each rule: the crown widened past the upper end of its range; the bare wood drawn in
+below the lower end; the leaves below the crown-base line removed (or all lifted over it); the lowest
+leaf moved under the lower end; and the skeleton's hash of each file changed. A range that starts at
+0 has nothing below it, and a line says so.
 
 Tolerance factor: `RANGE_PLANT_OVER` (1.1), used only by the plants. The ranges are the
 tolerance.

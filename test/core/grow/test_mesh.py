@@ -15,9 +15,12 @@ from model_kit.core.grow.mesh import (
     _lobed_rings,
     _lobes,
     _merge_collinear,
+    _rings,
     _round_bends,
+    _round_kinks,
     _seated_points,
     _share_room,
+    _without_crowding,
     crown_normals,
     grown_parts,
     leaf_lean,
@@ -25,6 +28,7 @@ from model_kit.core.grow.mesh import (
     leaf_tris,
     limb_tris,
     round_sides,
+    tube_sides,
     tube_tris,
 )
 from model_kit.core.grow.rules import KIT_RULES, load_rules
@@ -33,8 +37,18 @@ from model_kit.core.grow.shape import (
     LOBE_SPREAD,
     MERGE_OFFSET_OF_RADIUS,
     MERGE_RADIUS_STEP,
+    WELD_DECIMALS,
+    WELD_REACH,
 )
-from model_kit.core.grow.skeleton import CONE, DOME, Skeleton, limb_at, load_skeleton
+from model_kit.core.grow.skeleton import (
+    CONE,
+    DOME,
+    Skeleton,
+    arc_lengths,
+    limb_at,
+    load_skeleton,
+    unit,
+)
 from model_kit.core.sight import Sight
 from model_kit.core.tolerances import WELD_OF_PIECE_SIZE
 from model_kit.core.units import load_style
@@ -591,7 +605,7 @@ def test_a_known_over_gap_flare_is_never_returned(monkeypatch):
     wide = Sight(gap=lobes[0].height, crease_deg=CREASE)  # no step is longer than this
     monkeypatch.setattr(mesh_module, "_lobed_gaps", lambda *a, **k: (0.0, 10.0 * wide.gap))
     with pytest.raises(ManifestError, match=r"Tiny|trunk|flare"):
-        _lobed_rings(pts, radii, lobes, wide, "skeleton 'Tiny', limb trunk")
+        _lobed_rings(pts, radii, lambda p, r: lobes, wide, "skeleton 'Tiny', limb trunk")
 
 
 def test_a_step_of_the_radius_is_rounded_like_a_bend():
@@ -618,6 +632,21 @@ def test_a_straight_run_and_a_kink_that_cannot_show_are_left_alone():
 # --- a kink too tight for half of its bands -------------------------------------------
 
 FINE = Sight(gap=1e-4, crease_deg=CREASE)
+
+
+def one_pass(sk: Skeleton) -> tuple[np.ndarray, np.ndarray, set[int]]:
+    """(the axis, the tube's triangles, the creases that show) of limb 0 at FINE when every node
+    stays: one pass of `_round_kinks`, before `_round_bends` drops a node to make room."""
+    pts, radii = sk.limb_points(0), sk.limb_radii(0)
+    path, shown = _round_kinks(pts, radii, FINE, None, (), None)
+    return path[0], tube_tris(*path, tube_sides(float(radii.max()), FINE), CONE), shown
+
+
+def assert_quiet(sk: Skeleton) -> None:
+    """The finished limb is closed, faces outward and has no smooth edge over FINE's gap."""
+    tris = limb_tris(sk, 0, FINE)
+    assert geom.is_closed(tris) and geom.signed_volume(tris) > 0.0
+    assert smooth_gap(tris) <= FINE.gap * (1.0 + 1e-6)
 
 
 def short_band_limb(radius: float, kink_deg: float, band: float) -> Skeleton:
@@ -660,18 +689,22 @@ def test_a_kink_with_too_little_room_for_half_its_bands_is_rounded_quiet(radius,
 
 
 @pytest.mark.parametrize(("radius", "kink", "band"), CRAMPED)
-def test_a_kink_with_no_room_for_an_arc_wider_than_the_tube_stays_a_sharp_crease(radius, kink,
-                                                                                 band):
-    """No arc on these bands is wider than the tube, so rounding would fold its inner wall: the bend
-    is kept as the skeleton has it, a sharp crease (a limb can turn sharply). It builds, and detail
-    judges it like any other edge: this one turns under the crease angle, so detail reads its gap,
-    over what the eye resolves at this sight."""
+def test_a_kink_with_no_room_for_an_arc_wider_than_the_tube_is_given_room_where_it_shows(
+        radius, kink, band):
+    """No arc on these bands is wider than the tube, so rounding would fold its inner wall: with
+    every node kept, the bend is a sharp crease, and it turns under the crease angle, so detail
+    reads its gap, over what the eye resolves at this sight. So the joint that crowds it is dropped,
+    and the limb is rounded quiet. From where the crease does not show, it stays (a limb can turn
+    sharply)."""
     assert band < radius * np.tan(np.radians(kink) / 2.0)
     sk = short_band_limb(radius, kink, band)
     pts, radii = sk.limb_points(0), sk.limb_radii(0)
-    axis, _ = _round_bends(pts, radii, FINE)
+    axis, tris, shown = one_pass(sk)
     assert any(np.array_equal(q, pts[1]) for q in axis)  # the node itself is a ring: no arc
-    assert smooth_gap(limb_tris(sk, 0, FINE)) > FINE.gap
+    assert smooth_gap(tris) > FINE.gap and 1 in shown
+    assert_quiet(sk)
+    far = Sight(gap=smooth_gap(tris) * 1.5, crease_deg=CREASE)
+    assert any(np.array_equal(q, pts[1]) for q in _round_bends(pts, radii, far)[0])
 
 
 def two_bends_on_a_short_band() -> Skeleton:
@@ -690,18 +723,18 @@ def two_bends_on_a_short_band() -> Skeleton:
 
 
 def test_two_bends_that_crowd_one_band_build_with_the_sharper_one_a_crease():
-    """The bend that cannot be rounded stays a sharp crease, and its neighbour, given the room
-    back, is rounded. Detail reads the tube as it is: the crease turns the wall by more than the
+    """With every node kept, the bend that cannot be rounded stays a sharp crease, and its
+    neighbour, given the room back, is rounded. Detail reads the tube as it is: the crease turns the wall by more than the
     crease angle on its sharp side (a drawn line), its flanks turn less and show a gap at this near
-    sight, and every edge over the gap touches the crease's own ring."""
+    sight, and every edge over the gap touches the crease's own ring. The finished limb drops the
+    neighbour, and shows nothing."""
     sk = two_bends_on_a_short_band()
     pts, radii = sk.limb_points(0), sk.limb_radii(0)
     least = 0.04 * (np.tan(np.radians(20.0)) + np.tan(np.radians(3.0)))
     assert np.linalg.norm(pts[2] - pts[1]) < least
-    axis, _ = _round_bends(pts, radii, FINE)
+    axis, tris, _ = one_pass(sk)
     assert any(np.array_equal(q, pts[1]) for q in axis)  # the 40 degree bend is the skeleton's
     assert not any(np.array_equal(q, pts[2]) for q in axis)  # the 6 degree one was rounded
-    tris = limb_tris(sk, 0, FINE)
     found = edges.interior_edges(tris, 1e-9)
     ends = found.points[found.v]
     on_crease = np.all(np.abs(np.linalg.norm(ends - pts[1], axis=2) - radii[1]) < 1e-9, axis=1)
@@ -709,6 +742,7 @@ def test_two_bends_that_crowd_one_band_build_with_the_sharper_one_a_crease():
     touches = np.any(np.abs(np.linalg.norm(ends - pts[1], axis=2) - radii[1]) < 1e-9, axis=1)
     over = (found.turn_deg < CREASE) & (edges.sagittas(tris, found) > FINE.gap)
     assert over.any() and touches[over].all()
+    assert_quiet(sk)
 
 
 def crowded_pair(radius: float, bend_deg: float) -> tuple[Skeleton, float]:
@@ -733,21 +767,138 @@ def crowded_pair(radius: float, bend_deg: float) -> tuple[Skeleton, float]:
 def test_of_two_bends_that_crowd_one_band_only_one_is_a_crease(radius, bend):
     """Both arcs fold when they share the band, but with one bend kept the other's arc fits. So
     exactly one is the skeleton's crease, and the other is rounded quiet: every smooth edge over
-    the gap, under detail's own sagittas, touches the crease's ring."""
+    the gap, under detail's own sagittas, touches the crease's ring. That holds while every node
+    stays. The finished 60 degree limb shows nothing; two right angles this close leave no node that
+    can go with the limb's points still inside its wall, so that limb keeps its crease."""
     sk, band = crowded_pair(radius, bend)
     half = np.radians(bend) / 2.0
     assert radius * (np.tan(half) + np.sin(half)) < band < 2.0 * radius * np.tan(half)
-    pts, radii = sk.limb_points(0), sk.limb_radii(0)
-    axis, _ = _round_bends(pts, radii, FINE)
+    pts = sk.limb_points(0)
+    axis, tris, _ = one_pass(sk)
     kept = [k for k in (1, 2) if any(np.array_equal(q, pts[k]) for q in axis)]
     assert len(kept) == 1
     crease = kept[0]
-    tris = limb_tris(sk, 0, FINE)
     found = edges.interior_edges(tris, 1e-9)
     ends = found.points[found.v]
     touches = np.any(np.abs(np.linalg.norm(ends - pts[crease], axis=2) - radius) < 1e-9, axis=1)
     over = (found.turn_deg < CREASE) & (edges.sagittas(tris, found) > FINE.gap)
     assert touches[over].all()
+    if bend == 60.0:
+        assert_quiet(sk)
+    else:
+        kept_axis = _round_bends(pts, sk.limb_radii(0), FINE)[0]
+        assert any(np.array_equal(q, pts[crease]) for q in kept_axis)
+
+
+@pytest.mark.parametrize(("radius", "kink", "stub"), [(0.045, 37.7, 0.006), (0.02, 31.0, 0.001)])
+def test_a_bend_into_a_stub_at_the_tip_is_straightened(radius, kink, stub):
+    """A limb cut short just past a bend ends in a stub shorter than its radius. The tip stays where
+    it is, so the bend's own node goes."""
+    d = np.array([np.sin(np.radians(kink)), np.cos(np.radians(kink)), 0.0])
+    top = np.array([0.0, 0.3, 0.0])
+    pts = np.array([[0.0, 0.0, 0.0], top, top + stub * d])
+    sk = v2_skeleton([Limb("trunk", 0, -1, 0.0, pts, np.full(3, radius), tip=CONE, rooted=True)])
+    assert one_pass(sk)[2] == {1}
+    assert np.array_equal(_round_bends(pts, np.full(3, radius), FINE)[0], pts[[0, 2]])
+    assert_quiet(sk)
+
+
+def test_a_node_is_not_dropped_when_the_limb_would_leave_its_own_points():
+    """Dropping the corner of a wide turn would carry the wall off the point a child stands on, so
+    the corner stays."""
+    pts = np.array([[0.0, 0.0, 0.0], [0.0, 0.1, 0.0], [0.1, 0.1, 0.0], [0.1, 0.2, 0.0]])
+    thin, thick = np.full(4, 0.01), np.full(4, 0.08)
+    assert _without_crowding(pts, thick, {1}, pts, ()) is not None
+    assert _without_crowding(pts, np.full(4, 0.06), {1}, pts, ()) is None
+    assert _without_crowding(pts, thin, {1}, pts, ()) is None  # nothing crowds this one
+
+
+# --- the trunks of grown trees that could not be meshed -------------------------------------
+
+def rooted_trunk(turns_deg, bands, radii) -> Skeleton:
+    """A buds-v2 trunk of straight `bands`, turning by each of `turns_deg` in its own plane at the
+    node between two of them, with three buried roots at its first node."""
+    lean = np.radians(np.concatenate([[0.0], np.cumsum(turns_deg)]))
+    steps = np.stack([np.sin(lean), np.cos(lean), np.zeros(len(lean))], axis=1)
+    pts = np.concatenate([np.zeros((1, 3)), np.cumsum(steps * np.array(bands)[:, None], axis=0)])
+    trunk = Limb("trunk", 0, -1, 0.0, pts, np.array(radii), tip=CONE, rooted=True)
+    t = bands[0] / sum(bands)
+    return v2_skeleton([trunk] + [
+        Limb(f"root.{k}", 0, 0, t, line(pts[1], (np.cos(az), -ROOT_DROP, np.sin(az)), 0.3),
+             np.linspace(0.5 * radii[0], 0.009, 5), buried=True)
+        for k, az in enumerate(np.radians((17.0, 140.0, 250.0)))])
+
+
+def welded_faces(tris: np.ndarray) -> int:
+    """How many triangles lose a corner when the pack welds corners equal to WELD_DECIMALS."""
+    w = np.round(tris, WELD_DECIMALS)
+    same = [(w[:, a] == w[:, b]).all(axis=1) for a, b in ((0, 1), (1, 2), (0, 2))]
+    return int((same[0] | same[1] | same[2]).sum())
+
+
+# (the turn at each node, the bands, the radii, the seen floor), after grown trunks
+TRUNKS = {
+    # a sharp bend inside the flare, on bands shorter than the arc that clears the lobes needs
+    "sweetgum, bend in the flare": (
+        (0.0, 38.0, 5.4, 4.6), (0.0387, 0.0190, 0.0200, 0.0199, 0.9),
+        (0.0773, 0.0773, 0.0773, 0.0550, 0.0550, 0.02), 5.82e-4),
+    "sweetgum, wider bend in the flare": (
+        (0.0, 38.9, 5.8, 4.9), (0.0421, 0.0208, 0.0217, 0.0218, 0.9),
+        (0.0842, 0.0842, 0.0842, 0.0640, 0.0640, 0.02), 5.82e-4),
+    # the same above the flare: the band fits the bend's arc, but not with its neighbour's
+    "redbud, bend above the flare": (
+        (0.0, 7.4, 2.8, 0.0, 40.8, 4.4),
+        (0.0292, 0.0177, 0.0187, 0.2420, 0.0186, 0.0179, 0.9),
+        (0.0583, 0.0583, 0.0583, 0.0516, 0.0461, 0.0411, 0.0309, 0.01), 7.27e-4),
+    # a node that turns by millionths of a radian between two steps of the radius that are rounded
+    "redbud, sliver band": (
+        (0.0, 8.0, 0.087, 0.00345, 5.87), (0.0316, 0.0177, 0.2598, 0.01855336, 0.01855336, 0.9),
+        (0.0632, 0.0632, 0.0632, 0.0505, 0.0411, 0.0304, 0.03), 7.27e-4),
+    "redbud, another sliver band": (
+        (0.0, 7.0, 0.0341, 0.003, 6.1), (0.0315, 0.0179, 0.2616, 0.01868972, 0.01868972, 0.9),
+        (0.0631, 0.0631, 0.0631, 0.0496, 0.0421, 0.0327, 0.03), 7.27e-4),
+}
+
+
+@pytest.mark.parametrize("name", sorted(TRUNKS))
+def test_a_grown_trunk_meshes_quiet_and_whole(name):
+    """Each of these stopped the build: the flare still showed a gap however many rings it had, or
+    two rings lay so close that their corners welded and a face lost its area."""
+    turns, bands, radii, gap = TRUNKS[name]
+    sight = Sight(gap=gap, crease_deg=CREASE)
+    tris = limb_tris(rooted_trunk(turns, bands, radii), 0, sight)
+    assert np.isfinite(tris).all() and geom.is_closed(tris)
+    assert geom.signed_volume(tris) > 0.0
+    assert welded_faces(tris) == 0
+    assert smooth_gap(tris) <= gap * (1.0 + 1e-6)
+
+
+@pytest.mark.parametrize("name", [n for n in sorted(TRUNKS) if "sliver" in n])
+def test_no_two_rings_are_close_enough_to_weld(name):
+    """A node that turns by millionths of a radian keeps its neighbours' arcs that far off, times
+    the radius. Whether the corners of two rings so close weld is chance, so the band between them
+    is no band: they are one ring."""
+    turns, bands, radii, gap = TRUNKS[name]
+    sk = rooted_trunk(turns, bands, radii)
+    pts, _ = _round_bends(sk.limb_points(0), sk.limb_radii(0), Sight(gap=gap, crease_deg=CREASE))
+    assert np.linalg.norm(np.diff(pts, axis=0), axis=1).min() > WELD_REACH
+
+
+@pytest.mark.parametrize("name", [n for n in sorted(TRUNKS) if "in the flare" in n])
+def test_no_ring_of_a_bent_flare_crosses_its_neighbour(name):
+    """The arc clears the lobes and the rings are evenly spaced, so every corner of a ring lies
+    ahead of the same corner of the ring before it."""
+    turns, bands, radii, gap = TRUNKS[name]
+    sk = rooted_trunk(turns, bands, radii)
+    roots = [int(c) for c in np.flatnonzero(sk.buried)]
+    pts, r, sides, lobes = _lobed_rings(
+        sk.limb_points(0), sk.limb_radii(0), lambda p, q: _lobes(sk, p, q, roots),
+        Sight(gap=gap, crease_deg=CREASE), "trunk")
+    rings, tans, *_ = _rings(pts, r, sides, lobes)
+    top = max(lobe.seat_s + lobe.height for lobe in lobes)
+    for i in np.flatnonzero(arc_lengths(pts)[:-1] < top):
+        ahead = (rings[i + 1] - rings[i]) @ unit(tans[i] + tans[i + 1])
+        assert ahead.min() > 0.0, f"ring {i + 1} crosses ring {i}"
 
 
 def test_the_bands_are_shared_first_by_what_keeps_each_arc_from_folding():

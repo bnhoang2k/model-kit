@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from bake_fixtures import make_scene, read_exr, write_stage
+from run_limits import HANG
 from test_bake_layers import SLAB_ONLY, SUN, face_texels
 
 from model_kit import bake, compare
@@ -65,7 +66,7 @@ def baked(tmp_path_factory) -> tuple[Path, dict]:
     bar = make_scene(tmp_path_factory.mktemp("units"), "box_on_slab")
     stage = write_stage(bar / "stage.json", "box_on_slab", live=[*SLAB_ONLY, "doll"],
                         layers=["sun"], lights=SUN, mode="full", texels_per_m=32)
-    out = bake.run_bake(bake.plan_bake(bar / "scene", stage), replace=True, timeout=300)
+    out = bake.run_bake(bake.plan_bake(bar / "scene", stage), replace=True, timeout=HANG)
     return out, json.loads((out / "bake.json").read_text())
 
 

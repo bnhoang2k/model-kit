@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 
 from model_kit.core import gate
-from model_kit.core.checks.overlap import Overlap
+from model_kit.core.checks.overlap import REVERSED, Overlap
 from model_kit.core.errors import BlindCheck, ManifestError
 from model_kit.core.geom import is_closed
 from model_kit.core.manifest import Clip, ClipHold, FloorGear, Pack, Placement, Prop, Ref, load_pack
@@ -36,7 +36,7 @@ from model_kit.core.tolerances import (
 from model_kit.core.units import Style
 
 from ..shapes import box
-from .piece_scenes import TOUCH, chosen, tried_and_caught
+from .piece_scenes import TOUCH, caught, chosen, tried_and_caught
 from .sight_scenes import view_json
 
 RADIUS = 0.0586
@@ -284,7 +284,7 @@ def test_the_check_is_registered_and_is_not_a_piece_check():
 def test_a_clean_scene_passes_every_kind_and_every_plant_is_caught():
     ctx = make_ctx()
     assert findings(ctx) == []
-    assert plants_caught(Overlap(), ctx) == ["A", "B", "C", "D"]
+    assert plants_caught(Overlap(), ctx) == list(Overlap.rules)
     assert Overlap().coverage(ctx) == []
     assert run_gate([Overlap()], ctx, None).status == "passed"
 
@@ -651,6 +651,38 @@ def test_an_open_container_part_is_unmeasured():
     assert isinstance(next(x for x in lines if "open part" in x), Unmeasured)
 
 
+def test_a_skip_is_told_apart_by_its_typed_reason_not_by_its_text():
+    """An open shell whose name holds the text of another reason. Coverage prints the skips about
+    pieces only, so the shell must not come out as one of them."""
+    from model_kit.core.checks import coverage, overlap
+
+    ctx = make_ctx()
+    clip = ctx.clips["play"]
+    c = overlap.prepare_clip(ctx, clip)
+    assert not isinstance(c, overlap.Skipped)
+    reason = overlap.SkipReason
+    odd = dataclasses.replace(c, insts=[], skips=[
+        overlap.Skip(reason.OPEN_SHELL, "rig:body (open part"),
+        overlap.Skip(reason.NO_GEOMETRY, "kit:Gone")])
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(coverage, "prepare_clip", lambda *_: odd)
+        assert coverage.unheld_contacts(ctx, clip).lines == [
+            "coverage: skipped (no geometry): kit:Gone"]
+
+
+def test_an_unreadable_body_gives_the_reason_itself():
+    from model_kit.core.checks import overlap
+
+    ctx = make_ctx()
+    clip = ctx.clips["play"]
+    bare = dataclasses.replace(ctx, samples={})
+    assert overlap.body_unreadable(bare, clip) is overlap.SkipReason.NO_SAMPLES
+    assert overlap.body_unreadable(ctx, clip) is None
+    with pytest.raises(overlap.Unmeasurable, match="^no samples$"):
+        overlap.body_contacts(bare, clip)
+    assert Overlap().coverage(bare) == ["overlap: skipped (no samples): play"]
+
+
 def test_a_part_split_at_a_seam_is_closed_after_the_weld():
     # glTF splits a vertex at a UV seam; after the float32 round trip the two copies differ by
     # a hair. Topology welds them, so this part is closed here too and never unmeasured.
@@ -695,7 +727,7 @@ def test_a_skin_no_plant_can_beat_stops_the_gate(monkeypatch):
     monkeypatch.setattr(overlap, "SKIN_OF_EFFECTOR", 1e6)  # a budget no plant reaches
     ctx = make_ctx()
     units = Overlap().plants(ctx)
-    assert [u.item.split(" ")[1] for u in units] == list("ABCD")
+    assert [u.item.split(" ")[1] for u in units] == list("ABCDD")
     assert not any(u.not_applicable for u in units)  # every kind is judged: none is dropped
     with pytest.raises(BlindCheck):
         run_gate([Overlap()], ctx, None)
@@ -731,6 +763,33 @@ def test_the_units_are_tried_and_caught_on_two_pieces():
     from ..bodies.humanoid import humanoid_scene
     assert {i.split(" ")[1] for i in tried_and_caught(Overlap(), make_ctx())} == set("ABCD")
     assert tried_and_caught(Overlap(), humanoid_scene())
+
+
+def thin_rod():
+    """The scene with a rod thinner than the skin: nothing can sink deep enough into it."""
+    ctx = make_ctx()
+    thin = ROD * np.array([0.05, 0.05, 1.0])
+    return dataclasses.replace(ctx, pieces={**ctx.pieces, "kit:Rod": PieceGeom("Rod", {"shaft": thin})})
+
+
+def test_a_carried_part_too_thin_to_sink_into_is_shown_by_a_box_that_moves_with_it():
+    """A stick is often thinner than twice the skin, and that is no fault of the clip."""
+    ctx = thin_rod()
+    (unit,) = [u for u in Overlap().plants(ctx) if u.rule == REVERSED]
+    assert unit.candidates and not any(caught(Overlap(), p) for p in unit.candidates)
+    assert caught(Overlap(), unit.dummy)
+    verdict = run_gate([Overlap()], ctx, None)
+    assert verdict.status == "passed"
+    assert any("proved on a dummy" in line and "(D reversed rule)" in line
+               for line in verdict.coverage)
+
+
+def test_each_way_round_of_d_is_its_own_rule():
+    """The rod in the block, and a corner of the block in the rod."""
+    assert {f.rule for f in findings(scene_d(CALIBRATION_FAIL * SKIN))} == {"D"}
+    (unit,) = [u for u in Overlap().plants(make_ctx()) if u.rule == REVERSED]
+    deepest = unit.candidates[-1]
+    assert REVERSED in {f.rule for f in findings(deepest.ctx) if f.item == unit.item}
 
 
 def test_a_unit_holds_its_item_at_the_first_middle_and_last_sample():

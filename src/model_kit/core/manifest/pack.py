@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ from .fields import (
     _built,
     _choice,
     _fields,
+    _given_why,
     _list,
     _name,
     _names,
@@ -41,20 +43,29 @@ from .records import (
     SHAPES,
     SIDES,
     SIZE_CLASSES,
+    SPOT_FIELDS,
+    Anisotropy,
+    ClearCoat,
     Connector,
     End,
     Frame,
     Hold,
     KeepOff,
     Listed,
+    Material,
     Mount,
     Pack,
     Part,
+    Pattern,
     Piece,
+    PieceLight,
     Recipe,
     Seat,
+    Sheen,
+    Specular,
     Use,
     View,
+    light_kind_problem,
 )
 from .rig import _rig
 
@@ -64,7 +75,7 @@ def load_pack(path: Path, style: Style) -> Pack:
     path = Path(path)
     at = _At(path)
     raw = _fields(at, _read_json(path, "pack"), ("pack", "units_per_metre", "pieces"),
-                  ("spacing",))
+                  ("spacing", "materials"))
     name = _name(at.key("pack"), raw["pack"])
     if name == RIG_PACK:
         at.key("pack").fail(f"{RIG_PACK!r} is reserved for bone refs")
@@ -80,9 +91,31 @@ def load_pack(path: Path, style: Style) -> Pack:
     }
     _check_camera(at, pieces, style)
     _check_cards(at, pieces)
+    materials = _materials(at.key("materials"), raw["materials"]) if "materials" in raw else {}
+    _check_materials(at, pieces, materials)
     spacing = raw.get("spacing")
-    return Pack(name=name, units_per_metre=units, pieces=pieces,
+    return Pack(name=name, units_per_metre=units, pieces=pieces, materials=materials,
                 spacing=None if spacing is None else _positive(at.key("spacing"), spacing))
+
+
+def load_materials(path: Path) -> dict[str, Material]:
+    """Read a file `{"materials": {...}}` of named materials, as `load_pack` reads them."""
+    path = Path(path)
+    at = _At(path)
+    raw = _fields(at, _read_json(path, "materials"), ("materials",))
+    return _materials(at.key("materials"), raw["materials"])
+
+
+def _check_materials(at: _At, pieces: dict[str, Piece], materials: dict[str, Material]) -> None:
+    """Every material a part names is in the pack's table. Each refusal names the part."""
+    for name, piece in pieces.items():
+        for i, part in enumerate(piece.parts):
+            for j, used in enumerate(part.materials):
+                if used not in materials:
+                    here = at.key("pieces").key(name).key("parts").index(i).key("materials")
+                    here.index(j).fail(
+                        f"part {part.name!r} names material {used!r}, which this pack's "
+                        f"materials lack: {sorted(materials)}")
 
 
 def _check_cards(at: _At, pieces: dict[str, Piece]) -> None:
@@ -144,7 +177,8 @@ _PIECE_FIELDS = ("frame", "recipe", "listed", "parts", "uses", "holds", "seats",
 
 def _piece(at: _At, name: str, raw: Any) -> Piece:
     _fields(at, raw, _PIECE_FIELDS,
-            ("rig", "connectors", "keep_off", "view", "outlined", "outlined_why", "cards_of"))
+            ("rig", "connectors", "keep_off", "view", "outlined", "outlined_why", "cards_of",
+             "lights"))
     f = _fields(at.key("frame"), raw["frame"], ("axes", "origin"))
     frame = Frame(_choice(at.key("frame.axes"), f["axes"], FRAME_AXES),
                   _text(at.key("frame.origin"), f["origin"]))
@@ -208,6 +242,10 @@ def _piece(at: _At, name: str, raw: Any) -> Piece:
                      for i, v in enumerate(_list(at.key("keep_off"), raw.get("keep_off", []))))
     _unique(at.key("keep_off"), [k.id for k in keep_off], "keep-off ids")
 
+    lights = tuple(_piece_light(at.key("lights").index(i), v, set(part_names))
+                   for i, v in enumerate(_list(at.key("lights"), raw.get("lights", []))))
+    _unique(at.key("lights"), [x.id for x in lights], "light ids")
+
     view = _view(at.key("view"), raw["view"]) if "view" in raw else None
     outlined, outlined_why = _outlined(at, raw)
 
@@ -224,6 +262,7 @@ def _piece(at: _At, name: str, raw: Any) -> Piece:
         size_class=_choice(at.key("size_class"), raw["size_class"], SIZE_CLASSES),
         measured=dict(measured), rig=rig, connectors=connectors, keep_off=keep_off,
         view=view, outlined=outlined, outlined_why=outlined_why, cards_of=cards_of,
+        lights=lights,
     )
 
 
@@ -267,11 +306,60 @@ def _listed(at: _At, raw: Any) -> Listed:
     )
 
 
+def _materials(at: _At, raw: Any) -> dict[str, Material]:
+    return {_name(at, key): _material(at.key(key), key, value)
+            for key, value in _obj(at, raw).items()}
+
+
+def _material(at: _At, name: str, raw: Any) -> Material:
+    """One material. This reads its fields; each record checks its own rules when it is built."""
+    _fields(at, raw, ("base", "metal", "roughness", "why"),
+            ("clear_coat", "sheen", "anisotropy", "transmission", "ior", "specular", "pattern",
+             "law"))
+    return _built(at, lambda: Material(
+        name=name, base=_vec(at.key("base"), raw["base"], 3),
+        metal=_num(at.key("metal"), raw["metal"]),
+        roughness=_num(at.key("roughness"), raw["roughness"]), why=raw["why"],
+        clear_coat=_layer(at, raw, "clear_coat", ClearCoat, amount=_num, roughness=_num),
+        sheen=_layer(at, raw, "sheen", Sheen, color=_vec3, roughness=_num),
+        anisotropy=_layer(at, raw, "anisotropy", Anisotropy, strength=_num, rotation_deg=_num),
+        transmission=_num(at.key("transmission"), raw["transmission"])
+        if "transmission" in raw else None,
+        ior=_num(at.key("ior"), raw["ior"]) if "ior" in raw else None,
+        specular=_layer(at, raw, "specular", Specular, amount=_num, color=_vec3),
+        pattern=_pattern(at.key("pattern"), raw["pattern"]) if "pattern" in raw else None,
+        law=_text(at.key("law"), raw["law"]) if "law" in raw else "",
+    ))
+
+
+def _vec3(at: _At, raw: Any) -> tuple[float, ...]:
+    return _vec(at, raw, 3)
+
+
+def _layer(at: _At, raw: dict, name: str, record: Callable, **readers: Callable) -> Any:
+    """A material's optional nested record `name`, whose fields are all needed and are read by
+    `readers`, or None when the material has none."""
+    if name not in raw:
+        return None
+    here = at.key(name)
+    layer = _fields(here, raw[name], tuple(readers))
+    return _built(here, lambda: record(**{
+        key: read(here.key(key), layer[key]) for key, read in readers.items()}))
+
+
+def _pattern(at: _At, raw: Any) -> Pattern:
+    _fields(at, raw, ("name", "tile_m", "px_per_m"), ("params",))
+    return _built(at, lambda: Pattern(
+        name=raw["name"], tile_m=_vec(at.key("tile_m"), raw["tile_m"], 2),
+        px_per_m=_num(at.key("px_per_m"), raw["px_per_m"]),
+        params=dict(_obj(at.key("params"), raw.get("params", {})))))
+
+
 def _part_raw(at: _At, raw: Any, listed_ids: set[str]) -> dict:
     if isinstance(raw, dict) and ("bones" in raw or "bind" in raw):
         at.fail("a part's bones and bind mode live in the piece's rig.bind")
     _fields(at, raw, ("name", "listed", "shape", "on", "group", "role"),
-            ("form", "fastener", "retains", "rests_on"))
+            ("form", "fastener", "retains", "rests_on", "materials"))
     listed = _name(at.key("listed"), raw["listed"])
     if listed not in listed_ids:
         at.key("listed").fail(f"names no listed row: {listed!r}")
@@ -292,6 +380,7 @@ def _part_raw(at: _At, raw: Any, listed_ids: set[str]) -> dict:
         "fastener": fastener,
         "retains": retains,
         "rests_on": rests_on,
+        "materials": _names(at.key("materials"), raw["materials"]) if "materials" in raw else (),
     }
     return part
 
@@ -362,6 +451,34 @@ def _mount(at: _At, raw: Any, part_names: set[str]) -> Mount:
         takes=_text(at.key("takes"), raw["takes"]),
         fits=None if fits is None else _names(at.key("fits"), fits), part=part,
     )
+
+
+def _piece_light(at: _At, raw: Any, part_names: set[str]) -> PieceLight:
+    # Read `kind` first, so the field list can follow it.
+    if "kind" not in _obj(at, raw):
+        at.fail("missing field 'kind'")
+    kind = raw["kind"]
+    if why := light_kind_problem(kind):
+        at.key("kind").fail(why)
+    _fields(at, raw, ("id", "kind", "point", "part", "why") + (SPOT_FIELDS if kind == "spot" else ()),
+            ("glow", "radius"))
+    part = _name(at.key("part"), raw["part"])
+    if part not in part_names:
+        at.key("part").fail(f"names no part of this piece: {part!r}")
+    glow_at = at.key("glow")
+    glow = tuple(_name(glow_at.index(i), g)
+                 for i, g in enumerate(_list(glow_at, raw.get("glow", []))))
+    for i, g in enumerate(glow):
+        if g not in part_names:
+            glow_at.index(i).fail(f"names no part of this piece: {g!r}")
+
+    def optional(key: str, read: Callable = _num) -> Any:
+        return read(at.key(key), raw[key]) if key in raw else None
+
+    return _built(at, lambda: PieceLight(
+        id=raw["id"], kind=kind, point=_vec3(at.key("point"), raw["point"]), part=part,
+        glow=glow, why=raw["why"], axis=optional("axis", _vec3), cone_deg=optional("cone_deg"),
+        blend=optional("blend"), radius=optional("radius")))
 
 
 def _connector(at: _At, raw: Any, shapes: dict[str, str], mount_ids: set[str],
@@ -454,5 +571,6 @@ def _outlined(at: _At, raw: dict) -> tuple[bool, str]:
 
 def _keep_off(at: _At, raw: Any) -> KeepOff:
     _fields(at, raw, ("id", "point", "radius"), ("why",))
-    return KeepOff(id=_name(at.key("id"), raw["id"]), point=_vec(at.key("point"), raw["point"], 3),
-                   radius=_positive(at.key("radius"), raw["radius"]), why=_why(at, raw))
+    return _built(at, lambda: KeepOff(
+        id=raw["id"], point=_vec(at.key("point"), raw["point"], 3),
+        radius=_num(at.key("radius"), raw["radius"]), why=_given_why(at, raw)))

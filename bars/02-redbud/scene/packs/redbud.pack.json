@@ -17,31 +17,31 @@
           "id": "trunk_roots",
           "text": "Trunk and Roots: trunk: the continuation chain from the seedling: at each fork it runs on through the thickest child; structural roots at the trunk base: 5, flaring into the soil",
           "source": "redbud.rules.json: trunk.chain, roots.flares",
-          "min_thickness": 0.0017854640520828591
+          "min_thickness": 0.0017854176432457254
         },
         {
           "id": "leaders",
           "text": "Leaders: leaders: chains seated on the trunk chain; a low fork gives several stems",
           "source": "redbud.rules.json: leaders.chain",
-          "min_thickness": 0.0017854640520828591
+          "min_thickness": 0.0017854176432457254
         },
         {
           "id": "branches",
           "text": "Branches: branches: chains seated on a leader",
           "source": "redbud.rules.json: branches.chain",
-          "min_thickness": 0.0017854640520828591
+          "min_thickness": 0.0017854176432457254
         },
         {
           "id": "twigs",
           "text": "Twigs: twigs: chains seated on a branch; slender and zigzag, from the relay of a side bud each year",
           "source": "redbud.rules.json: twigs.chain",
-          "min_thickness": 0.0017854640520828591
+          "min_thickness": 0.0017854176432457254
         },
         {
           "id": "shoots",
           "text": "Shoots: shoots: every chain of a higher order: the youngest shoots, which carry most leaves",
           "source": "redbud.rules.json: shoots.chain",
-          "min_thickness": 0.0017854640520828591
+          "min_thickness": 0.0017854176432457254
         },
         {
           "id": "leaves_leaf",
@@ -113,17 +113,17 @@
         ],
         "snap": "free",
         "foot": {
-          "w": 3.5068,
-          "d": 2.9367
+          "w": 3.5131,
+          "d": 2.8844
         },
         "bounds": {
-          "X0": -1.6841,
-          "X1": 1.8227,
-          "Z0": -1.5326,
-          "Z1": 1.4041
+          "X0": -1.685,
+          "X1": 1.8281,
+          "Z0": -1.5457,
+          "Z1": 1.3387
         },
         "heights": {
-          "top": 2.5019
+          "top": 2.5015
         },
         "surfaces": [],
         "slots": [
@@ -131,7 +131,7 @@
           "Leaf",
           "Twig"
         ],
-        "tris": 349392,
+        "tris": 305232,
         "export": {
           "position_bits": 14
         }
@@ -157,31 +157,31 @@
           "id": "trunk_roots",
           "text": "Trunk and Roots: trunk: the continuation chain from the seedling: at each fork it runs on through the thickest child; structural roots at the trunk base: 5, flaring into the soil; lite leaf thinning and outline: keep every 2nd leaf of a shoot, with the same area per shoot; a six-point heart with no petiole",
           "source": "redbud.rules.json: trunk.chain, roots.flares, lite.leaves",
-          "min_thickness": 0.0017775004808540616
+          "min_thickness": 0.0017784717639080497
         },
         {
           "id": "leaders",
           "text": "Leaders: leaders: chains seated on the trunk chain; a low fork gives several stems; lite leaf thinning and outline: keep every 2nd leaf of a shoot, with the same area per shoot; a six-point heart with no petiole",
           "source": "redbud.rules.json: leaders.chain, lite.leaves",
-          "min_thickness": 0.0017775004808540616
+          "min_thickness": 0.0017784717639080497
         },
         {
           "id": "branches",
           "text": "Branches: branches: chains seated on a leader; lite leaf thinning and outline: keep every 2nd leaf of a shoot, with the same area per shoot; a six-point heart with no petiole",
           "source": "redbud.rules.json: branches.chain, lite.leaves",
-          "min_thickness": 0.0017775004808540616
+          "min_thickness": 0.0017784717639080497
         },
         {
           "id": "twigs",
           "text": "Twigs: twigs: chains seated on a branch; slender and zigzag, from the relay of a side bud each year; lite leaf thinning and outline: keep every 2nd leaf of a shoot, with the same area per shoot; a six-point heart with no petiole",
           "source": "redbud.rules.json: twigs.chain, lite.leaves",
-          "min_thickness": 0.0017775004808540616
+          "min_thickness": 0.0017784717639080497
         },
         {
           "id": "shoots",
           "text": "Shoots: shoots: every chain of a higher order: the youngest shoots, which carry most leaves; lite leaf thinning and outline: keep every 2nd leaf of a shoot, with the same area per shoot; a six-point heart with no petiole",
           "source": "redbud.rules.json: shoots.chain, lite.leaves",
-          "min_thickness": 0.0017775004808540616
+          "min_thickness": 0.0017784717639080497
         },
         {
           "id": "leaves_leaf",
@@ -253,17 +253,17 @@
         ],
         "snap": "free",
         "foot": {
-          "w": 3.1057,
-          "d": 2.9868
+          "w": 3.0557,
+          "d": 3.0901
         },
         "bounds": {
-          "X0": -1.5492,
-          "X1": 1.5566,
-          "Z0": -1.5811,
-          "Z1": 1.4057
+          "X0": -1.4522,
+          "X1": 1.6035,
+          "Z0": -1.5795,
+          "Z1": 1.5106
         },
         "heights": {
-          "top": 2.5013
+          "top": 2.5018
         },
         "surfaces": [],
         "slots": [
@@ -271,7 +271,7 @@
           "Leaf",
           "Twig"
         ],
-        "tris": 128322,
+        "tris": 131386,
         "export": {
           "position_bits": 14
         }
@@ -297,31 +297,31 @@
           "id": "trunk_roots",
           "text": "Trunk and Roots: trunk: the continuation chain from the seedling: at each fork it runs on through the thickest child; structural roots at the trunk base: 5, flaring into the soil",
           "source": "redbud.rules.json: trunk.chain, roots.flares",
-          "min_thickness": 0.0017854640520828591
+          "min_thickness": 0.0017854176432457254
         },
         {
           "id": "leaders",
           "text": "Leaders: leaders: chains seated on the trunk chain; a low fork gives several stems",
           "source": "redbud.rules.json: leaders.chain",
-          "min_thickness": 0.0017854640520828591
+          "min_thickness": 0.0017854176432457254
         },
         {
           "id": "branches",
           "text": "Branches: branches: chains seated on a leader",
           "source": "redbud.rules.json: branches.chain",
-          "min_thickness": 0.0017854640520828591
+          "min_thickness": 0.0017854176432457254
         },
         {
           "id": "twigs",
           "text": "Twigs: twigs: chains seated on a branch; slender and zigzag, from the relay of a side bud each year",
           "source": "redbud.rules.json: twigs.chain",
-          "min_thickness": 0.0017854640520828591
+          "min_thickness": 0.0017854176432457254
         },
         {
           "id": "shoots",
           "text": "Shoots: shoots: every chain of a higher order: the youngest shoots, which carry most leaves",
           "source": "redbud.rules.json: shoots.chain",
-          "min_thickness": 0.0017854640520828591
+          "min_thickness": 0.0017854176432457254
         },
         {
           "id": "cards_leaf",
@@ -393,14 +393,14 @@
         ],
         "snap": "free",
         "foot": {
-          "w": 3.5184,
-          "d": 2.9623
+          "w": 3.5204,
+          "d": 2.8641
         },
         "bounds": {
-          "X0": -1.7166,
-          "X1": 1.8017,
-          "Z0": -1.5327,
-          "Z1": 1.4296
+          "X0": -1.7158,
+          "X1": 1.8046,
+          "Z0": -1.5205,
+          "Z1": 1.3436
         },
         "heights": {
           "top": 2.5004
@@ -411,7 +411,7 @@
           "Redbud_Cards_Leaf_Cards",
           "Twig"
         ],
-        "tris": 40008,
+        "tris": 36490,
         "export": {
           "position_bits": 14
         }

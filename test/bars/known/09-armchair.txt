@@ -1,0 +1,68 @@
+# Pinned gate output of bar 09-armchair: the verdict it reads today, not a pass.
+# Why: partial: the light on the chair's thin piping cords changes faster than a texel (lightmap-density, seam-jump), and some seam edges beside a cord cannot be judged.
+# Issue: https://github.com/bnhoang2k/model-kit/issues
+# test_gate_verdict fails when the output changes: fix the bar, then delete this file.
+coverage: floaters: not applicable (no part rests on several supports, and every two parts lie within reach of each other): armchair:Room
+coverage: frames: not applicable (no piece has a hold, seat or mount): on surface rule
+coverage: frames: not applicable (no piece has a hold): off rule
+coverage: sides: not applicable (no piece hold, clip hold or use station with holds to judge)
+coverage: limb-seat: not applicable (assembly piece): armchair:Armchair
+coverage: limb-seat: not applicable (assembly piece): armchair:Room
+coverage: floor-organic: not applicable (assembly piece): armchair:Armchair
+coverage: floor-organic: not applicable (assembly piece): armchair:Room
+coverage: crossing-organic: not applicable (assembly piece): armchair:Armchair
+coverage: crossing-organic: not applicable (assembly piece): armchair:Room
+coverage: near-miss-organic: not applicable (assembly piece): armchair:Armchair
+coverage: near-miss-organic: not applicable (assembly piece): armchair:Room
+coverage: skeleton-match: not applicable (assembly piece): armchair:Armchair
+coverage: skeleton-match: not applicable (assembly piece): armchair:Room
+coverage: reference-range: not applicable (assembly piece): armchair:Armchair
+coverage: reference-range: not applicable (assembly piece): armchair:Room
+coverage: taper: not applicable (assembly piece): armchair:Armchair
+coverage: taper: not applicable (assembly piece): armchair:Room
+coverage: leaf-angle: not applicable (assembly piece): armchair:Armchair
+coverage: leaf-angle: not applicable (assembly piece): armchair:Room
+coverage: receiver: no placement sits on a mount: nothing to receive
+coverage: keep-off: no mounts and no keep-off points: armchair:Armchair
+coverage: keep-off: no mounts and no keep-off points: armchair:Room
+coverage: connectors: no piece has a connector: nothing to measure
+coverage: export-hygiene: not applicable (no clip to carry a piece): armchair carried
+coverage: mirror-exact: not applicable (no part is the mirror of another): armchair:Armchair
+coverage: mirror-exact: not applicable (no part is the mirror of another): armchair:Room
+coverage: clearance: not applicable (every pair is joined): gap rule
+coverage: clearance: not applicable (no piece is against another in a pair it judges): against rule
+coverage: clearance: not applicable (no connector seats a plug in a pair it judges): plug depth rule
+coverage: near-crease: 0 under 1 arcmin at 0.5 m: armchair:Armchair
+coverage: near-crease: 0 under 1 arcmin at 0.5 m: armchair:Room
+coverage: near-crease: not applicable (no part bound to more than one bone has clip samples and an edge between two faces): bends across, near in a clip, line end in a clip
+coverage: inset-seat: not applicable (no part printed on a surface): armchair:Armchair
+coverage: inset-seat: not applicable (no part printed on a surface): armchair:Room
+coverage: bearing: not applicable (its parts-list row is held bonded: the bond, not gravity, holds it; rest rule): armchair:Armchair arm_l, arm_r, back, back_low
+coverage: bearing: not applicable (its patch faces neither up nor down as a whole; rest rule): armchair:Armchair pillow
+coverage: bearing: not applicable (rests on several supports: no single surface holds its whole seat; seat rule): armchair:Armchair back, pillow, rail
+coverage: bearing: not applicable (its parts-list row is held bonded: the bond, not the surface it rests on, joins it (a bond may be set into its host); sink rule): armchair:Armchair arm_l, arm_r, back, back_low
+coverage: bearing: not applicable (no part is a fastener; fastener rule): armchair:Armchair
+coverage: bearing: not applicable (no part retains another; retainer rule): armchair:Armchair
+coverage: bearing: not applicable (no part is a fastener; fastener rule): armchair:Room
+coverage: bearing: not applicable (no part retains another; retainer rule): armchair:Room
+coverage: bearing: not applicable (no part it judges hangs from its host): swings rule, hangs above rule
+coverage: detail: rule 2 not applicable to 5 of 11 parts with a smooth edge (halving their segments would turn an edge past the crease angle 35): armchair:Armchair
+coverage: detail: not applicable (no smooth edge in view): armchair:Room floor
+coverage: detail: not applicable (no smooth edge in view): armchair:Room wall
+coverage: markings-flush: not applicable (a decal, a marked row, a part with no on host or an empty part) to 7 of 11 parts: armchair:Armchair
+coverage: markings-flush: not applicable (a decal, a marked row, a part with no on host or an empty part) to 1 of 2 parts: armchair:Room
+coverage: bake-files: not applicable (the record has no reflections): bake reflection
+coverage: seam-jump: 6 of 13 seam edges of chair/arm_l with a bend under 1 cannot be read: a side's island holds no bilinear read inside it at both depths (the unwrap is too thin there), so the light across them is not judged
+coverage: seam-jump: 7 of 17 seam edges of chair/arm_r with a bend under 1 cannot be read: a side's island holds no bilinear read inside it at both depths (the unwrap is too thin there), so the light across them is not judged
+coverage: seam-jump: 3 of 142 seam edges of chair/back with a bend under 1 cannot be read: a side's island holds no bilinear read inside it at both depths (the unwrap is too thin there), so the light across them is not judged
+coverage: seam-jump: 1 of 87 seam edges of chair/pillow with a bend under 1 cannot be read: a side's island holds no bilinear read inside it at both depths (the unwrap is too thin there), so the light across them is not judged
+coverage: seam-jump: 10 of 23 seam edges of chair/arm_l whose surface bends by less than 1 cannot be judged: the picture has too few texels there for how fast the surface turns (a thin cord, or a bevel only a few texels wide), so its normal turns by 1 or more between the reads and no step of light could be a finding; more texels a metre bring that turn down to the surface's own
+coverage: seam-jump: 6 of 23 seam edges of chair/arm_r whose surface bends by less than 1 cannot be judged: the picture has too few texels there for how fast the surface turns (a thin cord, or a bevel only a few texels wide), so its normal turns by 1 or more between the reads and no step of light could be a finding; more texels a metre bring that turn down to the surface's own
+coverage: seam-jump: layer 'key': 98 of 444 read seam edges of chair/back cannot be judged: the light climbs so steeply away from the edge that a side may hold anything from 0 to its near read there, and the step is past its line for some of that range
+coverage: seam-jump: layer 'key': 33 of 65 read seam edges of chair/cushion cannot be judged: the light climbs so steeply away from the edge that a side may hold anything from 0 to its near read there, and the step is past its line for some of that range
+coverage: seam-jump: layer 'key': 1 of 170 read seam edges of chair/pillow cannot be judged: the light climbs so steeply away from the edge that a side may hold anything from 0 to its near read there, and the step is past its line for some of that range
+coverage: coverage: not applicable (no clip): scene
+lightmap-density | lightmap chair density | placement 'chair' still changes with density: layer 'key': error 0.0002481, noise 7.292e-05, loss 0.0002399
+seam-jump | seam chair/back jump | light steps across a lightmap seam of chair/back: layer 'key': 35 of 444 read seam edges step past their line; the worst steps by 0.004799 over a line of 0.002613 (bend 0.235) at (0.3408, 0.6691, 0.06833)
+seam-jump | seam chair/pillow jump | light steps across a lightmap seam of chair/pillow: layer 'key': 5 of 170 read seam edges step past their line; the worst steps by 0.002184 over a line of 0.001383 (bend 0.109) at (0.2646, 0.7049, 0.1434)
+partial

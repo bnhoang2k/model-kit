@@ -293,6 +293,7 @@ def _moved_back(c: _Clip, bone: str, s: int) -> tuple[str, SceneCtx, set[int]]:
 class SeatFit:
     name = NAME
     kinds: frozenset[str] = frozenset()  # a clip check: it measures no piece's recipe
+    reads = "clips"
     principle = PRINCIPLE
     source = SOURCE
     _works: tuple[SceneCtx, dict[str, _Work]] | None = None

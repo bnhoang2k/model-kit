@@ -57,10 +57,16 @@ def test_clean_passes():
     assert CHECK.run(tiny_ctx()) == []
 
 
+# The limb rules, planted on every piece.
+LIMB_PLANTS = ("lift", "sunk", "given a parent", "bent down", "cut off", "seat raised", "tip raised",
+               "sink limb")
+
+
 def test_plants_caught():
     for ctx in (grown_ctx(small_tree()), tiny_ctx()):
         caught = plants_caught(CHECK, ctx)
-        assert [label.split(":")[0] for label, _ in caught] == ["lift", "sunk", "sink leaf"]
+        assert [label.split(":")[0] for label, _ in caught] == [
+            *LIMB_PLANTS, "sink leaf"]
         assert all(ok for _, ok in caught), caught
 
 
@@ -223,7 +229,7 @@ def test_sunk_card_corner_caught(path):
     assert [f.item for f in found] == [card_item("card.3")]
     plants = {u.candidates[0].label.split(":")[0]: u for u in CHECK.plants(ctx)
               if u.item.startswith(card_item(""))}
-    assert set(plants) == {"lift", "sunk", "sink card"}
+    assert set(plants) == {*LIMB_PLANTS, "sink card"}
     assert all(any(caught(CHECK, p) for p in u.candidates) for u in plants.values())
 
 

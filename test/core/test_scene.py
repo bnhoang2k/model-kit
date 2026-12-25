@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from model_kit.core import writer
 from model_kit.core.checks.clip_hygiene import ClipHygiene
 from model_kit.core.checks.near_crease import NearCrease
 from model_kit.core.errors import ManifestError
@@ -38,12 +39,13 @@ from model_kit.core.scene import (
     rig_spec,
     save_scene,
     stage_manifests,
+    write_materials,
     write_nodes,
 )
 from model_kit.core.units import Style, load_style
 
 from .shapes import block, plate
-from .test_glb import TREE, write_glb
+from .test_glb import LACQUER, TREE, material_glb, write_glb
 
 FIX = Path(__file__).parent / "fixtures"
 TINY_SPIRAL = Path(__file__).resolve().parent / "grow" / "fixtures" / "tiny-spiral.rules.json"
@@ -536,7 +538,7 @@ def test_scene_ctx_new_fields_default():
     plain = SceneCtx(style=ctx.style, packs=ctx.packs, clips=ctx.clips, pieces=ctx.pieces,
                      samples=ctx.samples, rigs=ctx.rigs, rig_of_clip=ctx.rig_of_clip)
     assert plain.layouts == {} and plain.sources == {} and plain.nodes == {}
-    assert plain.folder == ""
+    assert plain.folder == "" and plain.materials == {}
 
 
 def test_load_scene_names_its_folder(tmp_path):
@@ -563,6 +565,53 @@ def test_nodes_for_an_unloaded_pack_stop_save_and_load(tmp_path):
     save_scene(shop_ctx(), tmp_path / "b")
     (tmp_path / "b" / "nodes").mkdir()
     (tmp_path / "b" / "nodes" / "other.json").write_text(json.dumps({"nodes": []}))
+    with pytest.raises(ManifestError, match=r"other\.json.*not loaded"):
+        load_scene(tmp_path / "b")
+
+
+def test_a_scene_with_no_materials_folder_loads_empty(tmp_path):
+    out = tmp_path / "scene"
+    save_scene(shop_ctx(), out)
+    assert not (out / "materials").exists()
+    assert load_scene(out).materials == {}
+
+
+def test_write_materials_puts_the_glbs_own_table_in_the_scene(tmp_path):
+    out = tmp_path / "scene"
+    save_scene(shop_ctx(), out)
+    glb = material_glb(tmp_path, [LACQUER], {"Lamp/stem": [0, None]})
+    write_materials(out, "shop", glb)
+    back = load_scene(out)
+    first, second = back.materials["shop"]["Lamp/stem"]
+    assert first.key == "oak" and first.values["clear_coat"] == {"amount": 0.8, "roughness": 0.1}
+    assert second is None
+    # and the table survives a save of the loaded scene
+    again = tmp_path / "again"
+    save_scene(back, again)
+    assert load_scene(again).materials == back.materials
+
+
+def test_write_materials_writes_no_file_when_no_material_has_a_key(tmp_path):
+    out = tmp_path / "scene"
+    save_scene(shop_ctx(), out)
+    glb = material_glb(tmp_path, [{"name": "Old", "extras": {"other": 1}}, {"name": "Older"}],
+                       {"Lamp/stem": [0, 1, None]})
+    write_materials(out, "shop", glb)
+    assert not (out / "materials").exists()
+
+
+def test_write_materials_refuses_a_pack_name_that_is_no_file_name(tmp_path):
+    with pytest.raises(ManifestError, match="materials pack"):
+        write_materials(tmp_path, "../shop", material_glb(tmp_path, [LACQUER], {"a": [0]}))
+
+
+def test_materials_for_an_unloaded_pack_stop_save_and_load(tmp_path):
+    ctx = dataclasses.replace(shop_ctx(), materials={"other": {}})
+    with pytest.raises(ManifestError, match="other"):
+        save_scene(ctx, tmp_path / "a")
+    save_scene(shop_ctx(), tmp_path / "b")
+    (tmp_path / "b" / "materials").mkdir()
+    (tmp_path / "b" / "materials" / "other.json").write_text("{}")
     with pytest.raises(ManifestError, match=r"other\.json.*not loaded"):
         load_scene(tmp_path / "b")
 
@@ -1078,6 +1127,17 @@ def _standing_ctx(*lifts: Lift) -> SceneCtx:
                                rig_of_clip={**ctx.rig_of_clip, "walk": "shop:Doll"})
 
 
+def test_save_refuses_a_clip_field_the_writer_loses(tmp_path, monkeypatch):
+    """The clips are read back after the write and must be the same records, as packs are."""
+    whole = writer._clip_json
+    monkeypatch.setattr(writer, "_clip_json",
+                        lambda c: {k: v for k, v in whole(c).items() if k != "posture"})
+    with pytest.raises(ManifestError, match=r"scene/clips.json: .*clips.\w+.posture: wrote "
+                                            r"'sit', read back None"):
+        save_scene(shop_ctx(), tmp_path / "scene")
+    assert not (tmp_path / "scene").exists()
+
+
 def test_lift_naming_a_support_loads(tmp_path):
     save_scene(_standing_ctx(Lift("foot.R", ((5, 9),), "a step")), tmp_path / "scene")
     assert load_scene(tmp_path / "scene").clips["walk"].lifts[0].support == "foot.R"
@@ -1219,3 +1279,15 @@ def test_stage_manifests_refuses_a_bad_rules_file(tmp_path):
     with pytest.raises(ManifestError, match=r"bad\.rules\.json"):
         stage_manifests(out, **_fixture_files(), rules=[bad])
     assert not out.exists() or _files_under(out) == []
+
+
+@pytest.mark.parametrize("made", [list, np.array])
+def test_a_clip_built_with_lists_or_arrays_saves(tmp_path, made):
+    """A build may put a list or an array where the record has a tuple: the value is the same."""
+    ctx = shop_ctx()
+    name, clip = next((n, c) for n, c in ctx.clips.items() if c.floor_gear.pieces)
+    key, gear = next(iter(clip.floor_gear.pieces.items()))
+    pieces = {**clip.floor_gear.pieces, key: dataclasses.replace(gear, position=made(gear.position))}
+    changed = dataclasses.replace(clip, floor_gear=dataclasses.replace(clip.floor_gear, pieces=pieces))
+    save_scene(dataclasses.replace(ctx, clips={**ctx.clips, name: changed}), tmp_path / "scene")
+    assert (tmp_path / "scene").is_dir()

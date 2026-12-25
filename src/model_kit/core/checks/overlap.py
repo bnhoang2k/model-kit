@@ -49,7 +49,10 @@ built from the geometry and the manifest alone. They never read the test that ju
 `_budgets`, which is half of its finding condition. A vertex (A, C) or a piece vertex (B, D) is
 moved to a point inside a shell or part, at `ROOM_FRACTIONS` of the room that target has (the
 radius of the largest ball inside it), at the first, the middle and the last sample, and the check
-must report it. An item that a hold or the seat excuses is planted last, because the manifest
+must report it. Each test is a rule; D is two, one for each way round (`D`, a carried vertex in a
+placed part, and `D reversed`), because each is measured on its own. A carried part is often thinner
+than the budget, so `D reversed` has a dummy too: a box beside the carried piece, moving with it, with
+a placed vertex at its middle. An item that a hold or the seat excuses is planted last, because the manifest
 says its contact may be deeper. A kind with no item to judge in the clip is a plain
 not-applicable line. A judged item with no fault the check reports stops the gate (`BlindCheck`).
 Missing data is `Unmeasured`
@@ -64,14 +67,16 @@ import dataclasses
 import weakref
 from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, field
+from enum import StrEnum
 
 import numpy as np
 
 from model_kit.core.checks.entries import first_middle_last, unit
+from model_kit.core.checks.pieces import DUMMY_SIDE, box_mesh, free_name
 from model_kit.core.errors import ManifestError, Unmeasurable
 from model_kit.core.geom import SurfaceIndex, is_closed, shells, signed_volume, weld
 from model_kit.core.manifest import Clip, anchor, seat_windows
-from model_kit.core.metagate import Finding, PlantUnit, Unmeasured
+from model_kit.core.metagate import Finding, Plant, PlantUnit, Unmeasured
 from model_kit.core.scene import (
     ClipSamples,
     PieceGeom,
@@ -94,6 +99,34 @@ from model_kit.core.tolerances import (
 
 NAME = "overlap"
 TESTS = ("A", "B", "C", "D")
+REVERSED = "D reversed"  # test D the other way round: a placed vertex in a carried part
+RULES = {"A": ("A",), "B": ("B",), "C": ("C",), "D": ("D", REVERSED)}  # by test
+
+
+class SkipReason(StrEnum):
+    """Why a clip, or one piece or shell of it, could not be measured. The value is what the line
+    prints; code picks lines by the member and never by the text."""
+
+    NO_SAMPLES = "no samples"
+    NO_RIG = "no rig"
+    NO_BODY_SHELLS = "no body shells"
+    NO_RADIUS = "no radius to measure by"
+    NO_GEOMETRY = "no geometry"
+    OPEN_SHELL = "open shell, no inside"
+    OPEN_PART = "open part, no inside"
+
+
+@dataclass(frozen=True)
+class Skip:
+    """One item that could not be measured, and why."""
+
+    reason: SkipReason
+    item: str
+
+    def line(self, check: str = NAME) -> Unmeasured:
+        """The coverage line, in the name of the check that prints it."""
+        return Unmeasured(f"{check}: skipped ({self.reason}): {self.item}")
+
 NO_BUDGET_LIMIT = float("inf")  # a grip zone: any depth is excused
 
 # --- work kept between runs ------------------------------------------------------------------
@@ -381,24 +414,24 @@ def _shown(times: np.ndarray, windows) -> np.ndarray:
     return mask
 
 
-def _insts(ctx: SceneCtx, clip: Clip, samples: ClipSamples) -> tuple[list[Placed], list[str]]:
-    """The clip's placed pieces, then its carried props, and a coverage line for each piece the
+def _insts(ctx: SceneCtx, clip: Clip, samples: ClipSamples) -> tuple[list[Placed], list[Skip]]:
+    """The clip's placed pieces, then its carried props, and a skip for each piece the
     scene holds no geometry for."""
-    out, lines = [], []
+    out, skips = [], []
     n = len(samples.times)
     rows = [(pid, p.pack, p.piece, False) for pid, p in clip.floor_gear.pieces.items()]
     rows += [(f"prop:{pid}", p.pack, p.piece, True) for pid, p in clip.props.items()]
     for iid, pack, name, carried in rows:
         geom = ctx.pieces.get(piece_key(pack, name))
         if geom is None:
-            lines.append(Unmeasured(f"{NAME}: skipped (no geometry): {piece_key(pack, name)}"))
+            skips.append(Skip(SkipReason.NO_GEOMETRY, piece_key(pack, name)))
             continue
         piece = ctx.packs[pack].pieces[name]
         shown = (_shown(samples.times, clip.props[iid.removeprefix("prop:")].show_frames)
                  if carried else np.ones(n, dtype=bool))
         out.append(Placed(iid, pack, name, carried, _inst_parts(piece, geom),
                          piece_frames(clip, samples, iid, f"{clip.name} {iid}"), shown))
-    return out, lines
+    return out, skips
 
 
 # --- zones ------------------------------------------------------------------------------------
@@ -499,7 +532,7 @@ class PreparedClip:
     insts: list[Placed]
     zones: list[Zone]
     skin: float
-    lines: list[str]  # coverage: what could not be measured, and what does not apply
+    skips: list[Skip]  # what could not be measured
 
     def tests(self) -> list[str]:
         """The tests that have something to measure in this clip."""
@@ -511,28 +544,30 @@ class PreparedClip:
 
 @dataclass
 class Skipped:
-    lines: list[str]
+    """A clip that could not be measured at all."""
+
+    skip: Skip
 
 
 def prepare_clip(ctx: SceneCtx, clip: Clip) -> PreparedClip | Skipped:
     samples = ctx.samples.get(clip.name)
     if samples is None:
-        return Skipped([Unmeasured(f"{NAME}: skipped (no samples): {clip.name}")])
+        return Skipped(Skip(SkipReason.NO_SAMPLES, clip.name))
     key = ctx.rig_of_clip.get(clip.name)
     if key is None:
-        return Skipped([Unmeasured(f"{NAME}: skipped (no rig): {clip.name}")])
+        return Skipped(Skip(SkipReason.NO_RIG, clip.name))
     rest = ctx.rests.get(key)
     if rest is None:
-        return Skipped([Unmeasured(f"{NAME}: skipped (no body shells): {key}")])
+        return Skipped(Skip(SkipReason.NO_BODY_SHELLS, key))
     if not samples.shells:
-        return Skipped([Unmeasured(f"{NAME}: skipped (no body shells): {clip.name}")])
+        return Skipped(Skip(SkipReason.NO_BODY_SHELLS, clip.name))
     if set(samples.shells) != set(rest.vertex_groups):
         raise ManifestError(f"clip {clip.name!r}: its body parts {sorted(samples.shells)} differ "
                             f"from the rest file's {sorted(rest.vertex_groups)}")
     spec = rig_spec(ctx, clip.name)
     base = body_radius(spec, rest)
     if base is None:
-        return Skipped([Unmeasured(f"{NAME}: skipped (no radius to measure by): {clip.name}")])
+        return Skipped(Skip(SkipReason.NO_RADIUS, clip.name))
     pack, _, name = key.partition(":")
     piece = ctx.packs[pack].pieces[name]
     # per rest file: the body for each rig spec and piece record it was built from (the body
@@ -542,18 +577,16 @@ def prepare_clip(ctx: SceneCtx, clip: Clip) -> PreparedClip | Skipped:
     if ident not in kept or kept[ident][0] is not spec or kept[ident][1] is not piece:
         kept[ident] = (spec, piece, _body(ctx, clip, key, rest))
     body = kept[ident][2]
-    insts, lines = _insts(ctx, clip, samples)
-    lines += [Unmeasured(f"{NAME}: skipped (open shell, no inside): {s.name}")
-              for s in body.shells if not s.closed]
+    insts, skips = _insts(ctx, clip, samples)
+    skips += [Skip(SkipReason.OPEN_SHELL, s.name) for s in body.shells if not s.closed]
     seen = set()
     for inst in insts:
         for part in inst.parts.values():
             if part.index is None and (inst.label, part.name) not in seen:
                 seen.add((inst.label, part.name))
-                lines.append(Unmeasured(
-                    f"{NAME}: skipped (open part, no inside): {inst.label} {part.name}"))
+                skips.append(Skip(SkipReason.OPEN_PART, f"{inst.label} {part.name}"))
     return PreparedClip(ctx, clip, samples, body, insts, _zones(ctx, clip, samples, insts, base),
-                 SKIN_OF_EFFECTOR * base, lines)
+                 SKIN_OF_EFFECTOR * base, skips)
 
 
 # --- body in body (test C), for other checks ----------------------------------------------------
@@ -601,12 +634,6 @@ def _contacts_at(c: PreparedClip, s: int, pos: np.ndarray, indexes: _Indexes,
     return out
 
 
-def _skip_reason(lines: list[str]) -> str:
-    """The reason in a `skipped (...)` coverage line."""
-    return next(line.split("skipped (", 1)[1].split("):", 1)[0] for line in lines
-                if "skipped (" in line)
-
-
 def body_contacts(ctx: SceneCtx, clip: Clip, samples: frozenset[int] = frozenset(),
                   together: np.ndarray | None = None) -> list[BodyContact]:
     """Test C alone, with its budget (`SKIN_OF_EFFECTOR` times the rig's radius) and its excused
@@ -619,7 +646,7 @@ def body_contacts(ctx: SceneCtx, clip: Clip, samples: frozenset[int] = frozenset
     alone (`_inside_shells` says what that saves). Left out, every pair is tested."""
     c = prepare_clip(ctx, clip)
     if isinstance(c, Skipped):
-        raise Unmeasurable(_skip_reason(c.lines))
+        raise Unmeasurable(c.skip.reason.value)
     out: list[BodyContact] = []
     for s in range(len(c.samples.times)):
         if samples and s not in samples:
@@ -636,10 +663,10 @@ def has_body_test(ctx: SceneCtx, clip: Clip) -> bool:
     return not isinstance(c, Skipped) and "C" in c.tests()
 
 
-def body_unreadable(ctx: SceneCtx, clip: Clip) -> str | None:
+def body_unreadable(ctx: SceneCtx, clip: Clip) -> SkipReason | None:
     """Why test C cannot read the clip (the scene holds no data for it), or None when it can."""
     c = prepare_clip(ctx, clip)
-    return _skip_reason(c.lines) if isinstance(c, Skipped) else None
+    return c.skip.reason if isinstance(c, Skipped) else None
 
 
 def body_contact_plants(ctx: SceneCtx, clip: Clip, s: int
@@ -662,17 +689,17 @@ def body_contact_plants(ctx: SceneCtx, clip: Clip, s: int
 
 
 class _Worst:
-    """The deepest excess over its budget per item."""
+    """The deepest excess over its budget per item and rule."""
 
     def __init__(self) -> None:
-        self.by_item: dict[str, tuple[float, float, float, float]] = {}
+        self.by_item: dict[tuple[str, str], tuple[float, float, float, float]] = {}
 
-    def add(self, item: str, depth: float, budget: float, frame: float) -> None:
+    def add(self, rule: str, item: str, depth: float, budget: float, frame: float) -> None:
         excess = depth - budget
-        if excess > 0 and excess > self.by_item.get(item, (0.0,))[0]:
-            self.by_item[item] = (excess, depth, budget, frame)
+        if excess > 0 and excess > self.by_item.get((item, rule), (0.0,))[0]:
+            self.by_item[item, rule] = (excess, depth, budget, frame)
 
-    def add_all(self, labels: list[str], depth: np.ndarray, budget: np.ndarray,
+    def add_all(self, rule: str, labels: list[str], depth: np.ndarray, budget: np.ndarray,
                 frame: float) -> None:
         """Offending points with one item label each: the worst per label."""
         rows: dict[str, list[int]] = {}
@@ -680,11 +707,11 @@ class _Worst:
             rows.setdefault(label, []).append(i)
         for label, ix in rows.items():
             j = ix[int(np.argmax(depth[ix] - budget[ix]))]
-            self.add(label, float(depth[j]), float(budget[j]), frame)
+            self.add(rule, label, float(depth[j]), float(budget[j]), frame)
 
     def findings(self) -> list[Finding]:
-        return [Finding(NAME, item, f"depth {d:.4f} over budget {b:.4f} at frame {t:g}")
-                for item, (_, d, b, t) in self.by_item.items()]
+        return [Finding(NAME, item, f"depth {d:.4f} over budget {b:.4f} at frame {t:g}", rule)
+                for (item, rule), (_, d, b, t) in self.by_item.items()]
 
 
 def _measure(c: PreparedClip, sample_ids: Collection[int], tests: Collection[str]) -> _Worst:
@@ -708,7 +735,7 @@ def _measure(c: PreparedClip, sample_ids: Collection[int], tests: Collection[str
 
 def _test_c(c, worst, name, s, t, pos, indexes) -> None:
     for contact in _contacts_at(c, s, pos, indexes):
-        worst.add(f"{name} C {contact.a} x {contact.b}", contact.depth, contact.budget, t)
+        worst.add("C", f"{name} C {contact.a} x {contact.b}", contact.depth, contact.budget, t)
 
 
 def _test_a(c, worst, name, s, t, pos, shown) -> None:
@@ -729,7 +756,7 @@ def _test_a(c, worst, name, s, t, pos, shown) -> None:
                 budget[m] = _budgets(c.zones, s, c.skin, pos[vertices[m]], target=inst.id,
                                      groups=[(body.groups[g],)] * int(m.sum()), part=part.name)
             labels = [f"{name} A {body.item(v)} x {inst.label} {part.name}" for v in vertices]
-            worst.add_all(labels, depth, budget, t)
+            worst.add_all("A", labels, depth, budget, t)
 
 
 def _test_b(c, worst, name, s, t, indexes, shown) -> None:
@@ -751,7 +778,7 @@ def _test_b(c, worst, name, s, t, indexes, shown) -> None:
                 budget = _budgets(c.zones, s, c.skin, world[cand[rows]], target=inst.id,
                                   groups=near, part=part.name)
                 j = int(np.argmax(depth - budget))
-                worst.add(f"{name} B {inst.label} {part.name} x {shell.name}",
+                worst.add("B", f"{name} B {inst.label} {part.name} x {shell.name}",
                           float(depth[j]), float(budget[j]), t)
 
 
@@ -759,7 +786,7 @@ def _test_d(c, worst, name, s, t, shown) -> None:
     """A carried prop's vertices in a placed piece's parts, and the placed piece's in the prop's."""
     for prop in (i for i in shown if i.carried):
         for placed in (i for i in shown if not i.carried):
-            for mover, holder in ((prop, placed), (placed, prop)):
+            for rule, mover, holder in (("D", prop, placed), (REVERSED, placed, prop)):
                 scale = holder.scale(s)
                 for mpart in mover.parts.values():
                     world = mover.world(mpart.verts, s)
@@ -774,8 +801,8 @@ def _test_d(c, worst, name, s, t, shown) -> None:
                         budget = _budgets(c.zones, s, c.skin, world[cand[rows]],
                                           target=placed.id, prop=prop.id)
                         j = int(np.argmax(depth - budget))
-                        worst.add(f"{name} D {mover.label} {mpart.name} x {holder.label} "
-                                  f"{hpart.name}", float(depth[j]), float(budget[j]), t)
+                        worst.add(rule, f"{name} D {mover.label} {mpart.name} x {holder.label} "
+                                        f"{hpart.name}", float(depth[j]), float(budget[j]), t)
 
 
 # --- plants -------------------------------------------------------------------------------------
@@ -954,16 +981,17 @@ def _plans(c: PreparedClip, test: str, s: int, want: str | None) -> Iterator[_Pl
     else:
         for prop in (i for i in shown if i.carried):
             for placed in (i for i in shown if not i.carried):
-                for hpart in placed.closed_parts():
-                    for mpart in prop.parts.values():
-                        item = (f"{name} D {prop.label} {mpart.name} x {placed.label} "
+                mover, holder = (prop, placed) if test == "D" else (placed, prop)
+                for hpart in holder.closed_parts():
+                    for mpart in mover.parts.values():
+                        item = (f"{name} D {mover.label} {mpart.name} x {holder.label} "
                                 f"{hpart.name}")
                         if want is not None and item != want:
                             continue
                         yield _Plan(item, zoned(placed.id, prop=prop.id), _radius(hpart.room()),
-                                    hpart.room, lambda p, prop=prop, mpart=mpart, placed=placed: (
-                            _with_piece_vertex(ctx, prop, mpart, mpart.verts[0],
-                                               prop.local(placed.world(p[None], s), s)[0])))
+                                    hpart.room, lambda p, m=mover, mpart=mpart, h=holder: (
+                            _with_piece_vertex(ctx, m, mpart, mpart.verts[0],
+                                               m.local(h.world(p[None], s), s)[0])))
 
 
 def _candidates(c: PreparedClip, test: str, s: int, want: str | None = None
@@ -992,7 +1020,7 @@ def _plant_samples(c: PreparedClip, test: str) -> list[int]:
     n = len(c.samples.times)
     if test in ("A", "B"):
         ids = [s for s in range(n) if any(i.shown[s] for i in c.insts)]
-    elif test == "D":
+    elif test in RULES["D"]:
         ids = [s for s in range(n) if any(i.shown[s] and i.carried for i in c.insts)]
     else:
         ids = list(range(n))
@@ -1005,11 +1033,35 @@ _NO_ITEM = {
     "B": "no closed body shell and shown piece part to sink into each other",
     "C": "no pair of closed body shells is judged",
     "D": "no placed piece has a closed part for a carried part to sink into",
+    REVERSED: "no carried piece has a closed part for a placed part to sink into",
 }
 
 
+def _reversed_dummy(c: PreparedClip) -> Plant:
+    """A box beside the first carried piece shown with a placed one, moving with it, with a vertex
+    of the placed piece at its middle: deeper than a hold of the prop allows, however thin the real parts are."""
+    s, prop, placed = next(
+        (s, prop, placed) for s in _plant_samples(c, REVERSED)
+        for prop in c.insts if prop.carried and prop.shown[s] and prop.parts
+        for placed in c.insts if not placed.carried and placed.shown[s] and placed.parts)
+    press = c.skin * PRESS_OF_EFFECTOR / SKIN_OF_EFFECTOR  # the most a hold lets a prop sink
+    side = DUMMY_SIDE * press / prop.scale(s)
+    lo = np.max([p.hi for p in prop.parts.values()], axis=0) + side
+    key = piece_key(prop.pack, prop.piece)
+    geom = c.ctx.pieces[key]
+    name = free_name(set(geom.parts), "dummy")
+    boxed = dataclasses.replace(c.ctx, pieces={**c.ctx.pieces, key: PieceGeom(
+        geom.name, {**geom.parts, name: box_mesh(lo, lo + side)})})
+    part = next(iter(placed.parts.values()))
+    middle = placed.local(prop.world((lo + 0.5 * side)[None], s), s)[0]
+    item = f"{c.clip.name} D {placed.label} {part.name} x {prop.label} {name}"
+    return Plant(f"dummy, a box that moves with the carried piece: {item}", item,
+                 _with_piece_vertex(boxed, placed, part, part.verts[0], middle),
+                 samples=frozenset({s}), rule=REVERSED)
+
+
 def _unit(c: PreparedClip, test: str) -> PlantUnit:
-    """The unit of one test in one clip, from the geometry and the manifest alone: the first item
+    """The unit of one rule in one clip, from the geometry and the manifest alone: the first item
     its candidates name, with that item's faults at the first, the middle and the last sample that
     the test reads. A test that judges no item says so. An item that is judged but has no room
     for a fault is a unit with no candidates and no reason, which the gate stops on."""
@@ -1023,8 +1075,10 @@ def _unit(c: PreparedClip, test: str) -> PlantUnit:
         item = item or named
         tries += [(test, moved, {s}) for moved in copies]
     if item is None:
-        return PlantUnit(f"{c.clip.name} {test}", (), not_applicable=_NO_ITEM[test])
-    return unit(item, tries)
+        return PlantUnit(f"{c.clip.name} {test}", (), not_applicable=_NO_ITEM[test],
+                         rules=(test,))
+    return unit(item, tries, rule=test,
+                dummy=_reversed_dummy(c) if test == REVERSED else None)
 
 
 # --- the check ----------------------------------------------------------------------------------
@@ -1062,6 +1116,8 @@ def _findings(ctx: SceneCtx, only: Collection[str] | None, samples: frozenset[in
 class Overlap:
     name = NAME
     kinds: frozenset[str] = frozenset()  # a clip check: it measures no piece's recipe
+    reads = "clips"
+    rules = tuple(rule for test in TESTS for rule in RULES[test])
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
         units: list[PlantUnit] = []
@@ -1069,7 +1125,13 @@ class Overlap:
             c = prepare_clip(ctx, clip)
             if isinstance(c, Skipped):
                 continue
-            units += [_unit(c, test) for test in c.tests()]
+            have = c.tests()
+            for test in TESTS:
+                if test in have:
+                    units += [_unit(c, rule) for rule in RULES[test]]
+                else:
+                    units.append(PlantUnit(f"{clip.name} {test}", (), rules=RULES[test],
+                                           not_applicable=_NOT_APPLICABLE[test]))
         return units
 
     def run(self, ctx: SceneCtx, only: Collection[str] | None = None,
@@ -1081,9 +1143,9 @@ class Overlap:
         for clip in ctx.clips.values():
             c = prepare_clip(ctx, clip)
             if isinstance(c, Skipped):
-                lines += c.lines
+                lines.append(c.skip.line())
                 continue
-            lines += c.lines
+            lines += [skip.line() for skip in c.skips]
             have = c.tests()
             lines += [f"{NAME}: not applicable ({_NOT_APPLICABLE[t]}): {clip.name} {t}"
                       for t in TESTS if t not in have]

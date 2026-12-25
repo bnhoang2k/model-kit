@@ -1,0 +1,824 @@
+{
+  "pack": "curtain",
+  "units_per_metre": 1.0,
+  "spacing": 4.0,
+  "pieces": {
+    "Room": {
+      "frame": {
+        "axes": "gltf",
+        "origin": "the floor's top face (y 0) at the wall's front face (z 0), at the middle of the wall"
+      },
+      "recipe": {
+        "kind": "assembly",
+        "source": "bars/10-curtain/curtain_build.py"
+      },
+      "listed": [
+        {
+          "id": "r01",
+          "text": "Floor, a plain slab",
+          "source": "A modelling choice: see the bar's README. min_thickness is the slab.",
+          "min_thickness": 0.1
+        },
+        {
+          "id": "r02",
+          "text": "Wall, a plain slab standing on the floor",
+          "source": "https://www.minneapolismn.gov/media/-www-content-assets/documents/Attic-bedrooms-1-2-family-dwellings.pdf: the room is the least the code allows, as bar 07. The wall's height and thickness are modelling choices. min_thickness is the slab.",
+          "min_thickness": 0.114
+        }
+      ],
+      "parts": [
+        {
+          "name": "floor",
+          "listed": "r01",
+          "shape": "box",
+          "on": null,
+          "group": "floor",
+          "role": "solid",
+          "materials": [
+            "RoomFloor"
+          ]
+        },
+        {
+          "name": "wall",
+          "listed": "r02",
+          "shape": "box",
+          "on": "floor",
+          "group": "wall",
+          "role": "solid",
+          "materials": [
+            "RoomWall"
+          ]
+        }
+      ],
+      "uses": [],
+      "holds": [],
+      "seats": [],
+      "mounts": [
+        {
+          "id": "rod_wall",
+          "kind": "rest",
+          "point": [
+            0.0,
+            2.545872641733963,
+            0.0
+          ],
+          "axis": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "takes": "bracket_m",
+          "part": "wall"
+        }
+      ],
+      "done": "A floor 3.05 m wide and 2.25 m deep (2.13 m clear of the wall) with one back wall 2.74 m high, the wall the curtain hangs on.",
+      "size_class": "piece",
+      "measured": {
+        "kind": "floor",
+        "zones": [
+          "d"
+        ],
+        "snap": "free",
+        "foot": {
+          "w": 3.048,
+          "d": 2.2476
+        },
+        "bounds": {
+          "X0": -1.524,
+          "X1": 1.524,
+          "Z0": -0.114,
+          "Z1": 2.1336
+        },
+        "heights": {
+          "top": 2.7432
+        },
+        "surfaces": [],
+        "slots": [
+          "RoomFloor",
+          "RoomWall"
+        ],
+        "tris": 24,
+        "export": {
+          "position_bits": null
+        },
+        "hosts": [
+          "floor"
+        ]
+      },
+      "view": {
+        "nearest_m": 0.5,
+        "why": "A curtain is seen nearest by a person who walks up to it and draws it by hand, about half a metre away, an arm's length, as for the rolled arm and bar 07's lamp. The rings and clips at its top are seen from a little further, but never nearer. This is an estimate from that use, not a measured study.",
+        "hidden": [
+          "bottom"
+        ],
+        "hidden_why": "the slab lies on the ground, so its underside is never seen",
+        "farthest_m": 4.05,
+        "farthest_why": "The room's corner-to-corner diagonal with a standing eye: from an eye 1.6 m up in one corner to the opposite floor corner of the 3.048 by 2.134 m floor is 4.05 m, as in bar 07. No point of the room is farther than that from an eye in it. This is an estimate from the room's size, to be confirmed."
+      }
+    },
+    "Curtain": {
+      "frame": {
+        "axes": "gltf",
+        "origin": "the floor's level (y 0) at the wall's front face (z 0), at the middle of the rod; the room toward +z"
+      },
+      "recipe": {
+        "kind": "assembly",
+        "source": "bars/10-curtain/curtain_build.py"
+      },
+      "listed": [
+        {
+          "id": "c01",
+          "text": "Brackets, a plate on the wall, an arm and a cradle for the rod",
+          "source": "https://www.ikea.com/us/en/p/betydlig-wall-ceiling-bracket-black-60217228/: 4 1/4 in wide, 1 in high, 5 3/4 in long, read as the plate's height, the arm's width and the projection; the shape is a modelling choice. They are fixed to the wall, so they are the piece's anchors. min_thickness is the arm.",
+          "min_thickness": 0.006
+        },
+        {
+          "id": "c02",
+          "text": "Rod, resting in the three brackets' cradles",
+          "source": "https://www.ikea.com/us/en/p/hugad-curtain-rod-black-30217135/: 47 to 83 in long with 3 brackets from 55 in; here 0.04 m across, read from the picture (the page's rod is 1 1/8 in), and solid (the real one is a tube). It lies on each cradle's floor between two lips that clear it. min_thickness is its diameter.",
+          "min_thickness": 0.04
+        },
+        {
+          "id": "c03",
+          "text": "End pieces, one fixed to each end of the rod",
+          "source": "A modelling choice (the page sells finials separately). The neck is the rod's own section and its face lies on the rod's end face; it is fixed there, so the row is bonded. The head is wider than the rings' bore, its far end chamfered. min_thickness is the neck's length.",
+          "min_thickness": 0.004,
+          "held": "bonded"
+        },
+        {
+          "id": "c04",
+          "text": "Rings, each hanging on the rod",
+          "source": "https://www.ikea.com/us/en/p/syrlig-curtain-ring-with-clip-and-hook-black-80224096/: a ring larger than the rod; its sizes are modelling choices, and the page's own ring size was not used. The flat at the top of the bore lies on the flat at the top of the rod; the ring hangs there. min_thickness is the ring's wall.",
+          "min_thickness": 0.004
+        },
+        {
+          "id": "c05",
+          "text": "Clips, each hanging from a ring by a hook and pinching the cloth's top edge",
+          "source": "A modelling choice: a steel sheet 0.8 mm thick. The hook is a 1.5 mm wire whose eye goes round the ring's foot and lies on the flat at the bottom of its bore, and it is bonded to the ring; the jaws stand off the cloth's two faces, and the bridge off its top edge, by a quarter of the eye's gap. min_thickness is the sheet.",
+          "min_thickness": 0.0008,
+          "held": "bonded"
+        },
+        {
+          "id": "c06",
+          "text": "Heavy panel, hung from 7 clips",
+          "source": "https://www.ikea.com/us/en/p/majgull-room-darkening-curtains-1-pair-beige-yellow-with-heading-tape-40586023/: one panel is 98 in long, 100 % polyester. Its width is its gathered width (0.56 m, read from the pictures) times a fullness of 1.8, between the 1.5 and 2 of https://www.ikea.com/us/en/p/teresia-sheer-curtains-1-pair-white-with-rod-pocket-90232331/ (\"Good to know\"). Hung in 6 folds by `hung_cloth`; the folds and the 1 cm hem clearance are choices (the clearance from https://www.diy.com/ideas--advice/home--furnishing/curtains-blinds--shutters/how-to-measure-for-curtains). It is held by the pinch of its 7 clips, not by resting, so the row is bonded. min_thickness is the cloth.",
+          "min_thickness": 0.0015,
+          "held": "bonded"
+        },
+        {
+          "id": "c07",
+          "text": "Sheer panel, hung from 8 clips",
+          "source": "https://www.ikea.com/us/en/p/teresia-sheer-curtains-1-pair-white-with-rod-pocket-90232331/: one panel is 98 in long, 100 % polyester. Its width is its gathered width (0.56 m, read from the pictures) times the page's 2 (\"an extra full look\"). Hung in 7 folds by `hung_cloth`; the folds and thickness are choices. It is held by the pinch of its 8 clips, not by resting, so the row is bonded. min_thickness is the cloth.",
+          "min_thickness": 0.0005,
+          "held": "bonded"
+        },
+        {
+          "id": "c08",
+          "text": "Screws, two heads on each bracket's plate",
+          "source": "A bracket of this kind takes two screws, one over the other. The head's shape and size are modelling choices; its shank, inside the plate and the wall, is not built. The head is fixed to the plate, so the row is bonded. min_thickness is the head's height.",
+          "min_thickness": 0.0025,
+          "held": "bonded"
+        }
+      ],
+      "parts": [
+        {
+          "name": "rod",
+          "listed": "c02",
+          "shape": "lathe",
+          "on": null,
+          "group": "hardware",
+          "role": "solid",
+          "rests_on": [
+            "bracket_l",
+            "bracket_m",
+            "bracket_r"
+          ],
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "finial_l",
+          "listed": "c03",
+          "shape": "lathe",
+          "on": "rod",
+          "group": "hardware",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "finial_r",
+          "listed": "c03",
+          "shape": "lathe",
+          "on": "rod",
+          "group": "hardware",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "bracket_l",
+          "listed": "c01",
+          "shape": "extrude",
+          "on": null,
+          "group": "hardware",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "screw_l_top",
+          "listed": "c08",
+          "shape": "lathe",
+          "on": "bracket_l",
+          "group": "hardware",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "screw_l_low",
+          "listed": "c08",
+          "shape": "lathe",
+          "on": "bracket_l",
+          "group": "hardware",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "bracket_m",
+          "listed": "c01",
+          "shape": "extrude",
+          "on": null,
+          "group": "hardware",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "screw_m_top",
+          "listed": "c08",
+          "shape": "lathe",
+          "on": "bracket_m",
+          "group": "hardware",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "screw_m_low",
+          "listed": "c08",
+          "shape": "lathe",
+          "on": "bracket_m",
+          "group": "hardware",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "bracket_r",
+          "listed": "c01",
+          "shape": "extrude",
+          "on": null,
+          "group": "hardware",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "screw_r_top",
+          "listed": "c08",
+          "shape": "lathe",
+          "on": "bracket_r",
+          "group": "hardware",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "screw_r_low",
+          "listed": "c08",
+          "shape": "lathe",
+          "on": "bracket_r",
+          "group": "hardware",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "ring_h01",
+          "listed": "c04",
+          "shape": "lathe",
+          "on": "rod",
+          "group": "heavy",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "clip_h01",
+          "listed": "c05",
+          "shape": "box",
+          "on": "ring_h01",
+          "group": "heavy",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "ring_h02",
+          "listed": "c04",
+          "shape": "lathe",
+          "on": "rod",
+          "group": "heavy",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "clip_h02",
+          "listed": "c05",
+          "shape": "box",
+          "on": "ring_h02",
+          "group": "heavy",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "ring_h03",
+          "listed": "c04",
+          "shape": "lathe",
+          "on": "rod",
+          "group": "heavy",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "clip_h03",
+          "listed": "c05",
+          "shape": "box",
+          "on": "ring_h03",
+          "group": "heavy",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "ring_h04",
+          "listed": "c04",
+          "shape": "lathe",
+          "on": "rod",
+          "group": "heavy",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "clip_h04",
+          "listed": "c05",
+          "shape": "box",
+          "on": "ring_h04",
+          "group": "heavy",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "ring_h05",
+          "listed": "c04",
+          "shape": "lathe",
+          "on": "rod",
+          "group": "heavy",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "clip_h05",
+          "listed": "c05",
+          "shape": "box",
+          "on": "ring_h05",
+          "group": "heavy",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "ring_h06",
+          "listed": "c04",
+          "shape": "lathe",
+          "on": "rod",
+          "group": "heavy",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "clip_h06",
+          "listed": "c05",
+          "shape": "box",
+          "on": "ring_h06",
+          "group": "heavy",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "ring_h07",
+          "listed": "c04",
+          "shape": "lathe",
+          "on": "rod",
+          "group": "heavy",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "clip_h07",
+          "listed": "c05",
+          "shape": "box",
+          "on": "ring_h07",
+          "group": "heavy",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "cloth_heavy",
+          "listed": "c06",
+          "shape": "box",
+          "on": null,
+          "group": "heavy",
+          "role": "solid",
+          "rests_on": [
+            "clip_h01",
+            "clip_h02",
+            "clip_h03",
+            "clip_h04",
+            "clip_h05",
+            "clip_h06",
+            "clip_h07"
+          ],
+          "materials": [
+            "MustardVelvet"
+          ]
+        },
+        {
+          "name": "ring_s01",
+          "listed": "c04",
+          "shape": "lathe",
+          "on": "rod",
+          "group": "sheer",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "clip_s01",
+          "listed": "c05",
+          "shape": "box",
+          "on": "ring_s01",
+          "group": "sheer",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "ring_s02",
+          "listed": "c04",
+          "shape": "lathe",
+          "on": "rod",
+          "group": "sheer",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "clip_s02",
+          "listed": "c05",
+          "shape": "box",
+          "on": "ring_s02",
+          "group": "sheer",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "ring_s03",
+          "listed": "c04",
+          "shape": "lathe",
+          "on": "rod",
+          "group": "sheer",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "clip_s03",
+          "listed": "c05",
+          "shape": "box",
+          "on": "ring_s03",
+          "group": "sheer",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "ring_s04",
+          "listed": "c04",
+          "shape": "lathe",
+          "on": "rod",
+          "group": "sheer",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "clip_s04",
+          "listed": "c05",
+          "shape": "box",
+          "on": "ring_s04",
+          "group": "sheer",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "ring_s05",
+          "listed": "c04",
+          "shape": "lathe",
+          "on": "rod",
+          "group": "sheer",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "clip_s05",
+          "listed": "c05",
+          "shape": "box",
+          "on": "ring_s05",
+          "group": "sheer",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "ring_s06",
+          "listed": "c04",
+          "shape": "lathe",
+          "on": "rod",
+          "group": "sheer",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "clip_s06",
+          "listed": "c05",
+          "shape": "box",
+          "on": "ring_s06",
+          "group": "sheer",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "ring_s07",
+          "listed": "c04",
+          "shape": "lathe",
+          "on": "rod",
+          "group": "sheer",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "clip_s07",
+          "listed": "c05",
+          "shape": "box",
+          "on": "ring_s07",
+          "group": "sheer",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "ring_s08",
+          "listed": "c04",
+          "shape": "lathe",
+          "on": "rod",
+          "group": "sheer",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "clip_s08",
+          "listed": "c05",
+          "shape": "box",
+          "on": "ring_s08",
+          "group": "sheer",
+          "role": "solid",
+          "materials": [
+            "PaintedMetal"
+          ]
+        },
+        {
+          "name": "cloth_sheer",
+          "listed": "c07",
+          "shape": "box",
+          "on": null,
+          "group": "sheer",
+          "role": "solid",
+          "rests_on": [
+            "clip_s01",
+            "clip_s02",
+            "clip_s03",
+            "clip_s04",
+            "clip_s05",
+            "clip_s06",
+            "clip_s07",
+            "clip_s08"
+          ],
+          "materials": [
+            "Sheer"
+          ]
+        }
+      ],
+      "uses": [],
+      "holds": [],
+      "seats": [],
+      "mounts": [],
+      "done": "A 2.11 m rod 0.04 m across on three brackets 0.146 m deep, with an end piece on each end and 15 rings on it. The right panel is a heavy mustard cloth in six open folds, the left a sheer off-white cloth in seven. Each panel is floor length (2.49 m, its hem 1 cm above the floor) and hangs from a ring at each side edge and one between each two folds, each holding the panel's top edge in a small clip.",
+      "size_class": "piece",
+      "measured": {
+        "kind": "decor",
+        "zones": [
+          "d"
+        ],
+        "snap": "free",
+        "foot": {
+          "w": 2.1882,
+          "d": 0.1499
+        },
+        "bounds": {
+          "X0": -1.0941,
+          "X1": 1.0941,
+          "Z0": 0.0,
+          "Z1": 0.1499
+        },
+        "heights": {
+          "top": 2.5998
+        },
+        "surfaces": [],
+        "slots": [
+          "MustardVelvet",
+          "PaintedMetal",
+          "Sheer"
+        ],
+        "tris": 22008,
+        "export": {
+          "position_bits": null
+        },
+        "hosts": [
+          "bracket_l",
+          "bracket_m",
+          "bracket_r"
+        ]
+      },
+      "view": {
+        "nearest_m": 0.5,
+        "why": "A curtain is seen nearest by a person who walks up to it and draws it by hand, about half a metre away, an arm's length, as for the rolled arm and bar 07's lamp. The rings and clips at its top are seen from a little further, but never nearer. This is an estimate from that use, not a measured study.",
+        "farthest_m": 4.05,
+        "farthest_why": "The room's corner-to-corner diagonal with a standing eye: from an eye 1.6 m up in one corner to the opposite floor corner of the 3.048 by 2.134 m floor is 4.05 m, as in bar 07. No point of the room is farther than that from an eye in it. This is an estimate from the room's size, to be confirmed."
+      }
+    }
+  },
+  "materials": {
+    "MustardVelvet": {
+      "base": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "metal": 0.0,
+      "roughness": 1.0,
+      "why": "read from the owner's picture (the mid-tone velvet for the base, the brightest velvet's hue for the sheen) and chosen by the owner beside two other versions on the armchair; the heavy panel takes the same record value for value, so chair and curtain are one cloth. The base is carried by the pattern, a brushed_pile. light and dark: 1.26 and 0.74 times that base, so the tile's mean is the colour picked. The spread, the 0.08 m patches and the nap's share are look choices, judged beside the owner's picture on the armchair against a stronger and a weaker version: a fine nap with patches one just notices. The tile is a look choice, six patches a side. px_per_m: 2000, four pixels to the 2 mm nap, the pattern's finest feature.",
+      "sheen": {
+        "color": [
+          0.9,
+          0.54,
+          0.008
+        ],
+        "roughness": 0.5
+      },
+      "pattern": {
+        "name": "brushed_pile",
+        "tile_m": [
+          0.5,
+          0.5
+        ],
+        "px_per_m": 2000.0,
+        "params": {
+          "light": [
+            0.693,
+            0.3276,
+            0.00416
+          ],
+          "dark": [
+            0.407,
+            0.1924,
+            0.00244
+          ],
+          "patch_m": 0.08
+        }
+      }
+    },
+    "Sheer": {
+      "base": [
+        0.9,
+        0.9,
+        0.88
+      ],
+      "metal": 0.0,
+      "roughness": 0.5,
+      "why": "the values of bar 08's Sheer, a look choice judged in that bar's swatch picture and kept here so the one pale cloth reads the same in both bars",
+      "transmission": 0.8
+    },
+    "PaintedMetal": {
+      "base": [
+        0.045,
+        0.03,
+        0.025
+      ],
+      "metal": 0.0,
+      "roughness": 0.4,
+      "why": "a look choice: a dark bronze paint on steel (metal 0, as bar 08's DarkMetal reads), read from the owner's reference pictures, judged in this bar's pictures"
+    },
+    "RoomWall": {
+      "base": [
+        0.42,
+        0.33,
+        0.26
+      ],
+      "metal": 0.0,
+      "roughness": 0.9,
+      "why": "a look choice: a warm tan matt paint, lighter than the heavy cloth, read from the owner's reference pictures, judged in this bar's pictures"
+    },
+    "RoomFloor": {
+      "base": [
+        0.09,
+        0.04,
+        0.02
+      ],
+      "metal": 0.0,
+      "roughness": 0.6,
+      "why": "a look choice: a dark brown wooden floor, a plain colour with no grain, read from the owner's reference pictures, judged in this bar's pictures"
+    }
+  }
+}

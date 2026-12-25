@@ -40,11 +40,12 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from model_kit.core.checks import overlap
+from model_kit.core.checks.entries import Gap, unit
 from model_kit.core.checks.overlap import (
     Placed,
     PreparedClip,
     Skipped,
+    SkipReason,
     part_contacts,
     prepare_clip,
     with_body_vertex,
@@ -55,15 +56,14 @@ from model_kit.core.metagate import (
     Check,
     Finding,
     Measures,
-    Plant,
     PlantUnit,
-    Unmeasured,
     scope_of,
 )
 from model_kit.core.scene import PieceGeom, SceneCtx, part_key, piece_key
 from model_kit.core.scope import Scope
 
 NAME = "coverage"
+EXPORTED = "exported part"
 NO_HOLD = "no-hold"
 _TRIANGLE = np.array([[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]])
 
@@ -87,11 +87,6 @@ class Contacts:
     lines: list[str]
 
 
-def _as_coverage(lines: Collection[str]) -> list[str]:
-    """Overlap's skip lines renamed as coverage's own."""
-    return [Unmeasured(f"{NAME}{line[len(overlap.NAME):]}") for line in lines]
-
-
 def _held(c: PreparedClip, inst: Placed, s: int) -> bool:
     """Whether a hold or the seat of the clip is on this piece at sample `s`."""
     return any(z.target == inst.id and z.active[s] for z in c.zones)
@@ -104,9 +99,9 @@ def unheld_contacts(ctx: SceneCtx, clip: Clip, samples: frozenset[int] = frozens
     (which has no inside), is a coverage line, not a contact."""
     c = prepare_clip(ctx, clip)
     if isinstance(c, Skipped):
-        return Contacts({}, _as_coverage(c.lines))
-    lines = _as_coverage([line for line in c.lines
-                          if "(open part" in line or "(no geometry" in line])
+        return Contacts({}, [c.skip.line(NAME)])
+    lines = [skip.line(NAME) for skip in c.skips
+             if skip.reason in (SkipReason.OPEN_PART, SkipReason.NO_GEOMETRY)]
     first: dict[str, float] = {}
     for s in range(len(c.samples.times)):
         if samples and s not in samples:
@@ -124,10 +119,12 @@ def unheld_contacts(ctx: SceneCtx, clip: Clip, samples: frozenset[int] = frozens
     return Contacts(first, lines)
 
 
-def has_contact_test(ctx: SceneCtx, clip: Clip) -> bool:
-    """Whether the clip has a placed or carried piece for the body to touch (test A applies)."""
+def _contact_gap(ctx: SceneCtx, clip: Clip) -> Gap | None:
+    """Why the clip has no contact to look for (test A does not apply), or None when it does."""
     c = prepare_clip(ctx, clip)
-    return not isinstance(c, Skipped) and "A" in c.tests()
+    if isinstance(c, Skipped):
+        return Gap(NO_HOLD, str(c.skip.reason), c.skip.item, measured=False)
+    return None if "A" in c.tests() else Gap(NO_HOLD, "no placed or carried piece", clip.name)
 
 
 def _without_holds(ctx: SceneCtx, clip: Clip, inst: Placed) -> SceneCtx:
@@ -216,6 +213,7 @@ class Coverage:
     name = NAME
     kinds: frozenset[str] = frozenset()  # a scene check: it measures no piece's recipe
     scope = "split"
+    rules = (EXPORTED, NO_HOLD)
 
     def __init__(self, others: Iterable[Check] = (), scope: Scope | None = None) -> None:
         self.others = tuple(others)
@@ -256,11 +254,9 @@ class Coverage:
 
     # --- the check ------------------------------------------------------------------------
 
-    def _ghost(self, ctx: SceneCtx) -> PlantUnit | None:
+    def _ghost(self, ctx: SceneCtx) -> PlantUnit:
         """A copy with one more exported mesh, in a piece that no pack lists: no check reaches
         it, so only coverage can see that nothing measured it."""
-        if not ctx.packs:
-            return None
         pack = min(ctx.packs)
         taken = {k.partition(":")[2] for k in ctx.pieces} | set(ctx.packs[pack].pieces)
         name = free_name(taken, "Ghost")
@@ -268,23 +264,27 @@ class Coverage:
         geometry = {**ctx.pieces, piece_key(pack, name): PieceGeom(name, {part: _TRIANGLE.copy()})}
         item = part_key(pack, name, part)
         planted = dataclasses.replace(ctx, pieces=geometry)
-        return PlantUnit(item, (Plant(f"an unlisted mesh: {item}", item, planted),))
+        return unit(item, [("an unlisted mesh", planted)], rule=EXPORTED)
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
-        units: list[PlantUnit] = []
-        ghost = self._ghost(ctx)
-        if ghost is not None:
-            units.append(ghost)
+        if not ctx.packs:
+            return []  # nothing to export, and no piece for a body to touch
+        units = [self._ghost(ctx)]
+        if not ctx.clips:
+            units.append(Gap(NO_HOLD, "no clip", "scene").unit())
         for clip in ctx.clips.values():
-            if not has_contact_test(ctx, clip):
+            if (gap := _contact_gap(ctx, clip)) is not None:
+                units.append(gap.unit())
                 continue
-            for sunk in sunk_pieces(ctx, clip):
-                item = f"{clip.name} {sunk.label} {NO_HOLD}"
-                units.append(PlantUnit(
-                    item,
-                    tuple(Plant(f"sunk, no hold: {item}", item, planted, samples=frozenset({s}))
-                          for s, planted in sunk.candidates),
-                    not_applicable=sunk.why_none))
+            sunk = sunk_pieces(ctx, clip)
+            if not sunk:
+                units.append(Gap(NO_HOLD, "no piece has a closed part to sink into",
+                                 clip.name).unit())
+            for one in sunk:
+                item = f"{clip.name} {one.label} {NO_HOLD}"
+                units.append(Gap(NO_HOLD, one.why_none, item).unit() if one.why_none else unit(
+                    item, [("sunk, no hold", planted, {s}) for s, planted in one.candidates],
+                    rule=NO_HOLD))
         return units
 
     def run(self, ctx: SceneCtx, only: Collection[str] | None = None,
@@ -293,7 +293,7 @@ class Coverage:
         if only is None or any(not _is_contact(i) for i in only):
             names = ", ".join(o.name for o in self.others) or "none"
             found += [Finding(NAME, item, f"exported, and no check measured it (checks run: "
-                                          f"{names})")
+                                          f"{names})", EXPORTED)
                       for item in self._unmeasured_parts(ctx) if only is None or item in only]
         whole = only is None and not samples
         for clip in ctx.clips.values():
@@ -304,13 +304,13 @@ class Coverage:
                 if only is None or item in only:
                     found.append(Finding(NAME, item, f"the body is inside {label} from frame "
                                                      f"{frame:g}, and no hold or seat of the "
-                                                     "clip is on it then"))
+                                                     "clip is on it then", NO_HOLD))
         return found
 
     def coverage(self, ctx: SceneCtx) -> list[str]:
         lines: list[str] = []
         for clip in ctx.clips.values():
             lines += self._scan(ctx)[clip.name].lines
-            if not has_contact_test(ctx, clip) and not self._scan(ctx)[clip.name].lines:
-                lines.append(f"{NAME}: not applicable (no placed or carried piece): {clip.name}")
+            if (gap := _contact_gap(ctx, clip)) is not None:
+                lines.append(gap.line(NAME))  # a skipped clip's line is there already: one is kept
         return list(dict.fromkeys(lines))

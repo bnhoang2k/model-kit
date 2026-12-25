@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from model_kit.core.checks import (
+    _contact,
     bearing,
     clearance,
     coplanar,
@@ -19,6 +20,7 @@ from model_kit.core.checks import (
     inset_seat,
     markings,
     markings_flush,
+    standing,
     take_apart,
 )
 from model_kit.core.checks.bearing import Bearing
@@ -29,6 +31,7 @@ from model_kit.core.checks.floaters import Floaters
 from model_kit.core.checks.inset_seat import InsetSeat
 from model_kit.core.checks.markings import Markings
 from model_kit.core.checks.markings_flush import MarkingsFlush
+from model_kit.core.checks.standing import Standing
 from model_kit.core.checks.take_apart import TakeApart
 from model_kit.core.errors import BlindCheck
 from model_kit.core.metagate import run_gate
@@ -41,6 +44,7 @@ from .test_clearance import shop_with_lamp_resting
 from .test_coplanar import lifted_mark_scene
 from .test_inset_seat import thing_scene
 from .test_markings_flush import MM, base_and_cap
+from .test_standing import resting_yard
 from .test_take_apart import lane
 
 
@@ -49,11 +53,11 @@ def blind_floaters(monkeypatch):
 
 
 def blind_crossings(monkeypatch):
-    monkeypatch.setattr(crossings, "measure", lambda a, b: crossings.Cross(0.0, 0.0, 0.0))
+    monkeypatch.setattr(crossings, "measure", lambda a, b: _contact.Cross(0.0, 0.0, 0.0))
 
 
 def blind_take_apart(monkeypatch):
-    monkeypatch.setattr(take_apart, "measure", lambda a, b: crossings.Cross(0.0, 0.0, 0.0))
+    monkeypatch.setattr(take_apart, "measure", lambda a, b: _contact.Cross(0.0, 0.0, 0.0))
 
 
 def blind_markings(monkeypatch):
@@ -66,7 +70,9 @@ def blind_markings_flush(monkeypatch):
 
 
 def blind_clearance(monkeypatch):
-    monkeypatch.setattr(clearance._Scan, "_fault", lambda *a, **k: None)
+    for core, nothing in (("_near_fault", None), ("_held_fault", (None, clearance.RESTS)),
+                          ("_sunk", None)):
+        monkeypatch.setattr(clearance._Scan, core, lambda *a, _r=nothing, **k: _r)
 
 
 def blind_inset_seat(monkeypatch):
@@ -75,6 +81,10 @@ def blind_inset_seat(monkeypatch):
 
 def blind_coplanar(monkeypatch):
     monkeypatch.setattr(coplanar, "_shared_plane", lambda *a, **k: (0.0, np.zeros((0, 3))))
+
+
+def blind_standing(monkeypatch):
+    monkeypatch.setattr(standing, "_above", lambda lows, floor, pid: 0.0)
 
 
 def blind_bearing(monkeypatch):
@@ -91,6 +101,8 @@ SCENES = {
     "markings": (Markings, blind_markings, lambda: furniture_ctx("Label")),
     "markings-flush": (MarkingsFlush, blind_markings_flush, lambda: base_and_cap(5 * MM)),
     "clearance": (Clearance, blind_clearance, shop_with_lamp_resting),
+    "standing": (Standing, blind_standing, shop_with_lamp_resting),
+    "standing (yard)": (Standing, blind_standing, resting_yard),
     "inset-seat": (InsetSeat, blind_inset_seat, thing_scene),
     "bearing": (Bearing, blind_bearing, stack),
     "bearing (pallet)": (Bearing, blind_bearing, pallet_ctx),

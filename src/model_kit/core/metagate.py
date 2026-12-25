@@ -15,15 +15,46 @@ on an item that already fails is caught trivially and proves nothing (`lightmap-
 a placement whose real data passes).
 A unit holds one item and the candidate plants to try, in order. `run_gate` runs the real checks
 first and skips a unit whose item already has a real finding. Otherwise it accepts the first
-candidate the check catches. A unit none of whose candidates is caught is blind. `run_gate` still
-tries every unit, then raises `BlindCheck` once, with the verdict and every blind item. A unit
-that does not apply says why (`PlantUnit.not_applicable`), and the gate prints that reason as a
-coverage line.
+candidate the check catches.
+
+The candidates fault a real part, and that part's own shape can cancel the fault: a panel lifted
+along its slot opens no gap. So a unit may also carry a **dummy** (`PlantUnit.dummy`): a small
+specimen added to the copy with the fault built in by construction, judged by the same check with
+the same lengths. It is tried last, only when no real candidate is caught. When the dummy is
+caught the gate goes on and prints a coverage line that says the self-test was proved on a dummy
+and not on that part: the substitute is never silent. A unit none of whose candidates is caught,
+nor its dummy, is blind. `run_gate` still tries every unit, then raises `BlindCheck` once, with
+the verdict and every blind item. A unit that does not apply says why
+(`PlantUnit.not_applicable`), and the gate prints that reason as a coverage line.
+
+A skipped unit proves nothing by itself. When every unit of a check was skipped and the findings
+behind that are all allowed, no fault was planted and nothing fails the run. The gate then tries a
+skipped unit's dummy. With no dummy it prints an `Unmeasured` line, so the run is `partial` and never
+reads as proven. One tried unit is enough: a check proven on another item gets no line.
 
 A scoped run (`run_gate(..., scope=...)`, see `core.scope`) measures only the named pieces in
 the checks marked `scope = "piece"` (`scope_of`): they judge each piece alone. Every other check
 reads the whole scene and runs on it. The first coverage line is an `Unmeasured`, so a scoped run
 is `partial`, never `passed`: a gate on the whole scene is the pass.
+
+A rule can be named (`Finding.rule`, `Plant.rule`). Two rules of one check may report on one item,
+so an item alone lets a sibling answer for a blind rule. A plant that names its rule is caught only
+by a finding of that rule, is skipped only when that rule already reports the item, and proves only
+that rule. The pattern for a check of several rules:
+
+- a module constant for each rule (`FLOATS = "floats"`), and all of them in the check's `rules`;
+- each `Finding` names one of them as its fourth field: a check that joins several faults in one
+  detail gives one finding for each;
+- `plants` gives, for each rule, a unit whose plants name it. Where the real part may not show the
+  fault, the unit's `dummy` does: a small specimen with the fault built in;
+- where the scene gives a rule nothing to judge, a not-applicable unit names the rule in
+  `PlantUnit.rules`. When a line of the check's own coverage already ends with the same
+  `(<reason>): <item>`, whatever word it starts with, the gate does not print it twice.
+
+A listed rule that no unit stands for is not proven, so the gate says so in an `Unmeasured` line and
+the run is `partial`. The same holds for a check that gives no unit at all, unless the scene holds
+nothing for it: the table it reads (`Check.reads`) is empty, or its own coverage says why and it
+measured no part. A check of one rule names none: any plant it catches proves it.
 
 A plant can also name the samples it touched (`Plant.samples`, indexes into the clip's
 samples). A check that works per sample measures just those; empty means every sample. Items
@@ -62,6 +93,7 @@ from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
+from . import memo
 from .errors import BlindCheck, ManifestError
 
 if TYPE_CHECKING:
@@ -81,6 +113,9 @@ class Finding:
     check: str
     item: str
     detail: str
+    rule: str = ""
+    """The rule of the check that reports it, for a check whose rules share an item. It is not in
+    `line()`: an allow line and a pin name the check and the item."""
 
     def line(self) -> str:
         return f"{self.check} | {self.item} | {self.detail}"
@@ -93,12 +128,14 @@ class Plant:
     A finding on any other item does not count, so a real fault elsewhere cannot hide a blind plant.
     `scope` names the items the meta-gate measures on the copy; it always holds `item`.
     `samples` names the sample indexes the fault touches; empty means every sample.
+    `rule` names the rule that must report it (`Finding.rule`); empty means any rule of the check.
     """
     label: str
     item: str
     ctx: Any
     scope: frozenset[str] = frozenset()
     samples: frozenset[int] = frozenset()
+    rule: str = ""
 
     def __post_init__(self) -> None:
         self.scope = frozenset(self.scope) | {self.item}
@@ -111,19 +148,43 @@ class PlantUnit:
 
     The candidates are built from geometry only, never from the check's own verdict. The gate
     accepts the first candidate the check catches and stops; none caught is a `BlindCheck`.
+    `dummy` is a plant on an added specimen, so its item is the specimen's own. The gate tries it
+    only when no candidate is caught, and says so in a coverage line.
     `not_applicable` set means the item has no candidates: the gate prints the reason.
+    `rules` names the rules a unit with no plant speaks for: those that do not apply, or those a
+    unit that found nothing to plant on should have planted. A unit's plants name its rule instead.
     """
     item: str
     candidates: tuple[Plant, ...]
     not_applicable: str = ""
+    dummy: Plant | None = None
+    rules: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if self.not_applicable and self.candidates:
+        if self.not_applicable and (self.candidates or self.dummy):
             raise ValueError(f"{self.item}: a not-applicable unit holds no candidates")
+        if self.rules and self._plants:
+            raise ValueError(f"{self.item}: its plants name its rule, so `rules` must be empty")
         for plant in self.candidates:
             if plant.item != self.item:
                 raise ValueError(f"{self.item}: candidate plants {plant.item}; a fault that "
                                  "shows on another item is the blindness the gate rules out")
+        if len({plant.rule for plant in self._plants}) > 1:
+            raise ValueError(f"{self.item}: its plants name different rules; one unit proves one")
+
+    @property
+    def _plants(self) -> tuple[Plant, ...]:
+        return self.candidates if self.dummy is None else (*self.candidates, self.dummy)
+
+    @property
+    def rule(self) -> str:
+        """The one rule its plants name; empty when they name none."""
+        return next((plant.rule for plant in self._plants), "")
+
+    @property
+    def name(self) -> str:
+        """The item, and the rule when the plants name one, for a coverage or a blind line."""
+        return f"{self.item} ({self.rule} rule)" if self.rule else self.item
 
 
 class Check(Protocol):
@@ -140,6 +201,14 @@ class Check(Protocol):
     """Where the fact and its numbers come from: a link or a citation. Optional like `principle`."""
     scope: Literal["piece", "scene", "split"] = "scene"
     """How a scoped run treats the check (`scope_of`). Optional: the default is `scene`."""
+
+    rules: tuple[str, ...] = ()
+    """Every rule its findings name (`Finding.rule`). A check of one rule has none. A rule no unit
+    stood for makes the run `partial`, so an untested rule is never a silent pass."""
+
+    reads: str = ""
+    """The field of the scene that holds all it judges (`clips`, `rigs`, `bake`, `materials`). When
+    that is empty the check has nothing to judge, and need not say so. Optional."""
 
     def plants(self, ctx: Any) -> Iterable[PlantUnit]:
         """The plant units, from geometry only."""
@@ -197,15 +266,24 @@ def run_gate(checks: list[Check], ctx: Any, allow: Allowlist | None,
              scope: Scope | None = None,
              on_timing: Callable[[Timing], None] | None = None) -> Verdict:
     """Run the real checks, then every plant unit. A unit whose item already has a real finding
-    is skipped. Every unit is tried; when any is blind (none of its candidates is caught), the run
-    raises one `BlindCheck` that lists them all and carries the verdict the run would have had.
+    is skipped; a check whose units were all skipped behind allowed findings is proved on a dummy or
+    reads `Unmeasured`. Every other unit is tried; when any is blind (none of its candidates is caught, nor its
+    dummy), the run raises one `BlindCheck` that lists them all and carries the verdict the run would have had.
     With `scope`, each `piece` check runs its real run, coverage and plants on `scope.scene(ctx)`,
     built once; every other check runs on `ctx`. `scope.line()` leads the coverage, so the run is
     `partial`. The allowlist hears every check as having run, but a line whose pattern matches a
     `piece` or `split` check is never judged stale, because the full run may use it.
     `Verdict.timings` holds the real, coverage and plants seconds of each check, read from
     `clock`. `on_timing` hears each `Timing` the moment its phase ends, in the order of
-    `Verdict.timings`, so a run that stops keeps the phases that ended."""
+    `Verdict.timings`, so a run that stops keeps the phases that ended.
+    The whole run is one `memo.session()`: checks share repeated work and nothing outlives it."""
+    with memo.session():
+        return _run_gate(checks, ctx, allow, clock, scope=scope, on_timing=on_timing)
+
+
+def _run_gate(checks: list[Check], ctx: Any, allow: Allowlist | None,
+              clock: Callable[[], float], *, scope: Scope | None,
+              on_timing: Callable[[Timing], None] | None) -> Verdict:
     if not checks:
         return Verdict("partial", 0, ["no checks ran"], [])
     timings: list[Timing] = []
@@ -226,27 +304,61 @@ def run_gate(checks: list[Check], ctx: Any, allow: Allowlist | None,
         start = clock()
         real[id(check)] = check.run(seen(check))
         timed(check, "real", start)
-    coverage: list[str] = [scope.line()] if scope is not None else []
-    blind: list[str] = []
-    for check in checks:
-        start = clock()
-        coverage.extend(check.coverage(seen(check)))
-        timed(check, "coverage", start)
-        failing = {f.item for f in real[id(check)]}
-        start = clock()
-        for unit in check.plants(seen(check)):
-            if unit.not_applicable:
-                coverage.append(f"{check.name}: not applicable ({unit.not_applicable}): "
-                                f"{unit.item}")
-            elif unit.item not in failing and not any(
-                    _caught(check, plant) for plant in unit.candidates):
-                blind.append(f"{check.name}: {unit.item}")
-        timed(check, "plants", start)
     findings = [f for check in checks for f in real[id(check)]]
     allowed: list[str] = []
     if allow is not None:
         findings, allowed_pairs = allow.apply(findings)
         allowed = [f"allowed: {f.line()} (reason: {reason})" for f, reason in allowed_pairs]
+    standing = {(f.check, f.item) for f in findings}  # the findings that fail the run
+    coverage: list[str] = [scope.line()] if scope is not None else []
+    blind: list[str] = []
+    for check in checks:
+        start = clock()
+        said = list(check.coverage(seen(check)))
+        coverage.extend(said)
+        timed(check, "coverage", start)
+        reported = {(f.item, rule) for f in real[id(check)] for rule in (f.rule, "")}
+        caught = _Catcher(check)
+        named: set[str] = set()  # the rules some unit stands for
+        proven: set[str] = set()
+        skipped: dict[str, list[PlantUnit]] = {}  # by rule
+        start = clock()
+        units = list(check.plants(seen(check)))
+        for unit in units:
+            named |= {unit.rule, *unit.rules}
+            if unit.not_applicable:
+                why = f"({unit.not_applicable}): {unit.item}"
+                # the check's own coverage may say it already, as `skipped` or `not judged`
+                if not any(line.startswith(f"{check.name}: ") and line.endswith(f" {why}")
+                           for line in coverage):
+                    coverage.append(f"{check.name}: not applicable {why}")
+                continue
+            if (unit.item, unit.rule) in reported:
+                skipped.setdefault(unit.rule, []).append(unit)
+            elif any(caught(p) for p in unit.candidates):
+                proven.add(unit.rule)
+            elif unit.dummy is not None and caught(unit.dummy):
+                line = (f"{check.name}: self-test proved on a dummy, not on this part (no fault "
+                        f"planted on the part itself showed): {unit.name}")
+                if line not in coverage:  # two units can share an item
+                    coverage.append(line)
+                proven.add(unit.rule)
+            else:
+                blind.append(f"{check.name}: {unit.name}")
+        # A finding that is not allowed fails the run, so only allowed ones can leave a check that
+        # was never tried behind a pass.
+        for rule, behind in skipped.items():
+            if rule not in proven and not any((check.name, u.item) in standing for u in behind):
+                _prove_skipped(check, caught, behind, coverage, blind)
+        bare = [rule for rule in getattr(check, "rules", ()) if rule not in named]
+        if units and bare:
+            coverage.append(Unmeasured(f"{check.name}: no fault planted for these rules, so a blind "
+                                       f"one would not show: {', '.join(bare)}"))
+        elif not units and _should_plant(check, seen(check), said):
+            coverage.append(Unmeasured(f"{check.name}: no fault planted and no reason given, so a "
+                                       "blind check would not show"))
+        timed(check, "plants", start)
+    if allow is not None:
         spared = [check.name for check in checks
                   if scope is not None and scope_of(check) != "scene"]
         findings = findings + allow.problems(ran=[check.name for check in checks], spared=spared)
@@ -259,10 +371,48 @@ def run_gate(checks: list[Check], ctx: Any, allow: Allowlist | None,
     return verdict
 
 
-def _caught(check: Check, plant: Plant) -> bool:
-    """The check, run on the planted copy over the plant's scope, reports on the plant's item."""
-    found = check.run(plant.ctx, only=plant.scope, samples=plant.samples)
-    return any(f.item == plant.item for f in found)
+def _should_plant(check: Check, ctx: Any, said: list[str]) -> bool:
+    """Whether a check that gave no unit owes one: the scene holds what it reads, and it measured
+    a part or did not say why it judged nothing."""
+    table = getattr(check, "reads", "")
+    if table and not getattr(ctx, table):
+        return False
+    return not said or (isinstance(check, Measures) and bool(check.measured(ctx)))
+
+
+def _prove_skipped(check: Check, caught: _Catcher, skipped: list[PlantUnit], coverage: list[str],
+                   blind: list[str]) -> None:
+    """The proof of a check (or of one rule of it) none of whose units was tried, because each unit's item already has an
+    allowed finding. A dummy still shows that the check can see its fault. With none to try, the
+    check's catch is not shown, and an `Unmeasured` line says so."""
+    unit = next((u for u in skipped if u.dummy is not None), None)
+    if unit is None:
+        items = ", ".join(dict.fromkeys(u.name for u in skipped))
+        coverage.append(Unmeasured(f"{check.name}: self-test not run (every part it could plant on "
+                                   f"already has an allowed finding): {items}"))
+    elif caught(unit.dummy):
+        coverage.append(f"{check.name}: self-test proved on a dummy, not on this part (it already "
+                        f"has an allowed finding): {unit.name}")
+    else:
+        blind.append(f"{check.name}: {unit.name}")
+
+
+class _Catcher:
+    """Whether a check catches a plant: run on the planted copy over the plant's scope, it reports
+    the plant's rule on the plant's item. The last copy's findings are kept, so that units of several
+    rules that share one planted copy measure it once."""
+
+    def __init__(self, check: Check) -> None:
+        self._check = check
+        self._last: tuple[Plant, list[Finding]] | None = None
+
+    def __call__(self, plant: Plant) -> bool:
+        if self._last is None or not (
+                self._last[0].ctx is plant.ctx and self._last[0].scope == plant.scope
+                and self._last[0].samples == plant.samples):
+            self._last = (plant, self._check.run(plant.ctx, only=plant.scope,
+                                                 samples=plant.samples))
+        return any(f.item == plant.item and plant.rule in ("", f.rule) for f in self._last[1])
 
 
 def emit_lines(verdict: Verdict) -> None:

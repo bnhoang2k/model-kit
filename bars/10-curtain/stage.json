@@ -1,0 +1,29 @@
+{
+  "stage": 1,
+  "layout": "wall",
+  "mode": "full",
+  "texels_per_m": 128,
+  "samples": 256,
+  "seed": 1,
+  "layers": ["key"],
+  "live": [],
+  "lights": {
+    "key": {"kind": "area", "position": [0.0, 2.2, 2.0], "direction": [0.0, -0.45, -1.0],
+            "size": [2.4, 1.2], "layer": "key"}
+  },
+  "cameras": {
+    "near": {"position": [0.7, 1.4, 0.7], "target": [0.7, 1.4, 0.0], "fov_deg": 50, "aspect": 1.0},
+    "far": {"position": [0.0, 1.6, 4.05], "target": [0.0, 1.4, 0.0], "fov_deg": 50, "aspect": 1.5},
+    "near_sheer": {"position": [-0.7, 1.4, 0.7], "target": [-0.7, 1.4, 0.0], "fov_deg": 50, "aspect": 1.0},
+    "far_sheer": {"position": [-0.65, 1.6, 4.05], "target": [-0.65, 1.4, 0.0], "fov_deg": 50, "aspect": 1.5},
+    "far_heavy": {"position": [0.65, 1.6, 4.05], "target": [0.65, 1.4, 0.0], "fov_deg": 50, "aspect": 1.5},
+    "left_of_sheer": {"position": [-1.4, 1.6, 0.7], "target": [-0.65, 1.25, 0.1], "fov_deg": 50, "aspect": 1.0},
+    "right_of_sheer": {"position": [0.1, 1.6, 0.7], "target": [-0.65, 1.25, 0.1], "fov_deg": 50, "aspect": 1.0},
+    "left_of_heavy": {"position": [-0.1, 1.6, 0.7], "target": [0.65, 1.25, 0.1], "fov_deg": 50, "aspect": 1.0},
+    "right_of_heavy": {"position": [1.4, 1.6, 0.7], "target": [0.65, 1.25, 0.1], "fov_deg": 50, "aspect": 1.0},
+    "edge_of_sheer": {"position": [-1.0, 1.6, 1.2], "target": [-0.9, 1.4, 0.1], "fov_deg": 100, "aspect": 1.0},
+    "edge_of_heavy": {"position": [1.0, 1.6, 1.2], "target": [0.9, 1.4, 0.1], "fov_deg": 100, "aspect": 1.0},
+    "end_of_sheer": {"position": [-1.45, 1.6, 0.4], "target": [-0.95, 1.6, 0.1], "fov_deg": 140, "aspect": 1.0},
+    "end_of_heavy": {"position": [1.45, 1.6, 0.4], "target": [0.95, 1.6, 0.1], "fov_deg": 140, "aspect": 1.0}
+  }
+}

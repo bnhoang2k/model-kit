@@ -1,0 +1,38 @@
+{
+  "layout": "room",
+  "frame": "gltf",
+  "placements": {
+    "room": {
+      "pack": "armchair",
+      "piece": "Room",
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "quaternion": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    "chair": {
+      "pack": "armchair",
+      "piece": "Armchair",
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "quaternion": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rests_on": "room"
+    }
+  },
+  "stands": {}
+}

@@ -206,7 +206,7 @@ def findings(ctx):
 def accepted_plants(ctx) -> list:
     """The candidate the gate accepts from each unit (the first the check catches)."""
     check = Trace()
-    return [accepted(check, u) for u in check.plants(ctx)]
+    return [accepted(check, u) for u in check.plants(ctx) if not u.not_applicable]
 
 
 def plants_caught(ctx, labels) -> bool:
@@ -512,7 +512,11 @@ def test_keyed_seated_clip_through_all_three_checks():
     assert verdict.status == "passed"
     assert set(verdict.coverage) == {"must-touch: not applicable (no holds): hit",
                                      "reach: not applicable (keyed): hit",
-                                     "trace: not applicable (keyed targets): hit"}
+                                     "trace: not applicable (keyed targets): hit",
+                                     ("trace: not applicable (no measured target has a baked point): "
+                                      "stale rule"),
+                                     ("trace: not applicable (no measured target is a hold): "
+                                      "off-surface rule")}
     assert plants_caught(ctx, ["seat"])
     off = [want + [0.0, CALIBRATION_FAIL * TOL, 0.0] if t == 9 else r
            for t, r in zip(TIMES, roots)]
@@ -607,7 +611,7 @@ def test_a_seat_ref_target_is_traced():
     stale = findings(retarget(ctx, baked=tuple(baked_of(ctx) + [0.0, CALIBRATION_FAIL * TOL, 0])))
     assert len(stale) == 1 and "stale" in stale[0].detail and "kit:Throne.top" in stale[0].item
     units = list(Trace().plants(ctx))  # its own point moves: the stale test has a plant
-    assert [u.item for u in units] == [stale[0].item]
+    assert [u.item for u in units if not u.not_applicable] == [stale[0].item]
     assert plants_caught(ctx, ["stale"])
 
 
@@ -831,7 +835,7 @@ def test_trace_plants_caught_on_two_pieces():
 
 def test_a_stale_unit_tries_the_move_one_way_and_then_the_other():
     ctx = make_ctx()
-    (stale, _) = Trace().plants(ctx)
+    stale = Trace().plants(ctx)[0]
     first, second = stale.candidates
     was = np.asarray(ctx.packs["kit"].pieces["Plate"].holds[0].point)
 

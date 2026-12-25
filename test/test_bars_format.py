@@ -194,7 +194,7 @@ def test_wheel_ships_bars(tmp_path):
     # Build from a copy of the repo that holds files which must stay out of the wheel.
     src = tmp_path / "repo"
     src.mkdir()
-    for name in ("pyproject.toml", "hatch_build.py", "README.md", "AGENTS.md"):
+    for name in ("pyproject.toml", "hatch_build.py", "README.md", "AGENTS.md", "REFERENCE.md"):
         shutil.copy(REPO / name, src / name)
     ignore = shutil.ignore_patterns("__pycache__", "*.blend", "*.blend1", "scene")
     shutil.copytree(REPO / "src", src / "src", ignore=ignore)
@@ -213,7 +213,8 @@ def test_wheel_ships_bars(tmp_path):
     assert "model_kit/_bars/99-x/keep.json" in bars
     assert [n for n in bars if n.startswith("model_kit/_bars/99-x/")] == ["model_kit/_bars/99-x/keep.json"]
     assert not [n for n in bars if n.endswith((".gitignore", ".txt", ".yaml", ".blend", ".blend1"))]
-    assert zipfile.ZipFile(wheel).read("model_kit/AGENTS.md") == (REPO / "AGENTS.md").read_bytes()
+    for name in ("AGENTS.md", "REFERENCE.md"):
+        assert zipfile.ZipFile(wheel).read(f"model_kit/{name}") == (REPO / name).read_bytes()
     assert "model_kit/kinds/assembly/rules.md" in zipfile.ZipFile(wheel).namelist()  # guide --where
 
 
@@ -298,13 +299,14 @@ def test_a_bad_allowlist_raises(tmp_path, allow, text, match):
 
 
 @pytest.mark.parametrize(("line", "code", "last"), [
-    ("reach | * -> kit:Plate.top_R | the plate is out of reach on purpose", 0, "passed"),
+    ("reach | * -> kit:Plate.top_R | the plate is out of reach on purpose", 1, "partial"),
     ("reach | * -> kit:Other.top_R | another plate is out of reach on purpose", 1, "failed: 2"),
 ])
 def test_the_gate_reads_the_bar_allowlist_and_fails_an_unallowed_finding(tmp_path, capsys, line,
                                                                         code, last):
     """A real gate run through `gate_args`: the line that names the finding lets it through with
-    its reason; a line that names another item leaves the finding a failure (and is stale)."""
+    its reason; a line that names another item leaves the finding a failure (and is stale). The
+    allowed target is the only one, so no reach plant was tried and the run is partial."""
     folder = _with_allow(tmp_path, "redbud.allow", line + "\n")
     (folder / "scene").rmdir()
     save_scene(make_ctx(at=(1.2, 0.0, 0.0)), folder / "scene")
@@ -313,4 +315,4 @@ def test_the_gate_reads_the_bar_allowlist_and_fails_an_unallowed_finding(tmp_pat
     assert out.splitlines()[-1] == last
     reach = [ln for ln in err.splitlines() if ln.startswith("reach | ")]
     allowed = [ln for ln in err.splitlines() if ln.startswith("allowed: reach | ")]
-    assert (len(reach), len(allowed)) == ((0, 1) if code == 0 else (1, 0)), err
+    assert (len(reach), len(allowed)) == ((0, 1) if last == "partial" else (1, 0)), err

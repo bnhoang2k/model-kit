@@ -25,10 +25,10 @@ A rig with no `mirror` has no left and right to swap: the check prints
 Only the source's holds and targets are mapped; a mirrored clip may hold more. The plants are one
 unit per item, built from the clips alone (never from which hold or target the check matches):
 each drops one swap on every hold (or every target) of a copy of the mirrored clip. For a hold:
-the `who` is left unswapped, the hold is left unswapped, the `when` windows move past every
-window of the two clips, and last the mirrored clip loses its holds. For a target: the chain is
-left unswapped, and the keys move past every key of the two clips. The gate tries them in order
-and stops the run when the check catches none.
+the `who` is left unswapped, the hold is left unswapped, the `when` becomes one inside the clip's
+frames that no hold of the two clips has, and last the mirrored clip loses its holds. For a target:
+the chain is left unswapped, and the keys move past every key of the two clips. The gate tries them
+in order and stops the run when the check catches none.
 """
 
 from __future__ import annotations
@@ -41,13 +41,14 @@ import numpy as np
 from model_kit.core.checks.entries import Entry, unit
 from model_kit.core.checks.sides import OTHER, right_of, use_of
 from model_kit.core.errors import ManifestError
-from model_kit.core.manifest import Clip, ClipHold, MirrorSpec, anchor
+from model_kit.core.manifest import Clip, ClipHold, MirrorSpec, Window, anchor
 from model_kit.core.metagate import Finding, PlantUnit, Unmeasured
 from model_kit.core.scene import SceneCtx, piece_key, rig_spec
 from model_kit.core.sight import contact_length
 from model_kit.core.solve import other_side
 
 NAME = "mirror-pair"
+HOLD, TARGET = "hold", "target"  # its rules
 
 
 def _with_clip(ctx: SceneCtx, clip: Clip) -> SceneCtx:
@@ -111,7 +112,7 @@ def _hold_entry(ctx: SceneCtx, source: Clip, mirrored: Clip, i: int, mirror, ite
         detail = (f"{src.ref.pack}:{found.piece.name} has no hold of side {OTHER[spot.side]} "
                   f"within reach of {src.ref}'s point reflected through station {use.id!r}")
 
-    return Entry(item, bool(hits), detail)
+    return Entry(item, bool(hits), detail, HOLD)
 
 
 def _target_entry(ctx: SceneCtx, source: Clip, mirrored: Clip, j: int, mirror, item: str
@@ -122,7 +123,7 @@ def _target_entry(ctx: SceneCtx, source: Clip, mirrored: Clip, j: int, mirror, i
     detail = (f"{mirrored.name} has no target at key {src.key} on chain {chain!r} "
               f"(the mirror of {src.chain!r})")
 
-    return Entry(item, bool(hits), detail)
+    return Entry(item, bool(hits), detail, TARGET)
 
 
 def _mirrored(ctx: SceneCtx) -> Iterator[tuple[Clip, Clip, MirrorSpec, str]]:
@@ -162,6 +163,15 @@ def _past(*spans: tuple[float, float]) -> float:
     return max(b for _, b in spans) - min(a for a, _ in spans) + 1.0
 
 
+def _free_when(frames: tuple[int, int], used: list[tuple[Window, ...]]) -> tuple[Window, ...]:
+    """A `when` of one instant inside `frames` that is not in `used`. Of one more instant than
+    there are used ones, at least one is free."""
+    start, end = frames
+    count = len(used) + 1
+    instants = (start + (end - start) * k / count for k in range(count))
+    return next(when for t in instants if (when := ((t, t),)) not in used)
+
+
 def _hold_units(ctx: SceneCtx, source: Clip, mirrored: Clip, head: str) -> Iterator[PlantUnit]:
     """Per source hold, copies of the mirrored clip with a swap dropped on every one of its holds,
     so whichever hold the check matches is broken."""
@@ -169,16 +179,16 @@ def _hold_units(ctx: SceneCtx, source: Clip, mirrored: Clip, head: str) -> Itera
         holds = tuple(dataclasses.replace(h, **change(h)) for h in mirrored.holds)
         return _with_clip(ctx, dataclasses.replace(mirrored, holds=holds))
 
-    windows = [w for h in (*source.holds, *mirrored.holds) for w in h.when]
-    by = _past(*windows) if windows else 0.0
+    free = _free_when(mirrored.frames, [h.when for h in (*source.holds, *mirrored.holds)])
     for i, src in enumerate(source.holds):
         if _unread(ctx, source, i, f"{head} holds[{i}]") is not None:
             continue  # no contact length: the coverage line says so
         yield unit(f"{head} holds[{i}]", [
             ("unswapped who", edit(lambda h, src=src: {"who": src.who})),
             ("unswapped hold", edit(lambda h, src=src: {"ref": src.ref})),
-            ("shifted when", edit(lambda h: {"when": tuple((a + by, b + by) for a, b in h.when)})),
-            ("no holds", _with_clip(ctx, dataclasses.replace(mirrored, holds=())))])
+            ("other when", edit(lambda h: {"when": free})),
+            ("no holds", _with_clip(ctx, dataclasses.replace(mirrored, holds=())))],
+                   rule=HOLD)
 
 
 def _target_units(ctx: SceneCtx, source: Clip, mirrored: Clip, head: str
@@ -192,17 +202,24 @@ def _target_units(ctx: SceneCtx, source: Clip, mirrored: Clip, head: str
     for j, src in enumerate(source.targets):
         yield unit(f"{head} targets[{j}]", [
             ("unswapped chain", edit(lambda t, src=src: {"chain": src.chain})),
-            ("moved key", edit(lambda t: {"key": t.key + by}))])
+            ("moved key", edit(lambda t: {"key": t.key + by}))], rule=TARGET)
 
 
 def _units(ctx: SceneCtx) -> Iterator[PlantUnit]:
     for mirrored, source, _, head in _mirrored(ctx):
-        yield from _hold_units(ctx, source, mirrored, head)
-        yield from _target_units(ctx, source, mirrored, head)
+        holds = list(_hold_units(ctx, source, mirrored, head))
+        targets = list(_target_units(ctx, source, mirrored, head))
+        yield from (*holds, *targets)
+        if not holds:
+            yield PlantUnit(f"{head} holds", (), rules=(HOLD,), not_applicable=(
+                "no hold of the source can be judged" if source.holds else "the source has no hold"))
+        if not targets:
+            yield PlantUnit(f"{head} targets", (), rules=(TARGET,),
+                            not_applicable="the source has no key target")
 
 
 def _findings(ctx: SceneCtx, only: Collection[str] | None) -> list[Finding]:
-    return [Finding(NAME, e.item, e.detail) for e in _entries(ctx, only) if not e.ok]
+    return [Finding(NAME, e.item, e.detail, e.rule) for e in _entries(ctx, only) if not e.ok]
 
 
 def _not_applicable(ctx: SceneCtx) -> Iterator[str]:
@@ -218,6 +235,8 @@ def _not_applicable(ctx: SceneCtx) -> Iterator[str]:
 class MirrorPair:
     name = NAME
     kinds: frozenset[str] = frozenset()  # a clip check: it measures no piece's recipe
+    reads = "clips"
+    rules = (HOLD, TARGET)
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
         return list(_units(ctx))

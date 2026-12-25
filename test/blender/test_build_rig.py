@@ -5,13 +5,13 @@ import json
 from pathlib import Path
 
 import pytest
+from run_limits import HANG
 
 from model_kit.blender.runner import run_blender
 from model_kit.core.glb import read_glb_json
 from model_kit.core.manifest import View, load_pack
 from model_kit.core.units import load_style
 
-TIMEOUT = 300
 FIX = Path(__file__).resolve().parents[1] / "core" / "fixtures"
 TOY = FIX / "toy.pack.json"
 STYLE = FIX / "shop.style.json"
@@ -67,7 +67,7 @@ def _run(tmp_path: Path, body: str, *, blend: Path | None = None, out: Path | No
     script = tmp_path / "script.py"
     script.write_text(PRELUDE + body)
     out = out if out is not None else tmp_path / "out"
-    result = run_blender(script, [str(TOY), str(STYLE), str(out)], blend=blend, timeout=TIMEOUT)
+    result = run_blender(script, [str(TOY), str(STYLE), str(out)], blend=blend, timeout=HANG)
     assert "Traceback" not in result.log, result.log
     assert result.ok, result.log
     return result

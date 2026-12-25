@@ -1,0 +1,25 @@
+{
+  "stage": 2,
+  "layout": "bench",
+  "mode": "full",
+  "texels_per_m": 64,
+  "placement_texels_per_m": {"board": 128},
+  "samples": 256,
+  "seed": 1,
+  "layers": ["key"],
+  "live": [],
+  "lights": {
+    "key": {"kind": "area", "position": [0.0, 1.6, 1.4], "direction": [0.0, -1.5, -1.5],
+            "size": [3.0, 1.0], "layer": "key"}
+  },
+  "cameras": {
+    "front": {"position": [0.0, 0.2, 0.5], "target": [0.0, 0.2, 0.0],
+              "fov_deg": 50, "aspect": 1.5},
+    "over": {"position": [0.0, 3.5074, 1.625], "target": [0.0, 0.0, -0.4],
+             "fov_deg": 50, "aspect": 1.5}
+  },
+  "reflections": {
+    "panels": {"position": [0.0, 0.178, 0.103],
+               "why": "CHOICE: about 0.10 m in front of the panels' faces, at about their mid height, where the shiny panels are. A reflection picture is exact only where it is taken. The floor takes this point too, as the only point."}
+  }
+}

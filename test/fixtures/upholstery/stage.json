@@ -1,0 +1,20 @@
+{
+  "stage": 1,
+  "layout": "room",
+  "mode": "full",
+  "texels_per_m": 256,
+  "samples": 256,
+  "seed": 1,
+  "layers": ["key"],
+  "live": [],
+  "lights": {
+    "key": {"kind": "area", "position": [-0.1, 1.6, 1.6], "direction": [0.0, -1.2, -1.0],
+            "size": [1.0, 1.0], "layer": "key"}
+  },
+  "cameras": {
+    "outside": {"position": [-0.5283, 0.5903, 0.9719], "target": [-0.12, 0.25, 0.55],
+                "fov_deg": 50, "aspect": 1.5},
+    "inside": {"position": [0.3354, 0.5545, 0.9276], "target": [-0.03, 0.25, 0.55],
+               "fov_deg": 50, "aspect": 1.5}
+  }
+}

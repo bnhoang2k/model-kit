@@ -21,13 +21,15 @@ to a default point. A placement that cannot be read as a joint gets no touch ite
 guest has no geometry for its `takes` part, or the host has none for the part the mount names
 ("no geometry"), or the guest piece declares no `view` ("no contact length").
 
-The plants are one unit per item, built from the layout and the manifest alone (never from the
-gap the check measures): the guest moved `CALIBRATION_FAIL` times the contact length along the
-mount's
-axis (turned by the host placement), forward and back, then along each side of the host's frame,
-the gate trying each in turn; the host mount's `fits` set to a piece the guest is not; the host
-mount made a `power` port. The gate stops the run when the check catches none of a unit's
-candidates. A scene where no placement sits on a mount has nothing to receive, and says so in a
+The plants are one unit per rule, built from the layout, the manifest and the geometry alone (never
+from the gap the check measures). The touch item has three rules, the joint helper's: the point is off
+the guest (the guest moved `CALIBRATION_FAIL` times the contact length along the mount's axis, turned
+by the host placement, forward and back, then along each side of the host's frame), the point is off
+the host part, and the two parts are apart (for both, the guest and the mount's point moved, see
+`joints.moved`). Each has a dummy, `joints.specimen` in place of the two parts, for a guest whose
+shape cancels the move. For the other two items the host mount's `fits` is set to a piece the guest
+is not, and the host mount is made a `power` port; the dummy is a copy of the layout with it. The gate tries the candidates in turn and stops
+the run when the check catches none. A scene where no placement sits on a mount has nothing to receive, and says so in a
 plain line.
 """
 
@@ -40,17 +42,19 @@ from dataclasses import dataclass
 import numpy as np
 
 from model_kit.core.checks import joints
+from model_kit.core.checks._contact import place_corners
 from model_kit.core.checks.entries import Entry, unit
 from model_kit.core.checks.pieces import free_name, part_mesh, with_piece
 from model_kit.core.errors import ManifestError
 from model_kit.core.geom import NO_DIRECTION
 from model_kit.core.manifest import Layout, LayoutPlacement, Mount, Piece, Placement
-from model_kit.core.metagate import Finding, PlantUnit, Unmeasured
-from model_kit.core.scene import SceneCtx, part_key, piece_key
+from model_kit.core.metagate import Finding, Plant, PlantUnit, Unmeasured
+from model_kit.core.scene import PieceGeom, SceneCtx, part_key, piece_key
 from model_kit.core.sight import contact_length
 from model_kit.core.tolerances import CALIBRATION_FAIL
 
 NAME = "receiver"
+FITS, PORT = "fits", "port"  # its own rules; those of the touch item are the joint helper's
 PRINCIPLE = joints.PRINCIPLE
 SOURCE = joints.SOURCE
 PORT_KINDS = joints.PORT_KINDS  # the mount kinds that take a connector end
@@ -191,36 +195,83 @@ def _entries(ctx: SceneCtx, only: Collection[str] | None) -> Iterator[Entry]:
                 yield Entry(touch, joint.seated,
                             f"{seat.guest_key} {seat.mount.takes} on {seat.host.pack}:"
                             f"{seat.host.piece}.{seat.mount.id} ({seat.mount.part}): "
-                            f"{joint.detail}")
+                            f"{joint.detail}", joint.rule)
         if only is None or fits in only:
             allowed = seat.mount.fits
             names = "" if allowed is None else f" (it takes {list(allowed)})"
             yield Entry(fits, allowed is None or seat.guest.piece in allowed,
                         f"mount {seat.mount.id} of {seat.host.pack}:{seat.host.piece} does not "
-                        f"take {seat.guest.piece!r}{names}")
+                        f"take {seat.guest.piece!r}{names}", FITS)
         if only is None or port in only:
             yield Entry(port, seat.mount.kind not in PORT_KINDS,
                         f"mount {seat.mount.id} is a {seat.mount.kind} port: it takes a "
-                        f"connector end, not the placed piece {seat.guest_key}")
+                        f"connector end, not the placed piece {seat.guest_key}", PORT)
+
+
+def _moved(ctx: SceneCtx, seat: _Seat, guest_by: np.ndarray, point_by: np.ndarray) -> SceneCtx:
+    """The scene with the guest moved, and the mount's point moved in the layout's frame."""
+    there = _placement(seat.host).to_piece(_point(seat) + point_by)
+    return _with_mount(_with_position(ctx, seat, np.asarray(seat.guest.position) + guest_by), seat,
+                       point=tuple(float(v) for v in there))
+
+
+def _dummy(ctx: SceneCtx, seat: _Seat, out: np.ndarray, rule: str) -> Plant:
+    """The rule's specimen (`joints.specimen`) in place of the guest's part and the host's."""
+    meshes = joints.specimen(rule, _point(seat), out, seat.limit)
+    pieces = dict(ctx.pieces)
+    for placed, part, tris in zip((seat.guest, seat.host), (seat.mount.takes, seat.mount.part),
+                                  meshes, strict=True):
+        key = piece_key(placed.pack, placed.piece)
+        pieces[key] = PieceGeom(pieces[key].name, {
+            **pieces[key].parts, part: place_corners(tris, _placement(placed).to_piece)})
+    item = seat.item("touch")
+    return Plant(f"a specimen guest and host: {item}", item,
+                 dataclasses.replace(ctx, pieces=pieces), rule=rule)
+
+
+def _touch_units(ctx: SceneCtx, seat: _Seat) -> Iterator[PlantUnit]:
+    """A unit for each rule of the touch item."""
+    still = np.zeros(3)
+    out = _placement(seat.host).to_world(seat.mount.axis) - _placement(seat.host).to_world(still)
+    host = _placement(seat.host).to_world(_host_part(ctx, seat))
+    for rule in joints.REST_RULES:
+        moves = ([(CALIBRATION_FAIL * seat.limit * d, still) for d in _shifts(seat)]
+                 if rule == joints.POINT_OFF_GUEST
+                 else joints.moved(rule, host, out, seat.limit))
+        yield unit(seat.item("touch"), [("moved", _moved(ctx, seat, *by)) for by in moves],
+                   rule=rule, dummy=_dummy(ctx, seat, out, rule))
+
+
+def _on_a_copy(seat: _Seat, planted: SceneCtx, rule: str) -> Plant:
+    """The planted scene with the layout a second time, under a free name: the dummy of a rule
+    that reads the mount and not where the guest sits. Its item is the copy's."""
+    name = free_name(planted.layouts, seat.layout.name)
+    layout = dataclasses.replace(planted.layouts[seat.layout.name], name=name)
+    item = f"{name} {seat.guest.id} {rule}"
+    return Plant(f"a copy of the layout: {item}", item, dataclasses.replace(
+        planted, layouts={**planted.layouts, name: layout}), rule=rule)
 
 
 def _units(ctx: SceneCtx) -> Iterator[PlantUnit]:
-    """A unit for each rule of each placement on a mount, from the layout and the manifest alone.
-    The touch rule exists only where the joint can be read: the guest has triangles for the part
-    the mount takes, and the host for the part the mount names."""
-    for seat in _seats(ctx):
+    """A unit for each rule of each placement on a mount, from the layout, the manifest and the
+    geometry alone. The touch rules exist only where the joint can be read: the guest has triangles
+    for the part the mount takes, and the host for the part the mount names."""
+    seats = list(_seats(ctx))
+    for seat in seats:
         if _unread(ctx, seat) is None:
-            here = np.asarray(seat.guest.position)
-            yield unit(seat.item("touch"), [
-                ("moved", _with_position(ctx, seat, here + CALIBRATION_FAIL * seat.limit * d))
-                for d in _shifts(seat)])
+            yield from _touch_units(ctx, seat)
         other = free_name(seat.mount.fits or (), seat.guest.piece)
-        yield unit(seat.item("fits"), [("refused", _with_mount(ctx, seat, fits=(other,)))])
-        yield unit(seat.item("port"), [("port", _with_mount(ctx, seat, kind=PORT_KINDS[0]))])
+        for rule, how, planted in ((FITS, "refused", _with_mount(ctx, seat, fits=(other,))),
+                                   (PORT, "port", _with_mount(ctx, seat, kind=PORT_KINDS[0]))):
+            yield unit(seat.item(rule), [(how, planted)], rule=rule,
+                       dummy=_on_a_copy(seat, planted, rule))
+    if seats and all(_unread(ctx, seat) is not None for seat in seats):
+        yield PlantUnit("touch rules", (), rules=joints.REST_RULES,
+                        not_applicable="no guest's joint can be read")
 
 
 def _findings(ctx: SceneCtx, only: Collection[str] | None) -> list[Finding]:
-    return [Finding(NAME, e.item, e.detail) for e in _entries(ctx, only) if not e.ok]
+    return [Finding(NAME, e.item, e.detail, e.rule) for e in _entries(ctx, only) if not e.ok]
 
 
 class Receiver:
@@ -228,6 +279,7 @@ class Receiver:
     kinds: frozenset[str] = frozenset()  # a layout check: it measures no piece's recipe
     principle = PRINCIPLE
     source = SOURCE
+    rules = (*joints.REST_RULES, FITS, PORT)
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
         return list(_units(ctx))

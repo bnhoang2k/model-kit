@@ -35,6 +35,7 @@ from .records import (
     Placement,
     Prop,
     Target,
+    _windows_at,
     frames_problem,
 )
 
@@ -56,7 +57,7 @@ def load_clips(path: Path) -> tuple[Clip, ...]:
 
 def _clip(at: _At, name: str, raw: Any) -> Clip:
     """Read a clip's parts. The clip checks its own rules when it is built (`Clip.validate`);
-    only `frames` is checked first, because the windows inside it are read against it."""
+    only `frames` is checked first, because a target's key and a prop's windows are read against it."""
     _fields(at, raw, ("frames", "fps", "authoring", "holds"),
             ("seat", "seat_when", "targets", "floor_gear", "props", "mirror_of", "loop",
              "loop_from", "frame", "posture", "lifts"))
@@ -71,11 +72,11 @@ def _clip(at: _At, name: str, raw: Any) -> Clip:
     gear_at = at.key("floor_gear")
     gear = FloorGear({_name(gear_at, k): _placement(gear_at.key(k), k, v)
                       for k, v in _obj(gear_at, raw.get("floor_gear", {})).items()})
-    holds = tuple(_clip_hold(at.key("holds").index(i), v, frames)
+    holds = tuple(_clip_hold(at.key("holds").index(i), v)
                   for i, v in enumerate(_list(at.key("holds"), raw["holds"])))
     targets = tuple(_target(at.key("targets").index(i), v, frames, props)
                     for i, v in enumerate(_list(at.key("targets"), raw.get("targets", []))))
-    lifts = tuple(_lift(at.key("lifts").index(i), v, frames)
+    lifts = tuple(_lift(at.key("lifts").index(i), v)
                   for i, v in enumerate(_list(at.key("lifts"), raw.get("lifts", []))))
     seat, mirror_of = raw.get("seat"), raw.get("mirror_of")
     return _built(at, lambda: Clip(
@@ -85,19 +86,19 @@ def _clip(at: _At, name: str, raw: Any) -> Clip:
         mirror_of=None if mirror_of is None else _name(at.key("mirror_of"), mirror_of),
         loop=raw.get("loop", False), loop_from=raw.get("loop_from"),
         frame=_choice(at.key("frame"), raw.get("frame", FRAME_AXES[0]), FRAME_AXES),
-        seat_when=_windows(at.key("seat_when"), raw["seat_when"], frames)
+        seat_when=_windows(at.key("seat_when"), raw["seat_when"])
         if "seat_when" in raw else None,
         posture=raw.get("posture"), lifts=lifts,
     ))
 
 
-def _lift(at: _At, raw: Any, frames: tuple[int, int]) -> Lift:
+def _lift(at: _At, raw: Any) -> Lift:
     _fields(at, raw, ("support", "when", "why"))
     return Lift(support=_name(at.key("support"), raw["support"], _BONE),
-                when=_windows(at.key("when"), raw["when"], frames), why=_why(at, raw))
+                when=_windows(at.key("when"), raw["when"]), why=_why(at, raw))
 
 
-def _clip_hold(at: _At, raw: Any, frames: tuple[int, int]) -> ClipHold:
+def _clip_hold(at: _At, raw: Any) -> ClipHold:
     _fields(at, raw, ("ref", "who", "when"), ("who_box", "budget", "dangle", "cross"))
     dangle = cross = None
     if raw.get("dangle") is not None:
@@ -111,7 +112,7 @@ def _clip_hold(at: _At, raw: Any, frames: tuple[int, int]) -> ClipHold:
         ref=_ref(at.key("ref"), raw["ref"], bone_ok=False),
         who=_name(at.key("who"), raw["who"], _BONE),
         who_box=None if who_box is None else _box(at.key("who_box"), who_box),
-        when=_windows(at.key("when"), raw["when"], frames),
+        when=_windows(at.key("when"), raw["when"]),
         budget=None if budget is None else _positive(at.key("budget"), budget),
         dangle=dangle, cross=cross,
     )
@@ -151,10 +152,15 @@ def _placement(at: _At, id: str, raw: Any) -> Placement:
 def _prop(at: _At, id: str, raw: Any, frames: tuple[int, int]) -> Prop:
     _fields(at, raw, ("piece", "pack", "bone", "offset_position", "offset_quaternion",
                       "show_frames"))
+    show_at = at.key("show_frames")
+    show_frames = _windows(show_at, raw["show_frames"])
+    where, why = _windows_at("show_frames", show_frames, frames)
+    if why is not None:
+        at.key(where).fail(why)
     return Prop(
         id=id, piece=_name(at.key("piece"), raw["piece"]), pack=_name(at.key("pack"), raw["pack"]),
         bone=_name(at.key("bone"), raw["bone"], _BONE),
         offset_position=_vec(at.key("offset_position"), raw["offset_position"], 3),
         offset_quaternion=_quat(at.key("offset_quaternion"), raw["offset_quaternion"]),
-        show_frames=_windows(at.key("show_frames"), raw["show_frames"], frames),
+        show_frames=show_frames,
     )

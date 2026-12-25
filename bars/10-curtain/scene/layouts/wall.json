@@ -1,0 +1,38 @@
+{
+  "layout": "wall",
+  "frame": "gltf",
+  "placements": {
+    "room": {
+      "pack": "curtain",
+      "piece": "Room",
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "quaternion": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    "curtain": {
+      "pack": "curtain",
+      "piece": "Curtain",
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "quaternion": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "on": "curtain:room.rod_wall"
+    }
+  },
+  "stands": {}
+}
