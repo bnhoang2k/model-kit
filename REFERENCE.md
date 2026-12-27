@@ -15,9 +15,13 @@ holds the code that runs inside Blender; `model-kit` starts Blender itself, from
 - `init [--dir D]` installs this release for a project and adds one line to its `CLAUDE.md` (made
   if missing; beside an `AGENTS.md`, the new file imports it) and to its `AGENTS.md` when it has
   one. Inside a Python project (a `pyproject.toml`) it adds the kit as a uv dependency; elsewhere
-  it installs it as a uv tool. A second run changes nothing.
+  it installs it as a uv tool. `--dir` names the project folder (default: the current one). A
+  second run changes nothing.
 - `guide [--where]` prints the steps a coding agent follows ([AGENTS.md](AGENTS.md)). `--where`
-  prints where this install keeps its bars, its kind rules and this file.
+  prints where this install keeps its bars, its kind rules, its browser files (`js`) and this file.
+- `build <build.py> [-- args ...]` runs a piece's build script in the current folder, with the
+  Python the kit is installed in, and exits with the script's own code. It works for a uv tool and
+  for a dependency alike; after a uv tool install, plain `python build.py` does not find the kit.
 - `gate <scene> [--checks a,b] [--allow FILE] [--timing FILE] [--pieces KEYS]` runs the checks on
   a saved scene folder. With no `--checks`, every registered check runs. Stdout is one status
   line: `passed`, `partial` or `failed: n`. Stderr comes in this order: coverage lines, one
@@ -43,21 +47,30 @@ holds the code that runs inside Blender; `model-kit` starts Blender itself, from
   1). An empty, repeated or unknown key cannot start (exit 2).
 - `sheet <pack.pack.json> --piece P --style S [--bar auto|<slug>|none] [--bars DIR]
   [--out sheet.png] [--views page,front,...]` renders a piece beside its bar. It needs Blender
-  (`MODEL_KIT_BLENDER`) and the sheet extra (Pillow).
-- `profile <build.py> [--blend B] [--top 30] [-- args ...]` runs a build script under cProfile
-  inside Blender, writes `<build>.prof` in the current folder and prints the top functions by
-  cumulative time. The build calls `runner.done()` as its last step.
+  (`MODEL_KIT_BLENDER`) and the sheet extra (Pillow). A part whose base colour is a picture is drawn
+  in the picture's mean colour, and one painted on its corners in the mean colour of its faces by
+  area. A piece that hangs under its origin is drawn whole.
+- `profile <blender script> [--blend B] [--top 30] [-- args ...]` runs a script under cProfile
+  inside Blender, writes `<script>.prof` in the current folder and prints the top functions by
+  cumulative time. The script is one that runs inside Blender, such as a bar's `*_build.py` with its
+  own arguments after `--`, and it calls `runner.done()` as its last step. A `build.py` that starts
+  Blender itself (`install_bar`) stops there with a plain line.
 - `bake-web <scene>` writes each layer picture and each reflection picture of an existing
   `<scene>/bake/` again as a `.png` beside its `.exr`: the float picture packed into an 8-bit PNG
   (shared exponent in alpha, off by at most 1/256 of a pixel's largest channel), for a page on a
   host that serves no `.exr`. `bake` writes these itself; this is for an older bake. A page reads
-  them with `bakeFromPngFiles` in `js/bake-mixer.js`. The repository ignores them under
-  `bars/*/scene/bake/`.
-- `bake <scene> --stage FILE [--replace] [--compare [--lights FILE | --look NAME] [--compare-size N] [--compare-samples N] [--compare-gpu] [--compare-out DIR]]` bakes a
+  them with `bakeFromPngFiles` in `js/bake-mixer.js` ("Light units in the mixer" below).
+  The repository ignores them under `bars/*/scene/bake/`.
+- `bake <scene> --stage FILE [--replace] [--timeout SECONDS] [--compare [--lights FILE | --look NAME] [--compare-size N] [--compare-samples N] [--compare-gpu] [--compare-out DIR]]` bakes a
   stage's light onto a lightmap UV of every still piece and writes `<scene>/bake/`. It refuses a
   scene that already has one unless `--replace` is given. Blender writes into
-  `<scene>/bake.partial/`, which takes the place of `bake/` only when the run succeeds, so a
-  failed or stopped run leaves the old bake as it was. See "Light bake" below. It needs Blender
+  a work folder of its own, `<scene>/bake.partial-<process>-<run>/`, which takes the place of
+  `bake/` only when the run succeeds, so a failed or stopped run leaves the old bake as it was,
+  and two bakes of one scene never mix. The next bake clears what a stopped one left. It knows
+  that folder by the file `.model-kit-run` in it: a folder of your own (`bake.old-good`) is never
+  touched. A finished bake that cannot take its place is kept, and the message says where. A bake
+  that takes longer than `--timeout` (3600 seconds when left out) is stopped. The lines it
+  reports are printed as they come. See "Light bake" below. It needs Blender
   (`MODEL_KIT_BLENDER`).
 - `bars [--root bars] [--check]` writes `<root>/INDEX.md`. With `--check` it exits 1 when the
   file is stale and writes nothing.
@@ -109,7 +122,7 @@ All checks, by what they judge:
 | | `taper`, `leaf-angle` | a limb thickens toward its tip, or leaves lie at angles real crowns do not show |
 | | `reference-range` | a grown tree's size and form fall outside its species' cited ranges |
 | | `skeleton-match` | the shipped mesh is not the mesh the skeleton makes |
-| Baked light | `bake-files` | `bake.json` and the pictures on disk disagree |
+| Baked light | `bake-files` | `bake.json`, the pictures on disk, the layout that was baked and the pieces it places disagree |
 | | `lightmap-overlap` | two parts claim one texel of the light map |
 | | `seam-jump` | the light steps across a lightmap seam by more than the bend there explains |
 | | `lightmap-density` | the light map is too coarse to hold a placement's light |
@@ -128,8 +141,9 @@ smooth region of the part), and each light layer becomes one picture.
 ### The stage file
 
 The stage file, of any name, passed as `--stage FILE` (bar 05 keeps `stage.json` beside its scene
-folder; parsed by `core/manifest/stage.py`; the glTF frame). Positions, `size` and `radius_m` are in
-the layout's units, as the layout's own positions are; only the densities are per real metre. In
+folder; parsed by `core/manifest/stage.py`; the glTF frame). Positions, `size` and `radius` are in
+the layout's units, as the layout's own positions are (at 0.5 units per metre, a 5 cm bulb has
+`radius` 0.025); only the densities are per real metre. In
 a version 2 stage, the bake multiplies a point, spot or area light's strength by `units_per_metre`
 squared, because the light's falloff is measured in layout units and a look's strength is per real
 metre. A sun and a hemisphere take no factor, and a version 1 stage takes none. `bake.json`'s
@@ -159,7 +173,9 @@ metre. A sun and a hemisphere take no factor, and a version 1 stage takes none. 
   stay still).
 - `lights`: an id to `kind` (`sun`, `point`, `spot`, `area`, `hemisphere`), `position`, `layer`,
   and the fields the kind needs: `direction` (sun, spot, area), `size` [w, h] (area), `cone_deg`
-  and `blend` (spot), `radius_m` (point, spot, optional), `sky_ground` (hemisphere).
+  and `blend` (spot), `radius` (point, spot, optional), `sky_ground` (hemisphere).
+  `radius_m`, its old name, is refused: the number was never in metres.
+  A layer takes one `sky` and one `ground` hemisphere light: a second of either is refused.
 - `cameras`: an id to `position`, `target`, `fov_deg`, `aspect`. A face no camera ray reaches
   takes no room in the light map, unless it shares an edge with a seen face of its part: the
   rays are samples, and a face seen only in part between them would draw black. A face no ray
@@ -181,10 +197,12 @@ metre. A sun and a hemisphere take no factor, and a version 1 stage takes none. 
 - `work_areas`: an id (not the id of a light) to a region lit for the figures in it: `subjects`
   (placement ids) and `points` (fixed points), at least one of the two, in the layout's units;
   `height` (above 0), `margin` (0 or above), `blend` (0 to 1), `layer`, and optionally
-  `direction` (y below 0, default straight down) and `radius_m` (above 0). An area becomes one
+  `direction` (y below 0, default straight down) and `radius` (above 0). An area becomes one
   spot light, `height` above the centre of its subjects and points, aimed along `direction`, with
-  a cone that reaches `margin` past the farthest one. An area whose subjects stand on one spot
-  with `margin` 0 is refused.
+  a cone that holds each of them and a level circle of radius `margin` round it, whatever their
+  heights and the tilt. An area whose subjects stand on one spot with `margin` 0 is refused, and
+  so is one with a subject at or above the light, or one that needs a cone of 90 degrees or more
+  to a side.
 - `reflections` (`full` mode only; an `indirect` stage refuses it, because its page keeps live
   direct light and a baked reflection of the lit scene would count that light twice): a point id
   to `position` (layout units and axes, as a light's), `why` (required: why the point stands
@@ -210,6 +228,11 @@ look of the stage file (`--compare --look NAME`), or by the page that mixes the 
 `bake` runs these steps in Blender, in order. Each prints a line that says what it did. None of
 the lines is a pass.
 
+- Compare the shape: before Blender starts, each piece's triangles in its pack's .glb are compared
+  with the ones in the scene folder, to within float32. The checks measure the scene folder and
+  the bake lights the .glb, so a .glb that was exported again or edited after the build is
+  refused: build the pack again. `SHAPE <piece>: not compared with the scene folder: <file> is
+  Draco-compressed` says that the kit cannot read the triangles of that file. The bake still runs.
 - Place: it imports each placement's piece from its pack's .glb. For each mesh it keeps the normal
   the .glb stores at each corner (the file normal). Blender gives an imported normal back moved by
   up to about 3e-4, which is more than `seam-jump`'s precision rule allows, so the bake decides
@@ -267,7 +290,17 @@ the lines is a pass.
   layer, two bakes at the doubled size, shrunk to the shipped size. The bake
   bakes light on the mesh's own normal: for the bake, every link into a material's `Normal` or
   `Coat Normal` input is cut and put back after, because a light map is far too coarse to hold a
-  pattern's bumps. Prints `PICTURE <layer>.exr <bytes> bytes (<size> px square)`.
+  pattern's bumps. A material that glows by itself (`emissiveFactor` or `emissiveTexture` in the
+  .glb) has its glow switched off for the layers and the reflection pictures: a layer holds the
+  light of its own lights alone, and a page adds the layers, so the glow would count once per
+  layer. The exported .glb keeps the glow, so the part still shines in the page; it lights nothing
+  round it. `GLOW <placement>: <parts>: ...` names the parts. To light the pieces round one, give
+  the piece a light. A part that a light lists in its `glow` takes the look's glow in place of its
+  material's own (`glowParts`). `--compare` shows a material's own glow to the camera, through glass too, and to no surface.
+  The two pictures differ where the glowing part is see-through itself. A hollow glass shade that glows
+  is twice as bright in Blender, which sees its far wall through its near one; the browser does not. And
+  a glow behind glass of `transmission` 0.8 measured up to 0.22 (of 1) darker in Blender.
+  Prints `PICTURE <layer>.exr <bytes> bytes (<size> px square)`.
 - Reflections: after each layer's light bake, one picture per reflection point, with that layer's
   lights as the bake set them and visible to the camera, and the pattern's bumps back in. Each
   picture is equirectangular (`size` wide, half as high): the middle column looks along the
@@ -283,9 +316,10 @@ the lines is a pass.
 ### `bake.json`
 
 Written next to `<layout>.glb` and one half-float `<layer>.exr` per layer. Every reader, the
-kit's (`core/bake_record.py`) and the page's mixer, refuses a record whose `bake` is not 1 or
-whose `units` is not `irradiance/pi`: bake the scene again. The kit's also refuses a layer or a
-reflection point that is out of shape. It holds:
+kit's (`core/bake_record.py`) and the page's mixer, refuses a record whose `bake` is not 1,
+whose `mode` is not `indirect` or `full`, or whose `units` is not `irradiance/pi`: bake the scene
+again. The kit's also refuses a layer, a light, a reflection point, `live` or `full_layers` that is
+out of shape, and a `box_off` that is not a distance. It holds:
 
 - `bake` (the version, 1), `layout`, `mode`, `full_layers` (the layers whose picture also holds
   direct light in an `indirect` bake), `size` (the pictures' side in pixels), `uv_channel`
@@ -294,11 +328,18 @@ reflection point that is out of shape. It holds:
 - `left_out`: the parts whose texels the bake keeps out of `noise` and `error`, each with the
   reason: a browser shows no light map on clear glass or bare metal. A record from an older bake
   has none, and `lightmap-density` then says what a pass there does not prove.
+- `box_off`: per placement, how far its baked parts stood from where the scene folder puts them,
+  where that was more than a rounding: a compressed .glb moves its corners, and a pack built far
+  from the origin holds coarser numbers. `bake-files` allows that much when it looks for a scene
+  that changed after the bake. Every bake writes it, empty when nothing stood off. With an older
+  record that has none, `bake-files` cannot tell a changed scene from such a .glb: a part that
+  stands off is then not compared, and the run is `partial` until the scene is baked again.
 - `format`: `exr-half-zip`, half-float EXR with ZIP compression.
 - `units`: `irradiance/pi`. A texel holds the irradiance its layer gives at strength 1, divided by
   pi; the mixer multiplies by `UNITS` (pi) to give three.js its `lightMap` irradiance.
 - `lights`: the stage's lights as placed, one record per light: `id`, `kind`, `layer`,
-  `position`, `direction`, `size`, `cone_deg`, `blend`, `radius_m`, `sky_ground`, `glow` (the
+  `position`, `direction`, `size`, `cone_deg`, `blend`, `radius_m` (the
+  stage file's `radius`, in the layout's units), `sky_ground`, `glow` (the
   glow parts' object names), `scale` and `live` (false for a light on one of `full_layers`). A
   piece light stands at its placement, with the id
   `<placement id>.<light id>`; a work area is its spot. A page builds its live lights from this
@@ -320,6 +361,10 @@ reflection point that is out of shape. It holds:
   `reflect-<point>-<layer>.exr` per layer). A still placement with meshes is in one point's list.
 
 ### Light units in the mixer
+
+`js/` is the folder that `model-kit guide --where` prints. A page keeps `bake-mixer.js` and the
+`vendor` folder beside it together, because the mixer imports `./vendor/loaders/EXRLoader.js`, and
+maps the bare name `three` to its copy of three.js in an import map, as `js/compare.html` does.
 
 `js/bake-mixer.js` takes each layer's colour (linear RGB) and `strength`. The strength is
 Blender's for that light kind, not three.js's intensity: a sun's irradiance in W/m^2, a point's or
@@ -395,10 +440,15 @@ an environment:
   three.js no longer holds `ENV_DIFFUSE_LINE` (the message quotes the line: look at that three.js
   before using reflections with it), and for a baked part whose name has no `/` (its placement,
   and so its point, is unknown). `makeBake`, `loadBake`, `bakeFromFiles` and `bakeFromPngFiles`
-  throw when the record's version or unit is not the one they read, and when the bake lists
+  throw when the record's version, mode or unit is not one they read, and when the bake lists
   reflections and its `reflection_units` is not `"radiance"`. `makeBake` throws when a reflection
-  picture is missing or is not `size` wide and `size / 2` high; `bakeFromFiles` and
+  picture is missing or is not `size` wide and `size / 2` high, when a layer's picture is not
+  `size` wide and high, and when the bake has more layers than the graphics card reads pictures in
+  one shader (`maxTextures`; WebGL 2 promises 16, and a common card has no more). `loadBake`
+  throws, naming the file and the status, when the server does not send a file; `bakeFromFiles` and
   `bakeFromPngFiles` throw, naming the file, when a reflection picture's file is missing.
+  A baked part that the page's model lacks is no error: `applyBake` returns how many baked parts
+  it found, and a page compares that with the number of names in `bake.json`'s `uv_channel`.
 
 ### The four checks
 
@@ -449,7 +499,9 @@ light stands behind a glass piece or faces it. A large "in only one" share means
 two sides do not frame the same scene. It also prints `light maps: N of M baked parts`: fewer than
 all means the page did not find some baked part by name, and that part was drawn with no bake.
 On a scene that already has a bake it compares that bake and
-does not rewrite it; `--replace` bakes again first. The two pictures go to `compare/` beside the
+does not rewrite it; `--replace` bakes again first. A stage whose lights, layers, mode,
+`full_layers` or `live` pieces are not the ones the bake was made with is refused, each difference
+named, because the two pictures would show different light; its cameras may differ. The two pictures go to `compare/` beside the
 scene folder, or to `--compare-out`. `--lights FILE` gives a layer's colour and strength (a JSON
 object of layer to `{color, strength, glow}`, where `glow` is optional, 0 or above: the display
 strength of that layer's glow parts); the default is every layer white at 1 with no glow. `--look NAME`
@@ -503,15 +555,21 @@ ior or transmission to hide it.
 
 ## Manifest fields
 
-These fields are optional where they say so. An older pack without them still loads; where a field has parts of its
+A field is required unless its line says that it is optional. An older pack without them still loads; where a field has parts of its
 own (`view` needs `nearest_m` and `why`; `farthest_m` needs `farthest_why`) or a case needs it (a rig with several roots needs
 `root`), the field says so below. A check that needs a
 field the pack leaves out makes the run `partial` (`Unmeasured`), or prints a not-applicable line
 when the rule does not apply by design.
 
+A name in one of these files is a bare id (`worn`), unless its line says that it is a ref. A ref
+reads `<pack>:<placement>.<id>`: the id of a use, hold, seat or mount on the piece that a placement
+of that clip or layout puts there. In a clip, the middle word for a carried prop is its piece's name.
+
 In `pack.json`, on the pack:
 
-- `materials`: a table of named materials, each key a name of letters, digits, `_` or `-`. A pack
+- `pack`: the pack's name. `units_per_metre`: the same number as the style's. `pieces`: the pieces
+  by name. `spacing`, optional: the grid the builder laid the pieces on.
+- `materials`, optional: a table of named materials, each key a name of letters, digits, `_` or `-`. A pack
   with none builds as before; a flat-colour piece needs none. A material is an object with these
   fields, and any other field is refused (the loader names it):
   - `base`: the base colour, three numbers from 0 to 1. Required.
@@ -535,9 +593,40 @@ In `pack.json`, on the pack:
   The loader refuses a value the exporter would drop, so a record never says more than its file can
   hold. That is a rule of the schema at load, not a gate check.
 
-In `pack.json`, on a piece:
+In `pack.json`, on a piece. Every point and direction is glTF (Y up), in the piece's own frame and
+the pack's units, but for a connector's end that plugs into another placement. `uses`, `holds`,
+`seats` and `mounts` are required and may be empty lists:
 
-- `view`: how close an eye comes to the piece. `nearest_m` is the nearest distance in real
+- `frame`: `axes` (always `gltf`) and `origin`, words that say where the frame's origin sits.
+- `recipe`: `kind` (`assembly` or `branching`, which decides the checks that run) and `source`.
+- `listed`: the parts list, and `parts`: the parts, both below. `rig`, optional, makes the piece
+  rigged (below).
+- `measured`: what the builder measured. The builder writes it; do not write it by hand.
+- `size_class`: `prop`, `piece` or `hero`. `done` says in words what the finished piece looks like.
+- `uses`: places where a person uses the piece, each an `id`, a `point`, a `facing` and a `posture`
+  (`stand` or `sit`).
+- `holds`: places a hand or foot holds, each an `id`, the `use` it belongs to (the bare id of one
+  of this piece's `uses`), a `side` (`L`, `R` or `both`), the parts it lies on (`surface`), a
+  `point` on them and `off`, the direction away from the surface. `sub_box`, optional, is the box of
+  the surface that counts, as its low and its high corner. `grip` is true for a hand that closes
+  round the part and false for one that does not.
+- `seats`: seat tops, each an `id`, its `use` (a bare id, as on a hold), a `point`, a `facing` and
+  the parts of its `surface`.
+- `mounts`: places that take a part of another piece, each with an `id` and a `point`. `kind` is `rest`, `power` or `signal`; `axis`
+  points out of this piece; `takes` is the guest's part; `fits`, optional, lists the pieces that
+  may plug in; `part`, optional, is this piece's own part the mount is cut in. A mount with no `part` makes the
+  joint checks `Unmeasured`.
+- `connectors`, optional: cables between two mounts, each with an `id` and a `why`. `part` is this
+  piece's part of shape `cable`, `cap` its greatest length, and `ends` its two ends, of one of two
+  kinds. An end that plugs into another placement has a `layout`, a `point` in that layout's frame
+  (not the piece's own), a `host`, the ref of the mount with the placement's id in the middle, and
+  a `plug`, the part of this piece that seats in the mount (with none, the joint checks read
+  `Unmeasured`). An end attached to this piece has a `point` in the piece's own frame and the
+  `host` `self.<mount>`, and no `layout` and no `plug`.
+- `keep_off`, optional: points a mount stays clear of, each an `id`, a `point`, a `radius` and a
+  `why`.
+- `cards_of`, optional: on a card copy of a grown tree, the piece of this pack it copies.
+- `view`, optional: how close an eye comes to the piece. `nearest_m` is the nearest distance in real
   metres, and `why` says how the piece is used (a held instrument, a tree seen from its path).
   `hidden` lists sides never seen (`front`, `back`, `left`, `right`, `top`, `bottom`, in the
   piece frame: front is +z, top is +y), and `hidden_why` says why. `hidden` defaults to none, and
@@ -545,12 +634,11 @@ In `pack.json`, on a piece:
   `farthest_m` is the farthest distance in real metres, with a `farthest_why` saying how the piece
   is used; it is never nearer than `nearest_m`. It is optional, but `coplanar` reads it: the depth
   buffer is coarsest at the far end, so a piece without it reads `Unmeasured` there.
-- `outlined`: whether the piece's shipping look draws outlines. It defaults to `true`, so the
+- `outlined`, optional: whether the piece's shipping look draws outlines. It defaults to `true`, so the
   kit stays strict. `false` needs an `outlined_why` saying how the look draws the piece without
   lines, and the near-crease check then skips the piece and prints a not-applicable line. An
   `outlined_why` with `outlined` true or missing is refused. Only near-crease reads it.
-
-- `lights`: the lights the piece carries, such as a lamp's bulb. Each has an `id`, a `kind`
+- `lights`, optional: the lights the piece carries, such as a lamp's bulb. Each has an `id`, a `kind`
   (`point` or `spot`), a `point` in the piece's glTF frame, a `part` (required: the part of the
   piece that holds the bulb) and a `why`. `glow` lists the parts the light shines through; it may
   be empty, as for an opaque shade. In the bake and in `--compare`'s Blender render, a glow part
@@ -561,54 +649,112 @@ In `pack.json`, on a piece:
   refuses all three. Lengths are in the pack's units, as the piece's other points are. A sun, a
   hemisphere or an area light has no fixture on a piece: it goes in the stage file.
 
-On a listed row:
+On a listed row, one line of the piece's parts list (`id`, `text`, and `source`, where the row comes
+from):
 
-- `finish`: `solid` (the default), `print`, `paint`, `inlay` or `display`. Every part of a row
+- `id`, `text` and `source`: as above.
+- `min_thickness`: the least thickness of the row's parts, in real metres.
+- `owner`: optional, a note no check reads.
+- `finish`, optional: `solid` (the default), `print`, `paint`, `inlay` or `display`. Every part of a row
   that is not `solid` has shape `decal`, and the reverse (`markings`).
-- `held`: `rests` (the default) or `bonded`. `bonded` is glued, welded or moulded in, so the
+- `held`, optional: `rests` (the default) or `bonded`. `bonded` is glued, welded or moulded in, so the
   gravity rule of `bearing` does not apply to it.
 
 On a part:
 
-- `fastener`: true for a bolt, screw or pin. Its `on` names the part it fastens into (`bearing`).
-- `retains`: parts of the same piece this part holds down or in, such as a string tree, a strap
+- `name`: the part's name, its own in the piece.
+- `listed` and `group`: the id of its parts-list row, and the group it comes away with (`take-apart`).
+- `shape`: how it was made, such as `box`, `lathe`, `cable` or `decal`. `role` is `solid`,
+  `eyes` or `decal` (both printed on a surface) or `skip_outline`.
+- `on`: the part it sits on, or null for one that stands on the ground or is listed in the piece's
+  `measured.hosts`.
+- `form`, optional: the numbers of a soft shape built from the pack (bar `03-chibi`).
+- `fastener`, optional: true for a bolt, screw or pin. Its `on` names the part it fastens into (`bearing`).
+- `retains`, optional: parts of the same piece this part holds down or in, such as a string tree, a strap
   or a jaw. Each must touch it (`bearing`). A retained part whose `on` host and retainer clamp it
   from opposite sides, with their contact patches overlapping and the retainer's own `on` chain
   reaching that host, every link of it held (a `bonded` row, or a fastener that engages its host)
   and touching the part it is on, is held by the clamp: `bearing` judges the clamp in place of its
   rest and seat rules.
-- `rests_on`: two or more parts of the same piece this part rests across, such as a pallet's top
-  board on its three stringers. It replaces `on` for that part (never both). It must touch each
+- `rests_on`, optional: two or more parts of the same piece this part rests across, such as a pallet's top
+  board on its three stringers. It replaces `on` for that part (never both: `on` is then null). It must touch each
   (`floaters`), balance over all of them together, and not sink into any (`bearing`).
-- `materials`: the names of the pack's `materials` this part is made of, each once, as a non-empty
+- `materials`, optional: the names of the pack's `materials` this part is made of, each once, as a non-empty
   list. A name the pack's table lacks is refused, and the refusal names the part. The builder
   writes it from the mesh's own material slots; do not write it by hand (see "Materials and
   patterns").
 
+A part of a rigged piece says nothing of its bones here: they stand in the rig's `bind`.
+
 In a piece's `rig`:
 
-- `supports`: the contact groups that bear the body's weight when it stands (two feet, four
+- `armature`: the armature object's name. `bones`: each a `name`, its `parent` (null for one with
+  none, and listed before its children) and `length`, and optionally its `rest`: `head`, `tail`,
+  `roll`, `deform` (whether it moves vertices) and an optional `why`.
+- `bind`: by part name, one entry for every part of the piece: its `bones` and a `mode`, `rigid` (one bone) or
+  `chain` (two or more). A `chain` may have a `falloff`, which says where the weight passes from
+  each bone to the next: `along` an axis from `start` to `end`, with one low and high share in
+  `bands` for each pair of bones.
+- `contact_groups`: by name, the parts or bones whose points touch things (a hand, a foot).
+- `chains`: by name, a line of bones the solver turns. `root` is a bone above the first of `bones`,
+  `effector` is the last, `effector_radius` its size, `dofs` the axes each bone turns on (such as
+  `xyz`), `limits` a low and a high in radians by `<bone>:<axis>`, and `effector_group` the contact
+  group that touches.
+- `avoid`, optional: shapes the solver keeps arms out of, each an `id`, a `bone`, a `kind` (`box` or
+  `ellipsoid`), a `centre` and a `half` size in the bone's rest frame, and a `why`.
+  The clearance is the true distance to the shape's nearest surface point.
+- `mirror`, optional: `pairs` of left and right bones and the `axis` they mirror across.
+- `outline_modifiers`, optional: the names of the outline shell's modifiers, which the exporters switch off.
+- `sit`, optional, for a body that sits: `below_seat` and `forward` say where the root sits from a
+  seat's point. `past_edge`, optional: the bones whose heads must lie past a seat's front edge, the
+  knees of a person (`seat-fit`).
+- `supports`, optional: the contact groups that bear the body's weight when it stands (two feet, four
   paws). Clip hygiene reads them instead of guessing the feet.
-- `joints`: each bending joint's range of motion, by bone. `range_deg` gives a low and a high in
+- `joints`, optional: each bending joint's range of motion, by bone. `range_deg` gives a low and a high in
   degrees per axis, as euler angles in the bone's rest frame, and `why` cites the table or the
   design. A chain limit must lie inside its joint's range. `stress-poses` takes the joints to
   the ends of these ranges.
-- `root`: the bone a seat and the side rules measure from. It defaults to the one parentless
+- `root`, optional: the bone a seat and the side rules measure from. It defaults to the one parentless
   bone, and a rig with several parentless bones must name it.
-- `sit.past_edge`: the bones whose heads must lie past a seat's front edge, the knees of a
-  person (`seat-fit`).
 
 In `clips.json`, on a clip:
 
-- `posture`: `stand`, `sit`, `lie` or `free`. A clip with a `seat` is `sit`, and a `sit` clip
+- `frames` and `fps`: the first and last frame, and the rate. `frame`, optional, is always `gltf`.
+  `loop`, optional, says it repeats, from
+  `loop_from` when that is given.
+- `authoring`: `solved` (its targets were solved and are checked against the poses) or `keyed` (by
+  hand: `reach`, `solver-error` and the baked points of `trace` leave it out).
+- `floor_gear`, optional: pieces that stand in the clip, by placement id: `pack`, `piece`, `position` and
+  `quaternion` ([x, y, z, w]). `props`, optional: by an id, a `pack` and
+  `piece` that a `bone` carries, with an `offset_position` and an
+  `offset_quaternion` from it, and the frame windows it is shown in (`show_frames`).
+- `holds`: what touches what, and an empty list when nothing does. `ref` is the hold (a ref), `who`
+  the contact group or the prop, and `when` the frame windows. The rest is optional. `who_box` keeps only the part of the prop inside a box. `budget` is the largest
+  gap allowed; without it the gap is a share of the effector's radius. `dangle` (a `budget` and a
+  `why`) is for a hand that only hangs near. `cross` (a `why`) excuses a hand on the other side.
+- `targets`: at frame `key`, `chain` reaches for `ref`, a ref to a place or `rig:<bone>`. A solved
+  clip needs them, and a keyed clip has none. The rest is optional: an `offset` from the ref,
+  the `tool`, the prop whose tip does the reaching, and `baked`, the point it was solved for. A `why`
+  is required beside an offset or a bone.
+- `mirror_of`, optional: the clip this one is the left-right mirror of.
+- `seat`, optional: the seat it sits on (a ref), in the frame windows `seat_when` (all of it without them).
+- `posture`, optional: `stand`, `sit`, `lie` or `free`. A clip with a `seat` is `sit`, and a `sit` clip
   names a seat. A clip with no `posture` is one written before it existed.
-- `lifts`: supports that may leave the floor in a `stand` clip, each with `support` (a contact
+- `lifts`, optional: supports that may leave the floor in a `stand` clip, each with `support` (a contact
   group of `rig.supports`), `when` (frame windows inside the clip) and `why`. Outside them a
   loaded support rests on the floor (clip hygiene).
 
-In a layout, on a placement:
+In a layout file:
 
-- `rests_on`: the id of another placement of the same layout that this one sits on with no mount
+- `layout`: its name. `frame`: always `gltf`. `placements`: the pieces by placement id, below.
+- `stands`: by id, the places where a performer plays `clip`: a `position`, a `facing` (one unit
+  long, level) and a `posture` (`stand` or `sit`). It may be empty.
+
+On a placement:
+
+- `pack`, `piece`, `position` and `quaternion` ([x, y, z, w]) place it. `on`, optional, is the ref of
+  a mount of another placement that it is plugged into; it keeps its own position, so `receiver` can compare the two.
+- `rests_on`, optional: the id of another placement of the same layout that this one sits on with no mount
   (gear on a deck, a box on a table). A placement has `on` or `rests_on`, not both. `clearance`
   measures that it touches its host, that a face of the host lies under it (or several steep ones
   hold it up together, as a groove does), and that the host touches it nowhere else. A chain of `rests_on` (a chair on a rug, the rug on the
@@ -621,13 +767,14 @@ In a layout, on a placement:
   pair a meant contact, which the 25 mm rule leaves alone. A chair that names the room in
   `against` is reported when it touches the room's wall too, but not when it stands a few
   millimetres from it: leave a wall in its own placement to have that gap judged.
-- `against`: a list of further contacts this placement has by design, by the id of the other
+- `against`, optional: a list of further contacts this placement has by design, by the id of the other
   placement of the same layout: a second support, the wall it is fixed to, a neighbour it stands
   flush with. Not itself nor its `on` host. One name is one contact, under the piece or beside it. A
   host that carries the piece and also touches it from the side is named in `rests_on` and once
   here (a sofa at a wall of the room it stands in), or, when something else holds the piece, twice
   here. `clearance` measures that each touches, and on how many sides; how deep the two sink into
-  each other is said, not judged. The clearance section of
+  each other is said, not judged, but for a plug that a connector seats: it may touch the part its
+  socket sits in, not sink into it, as without the name (`rests_on` too). The clearance section of
   `src/model_kit/kinds/assembly/rules.md` lists what to write for common holds.
   A placement with no `on` and no `rests_on` is judged by `standing`, whatever its `against`
   holds. No chain of `rests_on` and `on` loops back on itself: `load_layout` refuses a circle.
@@ -636,6 +783,9 @@ In the style file:
 
 - `dials.edges.crease_deg`, with a `crease_why`: the angle over which two faces shade as a hard
   edge. The runtime outline draws an edge over it. `near-crease` and `detail` read it.
+- `dials.edges.outline`: `"runtime"` when the page draws an outline, `"none"` or null when it draws
+  none. Write it beside every `crease_deg`: with no such key `near-crease` cannot tell whether a
+  line is drawn, and the run reads `partial`.
 - `dials.edges.borders_only: true`, with a `borders_why`: the look draws outlines and no fold
   lines. Use it instead of `crease_deg`; a style that declares both is refused. `near-crease`
   prints a not-applicable line with the reason. A style that declares neither reads `Unmeasured`.
@@ -645,6 +795,57 @@ In the style file:
   come from). All five are declared together or none; a style with none reads `Unmeasured`.
 - `dials.leaves` (`normal_lean`, `centre_drop`) needs a `why`. A style checks its dials when it is
   built, so one made in code is as legal as one read from a file.
+
+### The allow file
+
+`gate --allow FILE` reads one excused finding a line: `check | item | reason`. The item is the
+finding's own, as the failure line prints it. A line with no reason allows nothing and is a failure
+itself, and so is one that matches no finding. `check` and `item` may hold the wildcards `*` and
+`?`. An item with square brackets (`dj holds[0]: ...`) is written as it is printed.
+
+### Build scripts
+
+`model_kit.blender.build` runs inside Blender. `PackBuilder(name, units_per_metre, out_dir, spacing,
+crease_deg=...)` collects a pack:
+
+- `build.tag(ob, piece, part, listed=..., group=..., shape=..., on=...)` sets a part's fields on its
+  object. The shape helpers take the same fields as `props`.
+- `register(root, origin=, recipe=, listed=, done=, size_class=, kind=, view=)` adds the piece under
+  `root`. `listed` is a list of `Listed(id, text, source, min_thickness)` rows. `hosts` names the
+  parts that stand on nothing, and `rig` makes the piece rigged.
+- `use`, `hold`, `seat`, `mount`, `light`, `keep_off` and `connector` add the records above.
+- `.finish(order)` lays the pieces out, measures them, and writes the pack and the .glb into
+  `out_dir`. It writes nothing when the loader would refuse the pack.
+
+`model_kit.bars_build.install_bar(bar, pack, tmp=, script=, style=, args=, sources=, timeout=)` runs
+in plain Python. It starts Blender on `script`, stages the scene folder, loads it whole, and only
+then puts it in place of `scene/`. A `build.py` catches `(BuildFailed, ManifestError)` and prints it.
+A bake in the old scene goes with it, and a line says so.
+
+`model_kit.core.scene` also writes and joins scenes with no Blender: `load_scene(folder)` gives a
+`SceneCtx`, and `save_scene(ctx, folder)` writes one to an empty folder and refuses what
+`load_scene` would refuse. It does not write a bake: save without it, then bake the new folder.
+`model_kit.core.writer.clips_json(clips)` gives a clip set as the JSON that `clips.json` holds.
+
+For a script that poses a rig:
+
+- `model_kit.blender.build.seated_root(seat_point, facing, sit)` gives the root of a seated rig from
+  a seat's `point` and `facing` and the rig's `sit`, by the rule the `trace` check reads.
+- `model_kit.blender.keys` keeps a clip keyed by hand. `action_keys(action, bones)` reads an
+  action's bone curves into a dict and lists the curves it left out, `write_keys` and `read_keys`
+  keep the dict in a JSON file, and `key_action` keys it onto an armature again.
+
+### The clip solver
+
+`model_kit.core.solve.solve_clip(rig, spec, clip, resolve, base=, args=, solids=, skin=, chunks=)`
+turns each chain so that its effector reaches the clip's targets, and gives a `SolveResult` (`pose`,
+`err`, `point`) by (frame, chain). The caller gives three functions: `resolve(target, pose)` is the
+target's world point, `base(frame)` the pose of everything the solve leaves alone, and
+`args(target, pose)` a `ChainArgs`: a `level` to turn the effector toward, a `tool` in the fist, a
+`plane` to stay in front of. Each `Solid` is a closed mesh the arm's `skin` keeps out of, by a margin
+per bone in `margins`. The caller sets the margins: `tolerances.SOLID_MARGIN_OF_EFFECTOR` times the
+effector's radius from a body or a head, and minus `tolerances.PRESS_MARGIN_SHARE` times the
+budget where a hand presses. No shipped bar solves a clip; `solver-error` checks one that is solved.
 
 ## Materials and patterns
 
@@ -880,13 +1081,15 @@ fitting rounds still leave a facet the eye sees.
   the hold. `hold` is a `Hold(s=(from, to), t=(from, to))` rectangle in metres from the sheet's
   centre (s along the length, t across): its vertices are pinned where the pose lays them, as
   friction would keep them. The rest falls for `frames` frames onto `colliders`. `sim` is a
-  `ClothSim`; its defaults were tuned by eye on one sheet (1 cm cells, 90 frames).
+  `ClothSim`; its defaults were tuned by eye on one sheet (1 cm cells, 90 frames). The sizes are in
+  the pack's units; `hold` and the settings of `sim` are in metres, and the fall is the same in any
+  unit, to about half a millimetre. The sheet meets the `colliders` and no other object.
 - `fringe(name, drape, mat, *, edges, length, thick, knot, pitch, sight, listed=None,
   group=None, units_per_metre=1.0)` returns the part and the tassel count. `edges` names some of
   `s0` and `s1` (the sheet's two ends) and `t0` and `t1` (its two sides). Tassels stand `pitch`
   apart, centred on each edge (`core.cloth.fringe_spots`: as many as fit). Each is `length` past
   the hem, `thick` across, with a round knot `knot` across just under the hem, and continues the
-  cloth's line where the edge leaves it, so a hanging end hangs. Its yarn runs half the eye limit
+  cloth's line where the edge leaves it, so a hanging end hangs. `units_per_metre` must be the drape's. Its yarn runs half the eye limit
   into the hem: it touches the hem as the kit defines touching, no deeper.
 
 `core.cloth.box_cushion`, `knife_pillow` and `tassel` give the same meshes without Blender (a
@@ -991,7 +1194,9 @@ arm = upholstery.rolled_arm("arm", root, {"face": velvet, "band": velvet, "pipin
   back end, under the inside panel. Refused: `thick` of 2 x `roll` or more, a `thick_foot` over
   `thick`, a `nose` too tight for the roll or the cord, a `front_pad` no thicker than the cord round
   it, a foot too thin for a pad between two cords, an `overhang` too small for the cord or for
-  the crease to draw a line, and a taper too steep for the overhang.
+  the crease to draw a line, a taper too steep for the overhang, and an arm with a nose whose panels
+  fold just under the crease angle. An arm with a nose is measured after it is made, and cut finer
+  where a facet would show.
 - `wing_back(name, root, mats, *, width_top, width_foot, height, thick, wing, wing_radius, wing_deg,
   corner, lean_deg, crown, sight, foot_corner=None, piping=None, piece_size=None,
   cord_ends="flat", ...)`: a back

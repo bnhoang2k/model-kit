@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from model_kit.core.checks.branching import reference_range
 from model_kit.core.checks.branching.reference_range import (
     BASE_UNDER,
     ReferenceRange,
@@ -339,3 +340,30 @@ def test_leafless_tree_has_no_crown_base_to_judge():
     lines = CHECK.coverage(ctx)
     assert any("no crown base" in c for c in lines)
     assert not [c for c in lines if isinstance(c, Unmeasured)]
+
+
+def _whole_hull(xy, monkeypatch):
+    """The hull with no point dropped first."""
+    with monkeypatch.context() as patch:
+        patch.setattr(reference_range, "_outer", lambda points: points)
+        return reference_range._hull(xy)
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_dropping_the_inner_points_leaves_the_hull_the_same(seed, monkeypatch):
+    rng = np.random.default_rng(seed)
+    line = np.linspace(-1.0, 1.0, 50)
+    clouds = [rng.normal(size=(3000, 2)), rng.uniform(size=(3000, 2)) * [5.0, 0.01],
+              rng.integers(-3, 4, size=(400, 2)).astype(float),  # rows of points on every edge
+              np.stack([line, 0.3 * line], axis=1), rng.normal(size=(2, 2)), np.zeros((9, 2)),
+              np.zeros((0, 2))]
+    for xy in clouds:
+        assert np.array_equal(reference_range._hull(xy), _whole_hull(xy, monkeypatch))
+    assert len(reference_range._outer(clouds[0])) < 300
+
+
+def test_the_spread_works_out_one_hull(monkeypatch):
+    sk = load_skeleton(REDBUD_SEED1)
+    walked, real = [], reference_range._hull
+    monkeypatch.setattr(reference_range, "_hull", lambda xy: walked.append(1) or real(xy))
+    assert reference_range.spread(sk) > 0.0 and len(walked) == 1

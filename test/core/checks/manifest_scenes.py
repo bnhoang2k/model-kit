@@ -41,7 +41,8 @@ from .sight_scenes import view_json
 STYLE = Style(
     units_per_metre=1.0,
     page_camera={},
-    dials={"edges": {"crease_deg": 35, "crease_why": "the build's shading angle"}},
+    dials={"edges": {"outline": None, "crease_deg": 35,
+                     "crease_why": "the build's shading angle"}},
 )
 BASE = 0.0003
 LIMIT = 0.01  # every piece's contact length (its view's seen floor)
@@ -137,7 +138,7 @@ def clips() -> dict[str, Clip]:
         "play_L",
         [_hold_of("kit:Deck.hold_L", "hand.L"), _hold_of("kit:Deck.hold_R", "hand.R"),
          _hold_of("kit:Deck.hold_B", "hand.L")],
-        [_target("arm.L", "kit:Deck.hold_R"), _target("arm.R", "kit:Deck.hold_L")],
+        [_target("arm.L", "kit:Deck.hold_L"), _target("arm.R", "kit:Deck.hold_R")],
         mirror_of="play")
     return {"play": play, "play_L": mirror}
 
@@ -154,7 +155,7 @@ def bench_clips() -> dict[str, Clip]:
         "rest_L",
         [_hold_of("kit:Bench.hold_L", "hand.L"), _hold_of("kit:Bench.hold_R", "hand.R"),
          _hold_of("kit:Bench.hold_B", "hand.L")],
-        [_target("arm.L", "kit:Bench.hold_R"), _target("arm.R", "kit:Bench.hold_L")],
+        [_target("arm.L", "kit:Bench.hold_L"), _target("arm.R", "kit:Bench.hold_R")],
         mirror_of="rest", piece="Bench")
     return {"rest": rest, "rest_L": mirror}
 

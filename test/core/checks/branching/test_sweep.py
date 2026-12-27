@@ -32,6 +32,9 @@ from .branching_scene import (
     viewed_ctx,
 )
 
+# One tree is one case: its tests share the grown tree and nothing else.
+pytestmark = pytest.mark.spread_by("case", "species", "seed")
+
 # The five checks that judge any skeleton. The plant checks (also in BRANCHING_CHECKS) have
 # their own tests.
 KEPT = (LimbSeat, FloorOrganic, CrossingOrganic, NearMissOrganic, SkeletonMatch)

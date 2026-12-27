@@ -1,3 +1,4 @@
+import ast
 import json
 import os
 import re
@@ -131,6 +132,56 @@ def test_no_private_names_or_wording():
     assert {"REFERENCE.md", "CHANGELOG.md", "README.md"} <= {str(p) for p in files}
     assert {".js", ".html", ".json", ".txt", ".glb", ".npz"} <= {p.suffix for p in files}
     assert scan(files, PRIVATE["BANNED"], PRIVATE["WORDING"]) == []
+
+
+def unmarked_reads(tree: ast.Module, unpublished: set[str]) -> list[str]:
+    """The tests in `tree` that open a path with a part named in `unpublished` and have no `held` mark.
+    A test opens what it names itself, and what the module's own helpers, fixtures and constants name."""
+    def is_path(node: ast.AST) -> bool:
+        return isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)
+
+    def opens(node: ast.AST, seen: frozenset[str]) -> bool:
+        body = node.body if isinstance(node, ast.FunctionDef) else [node.value]
+        used = {a.arg for a in ast.walk(node) if isinstance(a, ast.arg)}
+        for inner in (i for part in body for i in ast.walk(part)):
+            joined = [inner.left, inner.right] if is_path(inner) else []
+            texts = [i.value for i in [*joined, inner] if isinstance(i, ast.Constant) and isinstance(i.value, str)]
+            if any((joined or "/" in text) and unpublished & set(text.split("/")) for text in texts):
+                return True
+            if isinstance(inner, ast.Name):
+                used.add(inner.id)
+        return any(opens(top[name], seen | {name}) for name in used & set(top) - seen)
+
+    top = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    top |= {t.id: n for n in tree.body if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
+    return [name for name, node in top.items() if name.startswith("test_") and opens(node, frozenset({name}))
+            and not any("mark.held(" in ast.unparse(d) for d in node.decorator_list)]
+
+
+@pytest.mark.held("publish.json")
+def test_a_test_that_opens_an_unpublished_file_is_marked():
+    """The public copy leaves out the files of `keep`, so such a test would fail there."""
+    keep = [k.removesuffix("/**") for k in json.loads(Path("publish.json").read_text())["keep"]]
+    unpublished = {Path(k).name for k in keep}
+    assert {"01-strat", "char-07.png", "strat_before_neck_plate"} <= unpublished
+    shipped = [p for p in sorted(Path("test").rglob("test_*.py"))
+               if not {str(p), *map(str, p.parents)} & set(keep)]
+    found = {str(p): names for p in shipped if (names := unmarked_reads(ast.parse(p.read_text()), unpublished))}
+    assert found == {}, 'mark each with @pytest.mark.held("<path>")'
+
+
+@pytest.mark.parametrize("source, faults", [
+    ("def test_a():\n    load(BARS / 'gone' / 'scene')", ["test_a"]),
+    ("def test_a():\n    load('bars/gone/scene')", ["test_a"]),
+    ("HERE = BARS / 'gone'\ndef test_a():\n    load(HERE)", ["test_a"]),
+    ("def scene():\n    return load(BARS / 'gone')\ndef test_a(scene):\n    scene.check()", ["test_a"]),
+    ("def scene():\n    return load(BARS / 'gone')\ndef test_a():\n    scene().check()", ["test_a"]),
+    ("@pytest.mark.held('bars/gone')\ndef test_a():\n    load(BARS / 'gone')", []),
+    ("NAMES = {'gone', 'here'}\ndef test_a(bar):\n    assert bar.name not in NAMES", []),
+    ("def test_a():\n    load(BARS / 'here')", []),
+])
+def test_an_unmarked_read_is_found(source, faults):
+    assert unmarked_reads(ast.parse(source), {"gone"}) == faults
 
 
 def test_no_private_bar_file():

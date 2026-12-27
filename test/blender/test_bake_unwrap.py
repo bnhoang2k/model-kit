@@ -25,8 +25,8 @@ from model_kit import bake
 from model_kit.blender import runner
 from model_kit.core import cloth
 from model_kit.core.bake_data import load_bake, texels
-from model_kit.core.checks.seam_jump import NORMAL_DIGITS, _seams
 from model_kit.core.glb import glb_mesh_attributes, glb_nodes
+from model_kit.core.islands import NORMAL_DIGITS, part_seams
 from model_kit.core.manifest import View
 from model_kit.core.sight import Sight, view_floor
 from model_kit.core.units import load_style
@@ -348,7 +348,7 @@ def test_a_thin_tube_unrolls_into_one_strip(tube):
     assert across >= round_m * TUBE_TEXELS * (1 - 5e-4), (across, round_m * TUBE_TEXELS)
     # The seam-jump check finds one flat seam edge a ring: the cut, and nothing else (the caps'
     # seams are at a bend).
-    seams, _ = _seams(load_bake(tube / "scene"), "tube/body")
+    seams, _ = part_seams(load_bake(tube / "scene"), "tube/body")
     assert sum(s.flat for s in seams) == TUBE["TUBE_RINGS"]
 
 
@@ -356,13 +356,13 @@ def test_regions_follow_the_exported_normals(chip):
     # Blender's own normals on the chip's tiny cells differ by float noise (float32 corners 0.8 m
     # out make a 0.2 mm cell's normal noisy by up to about 2.4e-4, more than the exporter's
     # 4-decimal rounding); the seam-jump check reads the rounded ones. The bake joins its smooth
-    # regions by the check's own rule (`seam_jump.same_normal`: the rounding plus each face's
+    # regions by the check's own rule (`islands.same_normal`: the rounding plus each face's
     # float32 tilt, `normal_noise`), so the flat chip is one region with no lightmap seam, and
     # none the check calls flat.
     out, js = run(chip, "chip", texels_per_m=2048)
     area = uv_areas(corner_uv(out / "chip.glb", "chip/body", channel_of(js, "chip/body")))
     assert (area > 0).all()  # every cell is seen and has room
-    seams, _ = _seams(load_bake(chip / "scene"), "chip/body")
+    seams, _ = part_seams(load_bake(chip / "scene"), "chip/body")
     assert sum(s.flat for s in seams) == 0, f"{sum(s.flat for s in seams)} flat seam edges"
     assert len(seams) == 0, f"{len(seams)} seam edges on a flat sheet"
 
@@ -579,7 +579,7 @@ exec(compile(code[: -len("main()")], source, "exec"), ns)
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 obs = []
-for mesh in json.loads(meshes):
+for mesh in json.loads(Path(meshes).read_text()):
     bm = bmesh.new()
     vs = [bm.verts.new(p) for p in mesh["points"]]
     for face in mesh["faces"]:
@@ -604,8 +604,11 @@ def unwrap_regions_of(tmp_path: Path, *meshes: dict,
     size)."""
     script = tmp_path / "unwrap.py"
     script.write_text(UNWRAP_SCRIPT)
-    result = runner.run_blender(script, [str(bake.SCRIPT), json.dumps(meshes),
-                                         str(px_per_unit)], timeout=HANG)
+    # in a file: Linux refuses a single argument over 128 KiB (MAX_ARG_STRLEN)
+    listed = tmp_path / "meshes.json"
+    listed.write_text(json.dumps(meshes))
+    result = runner.run_blender(script, [str(bake.SCRIPT), str(listed), str(px_per_unit)],
+                                timeout=HANG)
     assert result.ok, result.log[-2000:]
     return [ln for ln in runner.reported(result.log) if ln.startswith("REGIONS ")]
 

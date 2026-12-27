@@ -63,6 +63,7 @@ import numpy as np
 
 from model_kit.core.errors import ManifestError
 from model_kit.core.grow.chains import continuation_chains
+from model_kit.core.grow.leaf import leaf_triangles, polygon_area
 from model_kit.core.grow.light import ShadowGrid
 from model_kit.core.grow.rules import GrowthRules, RuleReader
 from model_kit.core.grow.segments import Clearance, Limb, make_limbs, seat_length
@@ -103,6 +104,7 @@ from model_kit.core.grow.shape import (
 )
 from model_kit.core.grow.skeleton import (
     CONE,
+    MESH_VERSION,
     Skeleton,
     arc_lengths,
     check_skeleton,
@@ -110,15 +112,9 @@ from model_kit.core.grow.skeleton import (
 )
 from model_kit.core.tolerances import ROOTED_DEPTH_OF_RADIUS
 
-MESH_V1 = "buds-v1"  # `info["mesh"]` of a tree grown from a rules file with `tubes.sides`
-MESH_VERSION = "buds-v2"  # `info["mesh"]` of a tree grown without it: the mesh reads the view
 TERMINAL = -1  # a bud's slot when it is the axis' terminal bud; laterals are slots 0, 1, ...
 TERMINAL_NAMES = ("present", "absent")
-# The params a lite grow reads in place of a full one (`_read`'s `pick`), and those only a lite
-# grow reads. `blender.grow.used_params` lists a part's rows from them. A buds-v2 rules file swaps
-# nothing: its tube sides come from the view at mesh time. This pair is the buds-v1 swap, for the
-# rules files that still carry `tubes.sides`.
-V1_LITE_SWAPS = {"tubes.sides": "lite.tube_sides"}
+# The params only a lite grow reads. `blender.grow.used_params` lists a part's rows from them.
 LITE_ONLY = ("lite.leaf_outline", "lite.leaf_thin")
 
 
@@ -585,28 +581,22 @@ class _Year:
 @dataclass(frozen=True)
 class _Setup:
     """Everything `_read` takes from the rules: the year loop's params, the age points, the
-    skeleton's tube sides per level and level names, and the blade outlines (the one the mesh
+    skeleton's level names, and the blade outlines (the one the mesh
     draws, and the full one lite's leaf area is measured against)."""
 
     par: _Params
     ages: np.ndarray
-    sides: np.ndarray  # the buds-v1 sides per level; all 0 in a buds-v2 tree
     levels: tuple[str, ...]
     outline: np.ndarray
     full_outline: np.ndarray
     full_petiole: float  # the full tree's petiole over blade length, which lite's soil test reads
     lite: bool
-    mesh: str  # `info["mesh"]`: buds-v1 when the rules carry `tubes.sides`, else buds-v2
 
 
 def _read(r: RuleReader, lite: bool) -> _Setup:
     """Every param the year loop and the skeleton read, once, up front. A param of the other mode
     (full or lite) is not read on this grow; any other param left unread raises, naming it."""
     passed: set[str] = set()
-
-    def pick(full_key: str, lite_key: str) -> str:
-        passed.add(full_key if lite else lite_key)
-        return lite_key if lite else full_key
 
     def fail(why: str):
         raise ManifestError(f"{r.rules.path}: params: {why}")
@@ -624,15 +614,6 @@ def _read(r: RuleReader, lite: bool) -> _Setup:
     if per_node < 1:
         fail(f"'leaves.per_node' must be 1 or more, got {per_node!r}")
     levels = r.names("levels.names")
-    if "tubes.sides" in r.rules.params:  # a buds-v1 rules file: its sides are the mesh's
-        sides = np.array(r.int_choices(pick("tubes.sides", V1_LITE_SWAPS["tubes.sides"])),
-                         dtype=int)
-        if len(sides) != len(levels):
-            fail("tube sides need one count per level")
-        mesh = MESH_V1
-    else:  # buds-v2: the sides come from the piece's view when the tree is meshed
-        sides = np.zeros(len(levels), dtype=int)
-        mesh = MESH_VERSION
     internode = r.num("internode.length_m")
     if not internode > 0.0:
         fail(f"'internode.length_m' must be over 0, got {internode!r}")
@@ -711,8 +692,8 @@ def _read(r: RuleReader, lite: bool) -> _Setup:
         roots=roots,
         thin=thin,
     )
-    setup = _Setup(par, r.points("age.height_points"), sides, levels, outline, full_outline,
-                   full_petiole, lite, mesh)
+    setup = _Setup(par, r.points("age.height_points"), levels, outline, full_outline,
+                   full_petiole, lite)
     unread = sorted(set(r.rules.params) - r.read - passed)
     if unread:
         fail(f"the grower never reads {unread}")
@@ -946,12 +927,6 @@ def _stop_short(grown: list[Limb], share: float) -> list[Limb]:
                         "this is a model failure, not a fit miss")
 
 
-def _polygon_area(outline: np.ndarray) -> float:
-    x, y = outline[:, 0], outline[:, 1]
-    # Plain sums, not np.dot (see `_dot`).
-    return 0.5 * abs(float((x * np.roll(y, -1)).sum() - (y * np.roll(x, -1)).sum()))
-
-
 def _blade_frame(petiole: np.ndarray, heading: np.ndarray, theta: float
                  ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(mid, across, normal) of a blade hung from a petiole pointing along `petiole`, at `theta`
@@ -972,11 +947,8 @@ def _leaf_lows(tree: _Metamers, setup: _Setup, radius: np.ndarray, cand: list[tu
                frames: list[tuple[np.ndarray, np.ndarray, np.ndarray]], size: np.ndarray,
                full: bool) -> np.ndarray:
     """(len(cand),) the lowest y, in metres, of each candidate leaf's triangles as the mesh draws
-    them (`mesh.leaf_triangles`): as the full tree draws it (`full`: the full outline and petiole)
+    them (`leaf.leaf_triangles`): as the full tree draws it (`full`: the full outline and petiole)
     or as this grow draws it (lite: its own outline, no petiole ribbon)."""
-    # mesh imports this module (`MESH_VERSION`), so it is imported here, when leaves are placed.
-    from model_kit.core.grow.mesh import leaf_triangles
-
     if not cand:
         return np.zeros(0)
     par = setup.par
@@ -1031,10 +1003,10 @@ def _leaves(tree: _Metamers, setup: _Setup, radius: np.ndarray, years: int,
         if stands[k]:
             shoots.setdefault((tree.axis[i], tree.year[i]), []).append(k)
     keep: list[int] = []
-    if par.thin == 1:
+    if not setup.lite:
         keep = [k for k in range(len(cand)) if stands[k]]
     else:
-        ratio = _polygon_area(setup.full_outline) / _polygon_area(setup.outline)
+        ratio = polygon_area(setup.full_outline) / polygon_area(setup.outline)
         drawn = size.copy()
         for group in shoots.values():
             n = len(group)
@@ -1083,7 +1055,7 @@ def _plain(value):
 
 def _emit(tree: _Metamers, setup: _Setup, rules: GrowthRules, *, piece: str, height_m: float,
           seed: int, lite: bool, years: int, upm: float) -> Skeleton:
-    par, level_names, sides = setup.par, setup.levels, setup.sides
+    par, level_names = setup.par, setup.levels
     # Shed metamers drop out; the rest keep their order, so a parent still comes before its
     # children. Radii first: the pipe model counts the shed wood.
     radius = _radii(tree)
@@ -1189,7 +1161,8 @@ def _emit(tree: _Metamers, setup: _Setup, rules: GrowthRules, *, piece: str, hei
         length=np.array(leaves["length"], dtype=float) * f,
         petiole=np.array(leaves["petiole"], dtype=float) * f,
         shade=np.zeros(len(leaf_host), dtype=int),
-        shades=LEAF_SHADES, sides=sides, outline=setup.outline,
+        shades=LEAF_SHADES, sides=np.zeros(len(level_names), dtype=int),
+        outline=setup.outline,
         fold=LEAF_FOLD, blade_centre=np.array(LEAF_BLADE_CENTRE, dtype=float),
         petiole_width=LEAF_PETIOLE_HALF_WIDTH_OF_TIP_RADIUS * par.tip_radius * f,
         petiole_tip=LEAF_PETIOLE_TIP_OF_BLADE,
@@ -1199,7 +1172,7 @@ def _emit(tree: _Metamers, setup: _Setup, rules: GrowthRules, *, piece: str, hei
             "H": float(height_m * upm), "lite": lite, "years": years,
             "rules_sha256": rules.sha256, "kit_sha256": rules.kit_sha256,
             "fitted": {k: _plain(p.value) for k, p in rules.params.items() if p.tag == "fitted"},
-            "mesh": setup.mesh, "counts": counts, "raw_height_m": raw_height,
+            "mesh": MESH_VERSION, "counts": counts, "raw_height_m": raw_height,
             "scale": float(scale), "metamers": n, "cut_metamers": int(n - standing.sum()),
         },
     )

@@ -59,6 +59,7 @@ import math
 import numpy as np
 
 from model_kit.core.errors import ManifestError
+from model_kit.core.manifest.stage import LIGHT_KINDS
 
 # Radians: the most one piece of a lamp may span, as seen from the lit point. Chosen from the
 # sampling's own error (the module docstring): within 2^-11 (half-float rounding) of the lamp's
@@ -67,7 +68,6 @@ ANGLE_STEP = 0.0025
 # Radians: the angle Blender gives a new sun lamp's disc (its default `angle`, 0.526 degrees).
 # `make_light` does not set it; test/blender/test_lamp_light.py checks the installed Blender.
 SUN_ANGLE = 0.009180432185530663
-KINDS = ("sun", "point", "spot", "area", "hemisphere")
 TRACK_EPS = 1e-4  # Blender's `vec_to_quat` eps: a track direction this close to its axis
 
 
@@ -210,8 +210,8 @@ def samples(light: dict, baked: dict, at: np.ndarray) -> tuple[np.ndarray, np.nd
     `sum(light x max(0, n . w))` is its unblocked light on unit normal `n` (see the module
     docstring). A hemisphere, or a point behind an area lamp, gives none (k = 0)."""
     kind = baked["kind"]
-    if kind not in KINDS:
-        raise ManifestError(f"light {light.get('id')!r} has kind {kind!r}; known: {KINDS}")
+    if kind not in LIGHT_KINDS:
+        raise ManifestError(f"light {light.get('id')!r} has kind {kind!r}; known: {LIGHT_KINDS}")
     colour = np.asarray(baked["color"], float) * float(baked["strength"])
     at = np.asarray(at, float)
     if kind == "hemisphere":

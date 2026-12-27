@@ -45,7 +45,7 @@ no more than it holds, `sum_i m_i L_i c_k,i <= v_k`. The limit takes the edge's 
 threshold on top (`v_k + threshold`), so the picture's noise cannot trim a wholly seen lamp. For
 each `s` the lamp sum is then the most that `0 <= m_i <= 1` can give under that limit: a
 fractional knapsack (Dantzig 1957), filled in order of gain `L_i max(0, |c_a,i - c_b,i| - bend x
-c_s,i)` per cost `L_i c_k,i`, a piece of no cost taken whole (`_knapsack`). Both sides' limits
+c_s,i)` per cost `L_i c_k,i`, a piece of no cost taken whole (`_Pieces`, `_fill`). Both sides' limits
 hold at once; each alone gives a true bound, so the smaller of the two is one too (it can be
 over the most both together allow, never under it). So, per channel, with `K_s` that smaller
 sum, the allowance is the larger of today's and
@@ -244,27 +244,27 @@ A bake with no such edge to plant on, or no layer judged, has one not-applicable
 from __future__ import annotations
 
 import dataclasses
-import functools
 import math
 import re
 from collections.abc import Collection
 
 import numpy as np
 
-from model_kit.core import lamp_light
+from model_kit.core import lamp_light, memo
 from model_kit.core.bake_data import (
     BakeData,
-    area2,
     by_reason,
     counted_hidden,
     no_light_map,
+    placement_of,
     texels,
 )
 from model_kit.core.checks import pieces
 from model_kit.core.checks.entries import unit
+from model_kit.core.islands import ALONG, SAME_NORMAL, Seam, part_seams, read_points, tap_ids
 from model_kit.core.metagate import Finding, Plant, PlantUnit, Unmeasured
 from model_kit.core.scene import SceneCtx
-from model_kit.core.tolerances import FLOAT32_EPS, SEAM_JUMP_SIGMAS
+from model_kit.core.tolerances import SEAM_JUMP_SIGMAS
 
 NAME = "seam-jump"
 PRINCIPLE = ("Light changes across a surface only as its normal does, by Lambert's law, so a "
@@ -283,85 +283,10 @@ SOURCE = ("Lambert's cosine law, E(n) = integral of L(w) max(0, n . w) dw, so |E
           "shows no light map: glTF 2.0 Appendix B.3.5 and KHR_materials_transmission "
           "(core/bake_data.py, diffuse_free).")
 _ITEM = re.compile(r"seam (.+) jump")
-ALONG = (0.1, 0.3, 0.5, 0.7, 0.9)  # where on the edge each side is sampled: 5 points
-# Texels: the nearer read's depths, tried nearest first; the other read is at twice the depth. A
-# bilinear read's taps lie within one texel of its point on each axis, so a read sqrt(2) = 1.41
-# texels inside a straight edge at any angle has all 4 taps on the edge's inner side: 1.5 is the
-# first step past it. Quarter-texel steps keep the extrapolation short where the island allows.
-INSETS = (0.5, 0.75, 1.0, 1.25, 1.5)
-WELD = 1e-6  # corners within this fraction of the part's extent are one corner
-SAME_UV = 1e-3  # texels: a shared corner's UV that differs by less is the same place
-# The decimals the glTF exporter rounds each normal component to (io_scene_gltf2's
-# ROUNDING_DIGIT); test/blender/test_bake_unwrap.py checks the installed exporter agrees.
-NORMAL_DIGITS = 4
-# Two exported normals of one true normal differ by up to this (unit vectors, Euclidean): each is
-# within sqrt(3) / 2 x 10^-NORMAL_DIGITS of the true normal (see the module docstring).
-SAME_NORMAL = math.sqrt(3.0) * 10.0 ** -NORMAL_DIGITS
-# float32's machine epsilon, 2^-23: a stored coordinate x is within F32_EPS / 2 x |x| of the value
-# it stands for (IEEE 754 round to nearest). The .glb and Blender both hold positions in float32.
-F32_EPS = FLOAT32_EPS
-LANDINGS = 24  # `least_readable_width`: landings of an edge's start per axis, within one texel
-WIDTH_STEP = 0.01  # texels: `least_readable_width` is given to this
 NEAR_CHUNK = 256  # points `_near_normals` works at a time: bounds memory, decides no result
 BRIGHTEN = 1.5  # the plant's candidate one: brighten by 50%
 DUMMY_CELL = 16  # texels: the side of each island's cell in the plant's dummy, room for every read
 STEP_SIGMAS = 4.0  # the plant's candidate two: add this many thresholds, over (1 - bend)
-
-
-def normal_noise(corners: np.ndarray) -> np.ndarray:
-    """(n,) for faces (n, k, 3), given by their k corners as stored (float32, the mesh's own
-    frame): the most each face's unit normal can tilt because its corners are float32.
-
-    Each coordinate is within `F32_EPS / 2 x |x|` of its true value, so a corner is within
-    `e = sqrt(3) / 2 x F32_EPS x m` of its true place, `m` the face's largest coordinate magnitude.
-    Moving one corner by `e` across the face tilts its normal by about `e / L` (radians, and the
-    unit normal moves by as much), `L` the smallest distance between two of the face's corners
-    (a triangle's shortest edge; a polygon's diagonals count too); the k corners at worst add, so
-    the bound is `k x e / L`. A face far from its mesh's origin, or a tiny one, gets a large bound:
-    the same float32 step is a larger share of a short edge. A triangle cut from a polygon has no
-    more corners, no larger coordinate and no shorter `L` than the polygon (its edges are distances
-    between the polygon's corners), so its bound is never larger than its polygon's."""
-    corners = np.asarray(corners, dtype=np.float64)
-    k = corners.shape[1]
-    gaps = [np.linalg.norm(corners[:, i] - corners[:, j], axis=1)
-            for i in range(k) for j in range(i + 1, k)]
-    shortest = np.min(gaps, axis=0)
-    m = np.abs(corners).max(axis=(1, 2))
-    e = math.sqrt(3.0) / 2.0 * F32_EPS * m
-    with np.errstate(divide="ignore", invalid="ignore"):
-        return np.where(shortest > 0.0, k * e / shortest, np.inf)
-
-
-def same_normal(a: np.ndarray, b: np.ndarray, noise_a: float = 0.0, noise_b: float = 0.0) -> bool:
-    """Whether unit normals `a` and `b`, as the glTF exporter writes them, are one surface: they
-    differ by no more than the exporter's own rounding (`SAME_NORMAL`) plus how far float32
-    corners can tilt each face's normal (`noise_a`, `noise_b`, from `normal_noise`). The bake's
-    unwrap joins its smooth regions by this same rule."""
-    gap = float(np.linalg.norm(np.asarray(a, float) - np.asarray(b, float)))
-    return gap <= SAME_NORMAL + noise_a + noise_b
-
-
-@dataclasses.dataclass(frozen=True)
-class Seam:
-    """One seam edge of a part. `tri` are the two triangles' indices; `uv` is each side's three
-    corners as (a, b, third) in texels, a and b being the edge's ends; `at` the edge's two ends in
-    the world; `island` each side's island; `bend` the larger distance between the two sides'
-    unit normals at the edge's two ends, 0 where they are one normal (`same_normal`): the corner
-    bend, the least bend the seam has (`Reads.bends` takes the picture's too)."""
-
-    tri: tuple[int, int]
-    uv: np.ndarray  # (2, 3, 2) texels
-    at: np.ndarray  # (2, 3) world
-    island: tuple[int, int] = (0, 0)
-    bend: float = 0.0
-    noise: float = 0.0  # the two sides' triangles' `normal_noise`, summed
-    # (2, 3) the two sides' unit normals at the end the corner bend was taken from
-    normals: np.ndarray = dataclasses.field(default_factory=lambda: np.zeros((2, 3)))
-
-    @property
-    def flat(self) -> bool:
-        """Whether the two sides carry one normal at both ends (`same_normal`)."""
-        return self.bend == 0.0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -418,64 +343,6 @@ class Reads:
         return self.bends < 1.0
 
 
-def _placement(node: str) -> str:
-    return node.rsplit("/", 1)[0]
-
-
-def _find(parent: list[int], i: int) -> int:
-    while parent[i] != i:
-        parent[i] = parent[parent[i]]
-        i = parent[i]
-    return i
-
-
-def _seams(bake: BakeData, part: str) -> tuple[list[Seam], np.ndarray]:
-    """The seam edges of `part`, triangle by triangle, and each triangle's island (-1 for a
-    triangle with no lightmap area)."""
-    pos, nrm, uv = bake.positions[part], bake.normals[part], bake.uv[part] * bake.size
-    stored = bake.stored.get(part)  # the corners as the .glb holds them (float32, own frame)
-    noise = normal_noise(stored) if stored is not None else np.zeros(len(uv))
-    live = area2(uv) != 0.0
-    extent = float(np.ptp(pos.reshape(-1, 3), axis=0).max()) if len(pos) else 0.0
-    keys = np.round(pos / (WELD * extent if extent > 0.0 else 1.0)).astype(np.int64)
-    edges: dict[tuple, list[tuple[int, int, int]]] = {}
-    for t in np.nonzero(live)[0]:
-        for a in range(3):
-            b = (a + 1) % 3
-            ka, kb = tuple(keys[t, a]), tuple(keys[t, b])
-            edges.setdefault((min(ka, kb), max(ka, kb)), []).append((int(t), a, b))
-    parent = list(range(len(uv)))
-    found = []
-    for (low, _high), sides in edges.items():
-        if len(sides) != 2:
-            continue
-        (t1, a1, b1), (t2, a2, b2) = sides
-        # side 2's corners, in side 1's order (a is the corner at `low` on both sides)
-        if tuple(keys[t1, a1]) != low:
-            a1, b1 = b1, a1
-        if tuple(keys[t2, a2]) != low:
-            a2, b2 = b2, a2
-        gap = max(np.abs(uv[t1, a1] - uv[t2, a2]).max(), np.abs(uv[t1, b1] - uv[t2, b2]).max())
-        if gap <= SAME_UV:  # one island: the UV runs on across the edge
-            parent[_find(parent, t1)] = _find(parent, t2)
-            continue
-        ends = ((nrm[t1, a1], nrm[t2, a2]), (nrm[t1, b1], nrm[t2, b2]))
-        gaps = [float(np.linalg.norm(n1 - n2)) for n1, n2 in ends]
-        pair = np.array(ends[int(np.argmax(gaps))])
-        bend = 0.0 if all(same_normal(n1, n2, noise[t1], noise[t2]) for n1, n2 in ends) else max(
-            gaps)
-        sides_uv = np.array([[uv[t1, a1], uv[t1, b1], uv[t1, 3 - a1 - b1]],
-                             [uv[t2, a2], uv[t2, b2], uv[t2, 3 - a2 - b2]]])
-        found.append(((t1, t2), sides_uv, np.array([pos[t1, a1], pos[t1, b1]]), bend,
-                      float(noise[t1] + noise[t2]), pair))
-    roots = np.array([_find(parent, t) for t in range(len(uv))], dtype=np.int64)
-    _, island = np.unique(roots, return_inverse=True)
-    island = np.where(live, island, -1)
-    out = [Seam(tri, sides_uv, at, (int(island[tri[0]]), int(island[tri[1]])), bend, both, pair)
-           for tri, sides_uv, at, bend, both, pair in found]
-    return out, island
-
-
 def _owners(bake: BakeData, part: str, island: np.ndarray) -> np.ndarray:
     """(size * size,) the island of `part` covering each texel (flat id), -1 for none, -2 for a
     texel two of its islands cover."""
@@ -499,68 +366,6 @@ def _bilinear(pixels: np.ndarray, at: np.ndarray) -> np.ndarray:
     px = pixels.astype(np.float64)
     return ((1 - fx) * (1 - fy) * px[yi[0], xi[0]] + fx * (1 - fy) * px[yi[0], xi[1]]
             + (1 - fx) * fy * px[yi[1], xi[0]] + fx * fy * px[yi[1], xi[1]])
-
-
-def _tap_ids(points: np.ndarray, size: int) -> np.ndarray:
-    """(..., 4) the flat ids of the 4 texels a bilinear read of each point (..., 2) takes; -1 for a
-    tap outside the picture."""
-    x0 = np.floor(points[..., 0] - 0.5).astype(np.int64)
-    y0 = np.floor(points[..., 1] - 0.5).astype(np.int64)
-    out = []
-    for dy in (0, 1):
-        for dx in (0, 1):
-            x, y = x0 + dx, y0 + dy
-            inside = (x >= 0) & (x < size) & (y >= 0) & (y < size)
-            out.append(np.where(inside, y * size + x, -1))
-    return np.stack(out, axis=-1)
-
-
-def _candidates(seam: Seam) -> np.ndarray:
-    """Every read point the check may take on both sides: (2, D, 2, 5, 2) texels, indexed (side,
-    depth in INSETS, near/far, along, x/y); near is at the depth inside the triangle, far at twice
-    it."""
-    t = np.array(ALONG)[:, None]
-    out = []
-    for a, b, third in seam.uv:
-        edge = b - a
-        perp = np.array([-edge[1], edge[0]]) / np.linalg.norm(edge)
-        if perp @ (third - a) < 0.0:
-            perp = -perp
-        out.append([[a + edge * t + k * d * perp for k in (1.0, 2.0)] for d in INSETS])
-    return np.array(out)
-
-
-@functools.lru_cache(maxsize=1)
-def least_readable_width() -> float:
-    """The least width in texels, to `WIDTH_STEP` (rounded up), of a straight axis-aligned island
-    in which the check can read a long-side edge at every landing of a `LANDINGS` x `LANDINGS`
-    grid of landings (the edge's start, at each fraction of a texel on both axes).
-
-    It replays the check's own read rule: the seam is built as one edge along x with its island
-    on the +y side, `_candidates` gives the read points and `_tap_ids` the texels each read takes,
-    so a change to `INSETS` or `ALONG` changes the answer. The island is the band 0 <= y - edge
-    <= W, unbounded along x; a tap counts when its texel centre lies in the band (the edge
-    counts). A point counts at the first depth whose near and far reads both count; the edge is
-    readable when any point counts. So at one landing the least W is the smallest, over the
-    (point, depth) pairs whose taps all lie on the island's side of the edge, of the farthest tap
-    from the edge; the answer is the worst landing's. The edge is 1 texel long: along x the band
-    has no limit, so the length does not change the answer for an axis-aligned edge (measured by
-    running this search with edges 0.5, 1, 3 and 25 texels long: 2.96 each time). Cached: one call takes about a tenth of a second.
-    """
-    pad = math.ceil(2.0 * max(INSETS)) + 1  # whole texels of room, so no tap leaves the picture
-    size = 2 * pad + 4
-    worst = 0.0
-    for gx in range(LANDINGS):
-        for gy in range(LANDINGS):
-            a = np.array([pad + gx / LANDINGS, pad + gy / LANDINGS])
-            b, third = a + (1.0, 0.0), a + (0.0, 1.0)
-            seam = Seam((0, 0), np.array([[a, b, third]] * 2), np.zeros((2, 3)))
-            taps = _tap_ids(_candidates(seam)[0], size)  # (D, 2, 5, 4)
-            across = (taps // size + 0.5) - a[1]  # each tap texel's centre, across from the edge
-            reach = across.max(axis=(1, 3))  # (D, 5): the farthest tap of either read
-            inside = (across >= 0.0).all(axis=(1, 3))  # (D, 5): every tap on the island's side
-            worst = max(worst, float(np.where(inside, reach, np.inf).min()))
-    return math.ceil(round(worst / WIDTH_STEP, 9)) * WIDTH_STEP
 
 
 def _near_normals(tris_uv: np.ndarray, tris_nrm: np.ndarray, at: np.ndarray) -> np.ndarray:
@@ -633,7 +438,7 @@ def _picture_bends(bake: BakeData, part: str, seams: list[Seam], island: np.ndar
     """(E,) each seam's bend as the picture sees it (see the module docstring): the light is
     extrapolated to the edge as `2 v(d) - v(2 d)`, so each side's normal is too, from the normal
     at the same two read points. `points` (E, 2, 2, 5, 2) are the read points the light uses,
-    `counts` (E, 5) the points that count, and `every` (E, 2, D, 2, 5, 2) `_candidates` of each
+    `counts` (E, 5) the points that count, and `every` (E, 2, D, 2, 5, 2) `read_points` of each
     seam. A seam with no point that counts takes the least over the depths of the bend with both
     sides at that depth, all 5 points along."""
     sides = np.array([s.island for s in seams])  # (E, 2)
@@ -662,14 +467,24 @@ def _picture_bends(bake: BakeData, part: str, seams: list[Seam], island: np.ndar
 
 
 def _reads(bake: BakeData, part: str) -> Reads:
-    """Where the check reads each seam of `part` (see the module's docstring)."""
-    seams, island = _seams(bake, part)
+    """Where the check reads each seam of `part` (see the module's docstring), worked out once per
+    gate run for the same arrays. A plant that changes another part, or the light alone, shares
+    the reads; one that changes this part builds new arrays."""
+    arrays = (bake.uv[part], bake.positions[part], bake.normals[part], bake.stored.get(part))
+    return memo.cached("seam_jump.reads", (part, bake.size, tuple(map(id, arrays))),
+                       lambda: _read_seams(bake, part), hold=arrays)
+
+
+def _read_seams(bake: BakeData, part: str) -> Reads:
+    """The body of `_reads`: it reads the part's uv, positions, normals and stored corners, and the
+    picture's size, and nothing else of the bake."""
+    seams, island = part_seams(bake, part)
     if not seams:
         return Reads([], np.zeros((0, 2, 2, len(ALONG), 2)), np.zeros((0, len(ALONG)), bool),
                      np.zeros(0))
     owner = _owners(bake, part, island)
-    every = np.array([_candidates(s) for s in seams])  # (E, 2, D, 2, 5, 2)
-    taps = _tap_ids(every, bake.size)  # (E, 2, D, 2, 5, 4)
+    every = np.array([read_points(s) for s in seams])  # (E, 2, D, 2, 5, 2)
+    taps = tap_ids(every, bake.size)  # (E, 2, D, 2, 5, 4)
     own = np.array([s.island for s in seams])[:, :, None, None, None, None]  # (E, 2, 1, 1, 1, 1)
     good = ((taps >= 0) & (owner[np.maximum(taps, 0)] == own)).all(axis=-1)  # (E, 2, D, 2, 5)
     pair = good.all(axis=3)  # (E, 2, D, 5): both reads of one depth count
@@ -697,7 +512,7 @@ def _dummy(bake: BakeData, layers: list[str], placement: str) -> tuple[str, Bake
     room for every read. Side one is black and side two is lit by 1 plus `STEP_SIGMAS` of the seam's
     own line, which is the threshold of `placement` in that layer (its recorded noise and error): over
     the line by construction, a line of 0 included."""
-    name = pieces.free_name({_placement(n) for n in bake.uv}, "dummy")
+    name = pieces.free_name({placement_of(n) for n in bake.uv}, "dummy")
     part, size = f"{name}/body", 2 * DUMMY_CELL
     a, b, c, d = (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0)
     near, far = 1.0, DUMMY_CELL - 1.0
@@ -845,24 +660,13 @@ def _seam_bound(lamps: list[tuple[dict, dict]], reads: Reads, e: int, sides: np.
 
 
 def _fill(free_gain: float, gain: np.ndarray, cost: np.ndarray, limit: float) -> float:
-    """The fractional knapsack's most for pieces already in its order (`gain` and `cost`, costs
+    """The fractional knapsack's most (Dantzig, Operations Research 5(2), 1957) for pieces
+    already in its order (`gain` and `cost`, costs
     over 0), with `free_gain` from the pieces of no cost: whole pieces while the limit lasts, then
     the share of the next one that fits."""
     spent = np.concatenate(([0.0], np.cumsum(cost)))
     got = np.concatenate(([0.0], np.cumsum(gain)))
     return free_gain + float(np.interp(max(0.0, limit), spent, got))
-
-
-def _knapsack(gain: np.ndarray, cost: np.ndarray, limit: float) -> float:
-    """The most of `sum_i m_i gain_i` over `0 <= m_i <= 1` with `sum_i m_i cost_i <= limit`
-    (gains and costs never negative): the fractional knapsack, filled in order of gain per cost,
-    a piece of no cost taken whole (Dantzig, Operations Research 5(2), 1957)."""
-    use = gain > 0.0
-    gain, cost = gain[use], cost[use]
-    free = cost <= 0.0
-    gain_paid, cost_paid = gain[~free], cost[~free]
-    order = np.argsort(-(gain_paid / cost_paid), kind="stable")
-    return _fill(float(gain[free].sum()), gain_paid[order], cost_paid[order], limit)
 
 
 def _lamp_bound(pieces: _Pieces, bend: float, sides: np.ndarray, threshold: float) -> np.ndarray:
@@ -924,7 +728,7 @@ def _jumps(bake: BakeData, only: Collection[str] | None = None) -> list[tuple]:
     for part in sorted(bake.uv):
         if (wanted is not None and part not in wanted) or part in hidden:
             continue
-        placement = _placement(part)
+        placement = placement_of(part)
         layers = _judged(bake, placement)
         if not layers:
             continue
@@ -954,7 +758,7 @@ def _not_judged(bake: BakeData) -> list[tuple[str, int, int, int, int]]:
     hidden = no_light_map(bake)
     out = []
     for part in sorted(bake.uv):
-        if part in hidden or not _judged(bake, _placement(part)):
+        if part in hidden or not _judged(bake, placement_of(part)):
             continue
         reads = _reads(bake, part)
         need = reads.need_read
@@ -977,7 +781,7 @@ def _unsure(bake: BakeData) -> list[tuple[str, str, int, int]]:
     hidden = no_light_map(bake)
     out = []
     for part in sorted(bake.uv):
-        placement = _placement(part)
+        placement = placement_of(part)
         layers = [] if part in hidden else _judged(bake, placement)
         if not layers:
             continue
@@ -1003,7 +807,7 @@ def _side_two_taps(bake: BakeData, reads: Reads, index: int) -> np.ndarray:
     """The texels the check reads on side two of seam `index`, less the ones it reads on side
     one: the taps of its counted points only."""
     counts = reads.counts[index]
-    taps = _tap_ids(reads.points[index], bake.size)  # (2, 2, 5, 4)
+    taps = tap_ids(reads.points[index], bake.size)  # (2, 2, 5, 4)
     one = taps[0][:, counts].ravel()
     two = taps[1][:, counts].ravel()
     return np.setdiff1d(two[two >= 0], one)
@@ -1021,7 +825,7 @@ def _plant(ctx: SceneCtx, layers: list[str], ids: np.ndarray, part: str, bright:
         else:
             sides = _sides(one.pixels, reads)
             lamps = _lamps(ctx.bake, name, part)
-            line = float(_lines(ctx.bake, name, _placement(part), reads, sides, lamps,
+            line = float(_lines(ctx.bake, name, placement_of(part), reads, sides, lamps,
                                 only=(index,))[index])
             # side two may read below 0, where the hold would swallow part of what is added
             raw = _edge_reads(one.pixels, reads)[0][index, 1, reads.counts[index]]
@@ -1045,7 +849,7 @@ class SeamJump:
         best = None  # (bend, part, layers, reads, index, ids)
         hidden = no_light_map(bake)
         for part in sorted(bake.uv):
-            layers = _judged(bake, _placement(part))
+            layers = _judged(bake, placement_of(part))
             if not layers or part in hidden:
                 continue
             reads = _reads(bake, part)
@@ -1063,7 +867,7 @@ class SeamJump:
                  _plant(ctx, layers, ids, part, True, reads, index)),
                 ("one island's light is a step above",
                  _plant(ctx, layers, ids, part, False, reads, index))],
-                dummy=self._dummy_plant(ctx, layers, _placement(part)))]
+                dummy=self._dummy_plant(ctx, layers, placement_of(part)))]
         left_out = " on a part that shows its light map" if hidden else ""
         return [PlantUnit("seam jump", (), not_applicable=(
             "no seam edge with a bend under 1 that can be read, with a loaded picture and a "
@@ -1124,7 +928,7 @@ def _hidden_lines(bake: BakeData) -> list[str]:
         return []
     groups: dict[str, dict[str, str]] = {}
     for part, why in no_light_map(bake).items():
-        groups.setdefault(_placement(part), {})[part] = why
+        groups.setdefault(placement_of(part), {})[part] = why
     out = [f"{NAME}: not applicable (no pixel shows the light map: {why}, so their seams are not "
            f"judged): {', '.join(names)}"
            for _, parts in sorted(groups.items()) for why, names in by_reason(parts).items()]

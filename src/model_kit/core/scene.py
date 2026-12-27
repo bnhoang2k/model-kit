@@ -6,7 +6,9 @@ and their `times` are clip frame numbers, the same unit as a hold's `when` windo
     style.json
     packs/<pack>.pack.json         the pack manifest (binds under each rig's `bind`)
     clips.json                     the clip manifest
-    pieces/<pack>/<piece>.npz      one (N, 3, 3) array per part, keyed by part name
+    pieces/<pack>/<piece>.npz      one (N, 3, 3) array per part, keyed by part name; a
+                                   surface that topology's weld closes is loaded with its corners
+                                   joined
     samples/<clip>.npz             `times`, `g:<group>`, `b:<bone>`, `p:<prop>`, and per body
                                    part `v:<part>` (S, V, 3) float32 posed points, `f:<part>`
                                    (T, 3) int32 faces, `l:<part>` (V,) int32 vertex group labels
@@ -55,6 +57,7 @@ import numpy as np
 
 from model_kit.core.bake_data import BakeData, load_bake
 from model_kit.core.errors import ManifestError
+from model_kit.core.geom import seams_joined
 from model_kit.core.glb import (
     GlbMaterial,
     GlbNode,
@@ -81,7 +84,8 @@ from model_kit.core.manifest import (
     load_layouts,
     load_pack,
 )
-from model_kit.core.rig import RigData
+from model_kit.core.rig import RigData, rest_faults
+from model_kit.core.tolerances import WELD_OF_PIECE_SIZE
 from model_kit.core.units import Style, load_style
 from model_kit.core.writer import check_clips_read_back, clips_json, write_layout, write_pack
 
@@ -92,6 +96,18 @@ class PieceGeom:
 
     name: str
     parts: dict[str, np.ndarray]
+    # part -> (its triangles as `parts` holds them, as the file holds them), for each part whose
+    # corners loading joined (`_seams_joined`)
+    joined: dict[str, tuple[np.ndarray, np.ndarray]] = field(default_factory=dict)
+
+    def stored(self) -> dict[str, np.ndarray]:
+        """The parts as the scene folder's file holds them, for what compares them with a .glb: the
+        two come from one build, and the .glb's corners are not joined."""
+        out = dict(self.parts)
+        for name, (made, raw) in self.joined.items():
+            if out.get(name) is made:  # a part put in its place since is its own
+                out[name] = raw
+        return out
 
 
 @dataclass(eq=False)
@@ -204,6 +220,27 @@ def check_times(times, where: str) -> None:
 # A sample is due when its time lies in a window, give or take this many frames (float rounding
 # of sample times, not a measuring tolerance).
 DUE_SLACK_FRAMES = 1e-6
+# CHOICE: how many of a clip's own steps (its median step, or a frame when that is longer) a gap
+# between two samples may be. Frames sampled in twos, with half frames at the contacts, have gaps of
+# two; a sampling that lost a stretch of a clip has a gap of many.
+HOLE_OF_STEP = 4.0
+
+
+def _check_span(where: str, times: np.ndarray, clip: Clip) -> None:
+    """The samples reach from the clip's first frame to its last, with no hole: a clip measured over
+    part of its frames would pass for the rest unseen. An exporter's steps may be longer than a frame,
+    rounded to whole frames, or finer at a contact, so only a gap of more than `HOLE_OF_STEP` of the
+    clip's own steps is a hole."""
+    first, last = clip.frames
+    if abs(times[0] - first) > DUE_SLACK_FRAMES or abs(times[-1] - last) > DUE_SLACK_FRAMES:
+        raise ManifestError(f"{where}: the samples run from frame {times[0]:g} to {times[-1]:g}, but "
+                            f"clip {clip.name!r} runs from {first:g} to {last:g}; sample the clip "
+                            "again")
+    gaps = np.diff(times)
+    if len(gaps) and gaps.max() > HOLE_OF_STEP * max(1.0, float(np.median(gaps))) + DUE_SLACK_FRAMES:
+        i = int(gaps.argmax())
+        raise ManifestError(f"{where}: no sample stands between frame {times[i]:g} and "
+                            f"{times[i + 1]:g} of clip {clip.name!r}; sample the clip again")
 
 
 def due(times: np.ndarray, windows) -> np.ndarray:
@@ -286,14 +323,15 @@ RULES_DIR = "rules"  # `rules/<file>.rules.json`: a species' growth rules
 RULES_SUFFIX = ".rules.json"
 
 
-def _file_name(name: str, what: str) -> str:
+def checked_file_name(name: str, what: str) -> str:
+    """`name`, when it can be a file name on every system; `what` names it in the error."""
     if not _SAFE.fullmatch(name) or name in {".", ".."}:
         raise ManifestError(f"{what} {name!r} cannot be a file name")
     return name
 
 
 def _rules_name(name: str, what: str) -> str:
-    _file_name(name, what)
+    checked_file_name(name, what)
     if not name.endswith(RULES_SUFFIX) or name.startswith("."):
         raise ManifestError(f"{what} {name!r}: a rules file name ends in {RULES_SUFFIX} and "
                             "does not start with '.' (load skips hidden files)")
@@ -335,7 +373,7 @@ def write_nodes(dir: Path, pack: str, glb: Path) -> None:
     """Write `nodes/<pack>.json` into a scene folder from the packed .glb of that pack: the node
     table export hygiene reads. An exporter calls this once the pack's .glb is written, so the
     table is the file's own."""
-    _file_name(pack, "nodes pack")
+    checked_file_name(pack, "nodes pack")
     _write_json(Path(dir) / "nodes" / f"{pack}.json", {"nodes": nodes_to_json(glb_nodes(glb))})
 
 
@@ -344,7 +382,7 @@ def write_materials(dir: Path, pack: str, glb: Path) -> None:
     each material carries, so the gate reads no .glb. An exporter calls this beside `write_nodes`.
     A .glb in which no material carries a key (a bar built before the material record) gets no
     file, so its scene folder keeps its bytes."""
-    _file_name(pack, "materials pack")
+    checked_file_name(pack, "materials pack")
     table = glb_materials(glb)
     if any(m is not None and m.key is not None for entries in table.values() for m in entries):
         _write_json(Path(dir) / "materials" / f"{pack}.json", materials_to_json(table))
@@ -365,7 +403,7 @@ def stage_manifests(dir: Path, *, style: Path, clips: Path, packs: Sequence[Path
     named: dict[str, Path] = {}
     for path in packs:
         name = load_pack(path, loaded).name
-        _file_name(name, "pack")
+        checked_file_name(name, "pack")
         if name in named:
             raise ManifestError(f"two packs are named {name!r}: {named[name]} and {path}")
         named[name] = Path(path)
@@ -391,6 +429,9 @@ def stage_manifests(dir: Path, *, style: Path, clips: Path, packs: Sequence[Path
 
 def _check_keys(ctx: SceneCtx) -> None:
     """What the files cannot show: each dict key agrees with the record it holds."""
+    if ctx.bake is not None:
+        raise ManifestError("save_scene does not write a bake: save the scene without it "
+                            "(dataclasses.replace(ctx, bake=None)), then bake the new folder")
     for name, pack in ctx.packs.items():
         if name != pack.name:
             raise ManifestError(f"packs[{name!r}] holds pack {pack.name!r}")
@@ -402,12 +443,12 @@ def _check_keys(ctx: SceneCtx) -> None:
         if key != piece_key(pack, geom.name):
             raise ManifestError(f"pieces[{key!r}] holds piece {geom.name!r}; the key must be "
                                 f"{piece_key(pack or '<pack>', geom.name)!r}")
-        _file_name(pack, "pack")
-        _file_name(piece, "piece")
+        checked_file_name(pack, "pack")
+        checked_file_name(piece, "piece")
     for name, s in ctx.samples.items():
         if name != s.clip:
             raise ManifestError(f"samples[{name!r}] holds clip {s.clip!r}")
-        _file_name(name, "clip")
+        checked_file_name(name, "clip")
     for key in ctx.rigs:
         pack, _, piece = key.partition(":")
         if key != piece_key(pack, piece) or not pack:
@@ -415,8 +456,8 @@ def _check_keys(ctx: SceneCtx) -> None:
         if pack not in ctx.packs:
             raise ManifestError(f"rigs[{key!r}]: pack {pack!r} is not one of the scene's packs "
                                 f"{sorted(ctx.packs)}")
-        _file_name(pack, "rig pack")
-        _file_name(piece, "rig piece")
+        checked_file_name(pack, "rig pack")
+        checked_file_name(piece, "rig piece")
     for key in ctx.rests:
         if key not in ctx.rigs:
             raise ManifestError(f"rests[{key!r}]: the scene has no rig of that key; a rest "
@@ -427,29 +468,29 @@ def _check_keys(ctx: SceneCtx) -> None:
     for name, layout in ctx.layouts.items():
         if name != layout.name:
             raise ManifestError(f"layouts[{name!r}] holds layout {layout.name!r}")
-        _file_name(name, "layout")
+        checked_file_name(name, "layout")
     for name in ctx.sources:
         if not name.endswith(".py") or name.startswith("."):
             raise ManifestError(f"sources[{name!r}]: a build script file name ends in .py and "
                                 "does not start with '.' (load skips hidden files)")
-        _file_name(name, "source")
+        checked_file_name(name, "source")
     for pack in ctx.nodes:
         if pack not in ctx.packs:
             raise ManifestError(f"nodes[{pack!r}]: pack {pack!r} is not one of the scene's "
                                 f"packs {sorted(ctx.packs)}")
-        _file_name(pack, "nodes pack")
+        checked_file_name(pack, "nodes pack")
     for pack in ctx.materials:
         if pack not in ctx.packs:
             raise ManifestError(f"materials[{pack!r}]: pack {pack!r} is not one of the scene's "
                                 f"packs {sorted(ctx.packs)}")
-        _file_name(pack, "materials pack")
+        checked_file_name(pack, "materials pack")
     for key in ctx.skeletons:
         pack, _, piece = key.partition(":")
         if key != piece_key(pack, piece) or not pack or not piece:
             raise ManifestError(f"skeletons[{key!r}]: a skeleton is keyed by "
                                 "piece_key(pack, piece)")
-        _file_name(pack, "skeleton pack")
-        _file_name(piece, "skeleton piece")
+        checked_file_name(pack, "skeleton pack")
+        checked_file_name(piece, "skeleton piece")
     for name in ctx.rules:
         _rules_name(name, f"rules[{name!r}]: the file name")
 
@@ -465,13 +506,14 @@ def _write_scene(ctx: SceneCtx, dir: Path) -> None:
 
 
 def _write_data(ctx: SceneCtx, dir: Path) -> None:
-    """The scene's pieces, samples and rigs: everything the manifests do not hold."""
+    """The scene's pieces, samples and rigs: everything the manifests do not hold. A piece is written
+    as its file held it (`PieceGeom.stored`), so that the copy still matches the pack's .glb."""
     for key, geom in ctx.pieces.items():
         pack, _, piece = key.partition(":")
         folder = dir / "pieces" / pack
         folder.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(folder / f"{piece}.npz",
-                 **{part: _tris(key, part, tris) for part, tris in geom.parts.items()})
+                 **{part: _tris(key, part, tris) for part, tris in geom.stored().items()})
     for name, s in ctx.samples.items():
         arrays = {"times": np.asarray(s.times, dtype=float)}
         for prefix, group in (("g", s.groups), ("b", s.bones), ("p", s.props)):
@@ -779,6 +821,20 @@ def _check_parts(path: Path, piece: Piece, geom: PieceGeom) -> None:
                                     f"{sorted(geom.parts)}")
 
 
+def _seams_joined(parts: dict[str, np.ndarray], piece: Piece) -> dict[str, np.ndarray]:
+    """The piece's parts, each surface that topology's weld closes joined at its corners
+    (`geom.seams_joined`), so every check gets the same answer to "is this part closed?". A part
+    that is an open surface by shape (a leaf sheet, a cable) is left as it is."""
+    points = [t.reshape(-1, 3) for t in parts.values() if len(t)]
+    if not points or not all(np.isfinite(p).all() for p in points):
+        return parts  # no size, or a corner that is no place: the checks report it
+    size = float(np.linalg.norm(np.max([p.max(axis=0) for p in points], axis=0)
+                                - np.min([p.min(axis=0) for p in points], axis=0)))
+    open_shapes = {p.name for p in piece.parts if p.open_surface}
+    return {name: t if name in open_shapes else seams_joined(t, WELD_OF_PIECE_SIZE * size)
+            for name, t in parts.items()}
+
+
 def _rig_key(path: Path, packs: dict[str, Pack], rig: RigData) -> str:
     """The key of the rigged piece a rig file belongs to: `rigs/<pack>/<piece>.json` names the
     pack (a loaded one) and the piece (a rigged one of it). The bones must match the pack's."""
@@ -800,6 +856,9 @@ def _rig_key(path: Path, packs: dict[str, Pack], rig: RigData) -> str:
         raise ManifestError(f"{path}: the rig file disagrees with {pack_name}:{piece}'s rig: "
                             f"bones only in the file {extra}, only in the pack {lacking}, "
                             f"with another parent {moved}")
+    if faults := rest_faults(spec.bones, rig.rest):
+        raise ManifestError(f"{path}: the rig file disagrees with {pack_name}:{piece}'s rig: "
+                            + "; ".join(faults))
     return piece_key(pack_name, piece)
 
 
@@ -859,7 +918,10 @@ def load_scene(dir: Path, *, bake: bool = True) -> SceneCtx:
                                 f"{pack.name!r} lacks")
         key = piece_key(path.parent.name, path.stem)
         with np.load(path) as npz:
-            pieces[key] = PieceGeom(path.stem, {p: _tris(str(path), p, npz[p]) for p in npz.files})
+            parts = {p: _tris(str(path), p, npz[p]) for p in npz.files}
+        whole = _seams_joined(parts, pack.pieces[path.stem])
+        pieces[key] = PieceGeom(path.stem, whole, {p: (t, parts[p]) for p, t in whole.items()
+                                                   if t is not parts[p]})
         _check_parts(path, pack.pieces[path.stem], pieces[key])
     skeletons = dict(_read_skeletons(dir / "pieces", packs))
     _alias_card_skeletons(skeletons, packs)
@@ -870,6 +932,7 @@ def load_scene(dir: Path, *, bake: bool = True) -> SceneCtx:
         _check_samples(str(path), arrays)
         if path.stem not in clips:
             raise ManifestError(f"{path}: samples for clip {path.stem!r}, which clips.json lacks")
+        _check_span(str(path), arrays["times"], clips[path.stem])
         samples[path.stem] = ClipSamples(
             clip=path.stem, times=arrays["times"],
             groups={k[2:]: v for k, v in arrays.items() if k.startswith("g:")},
@@ -935,14 +998,16 @@ def load_scene(dir: Path, *, bake: bool = True) -> SceneCtx:
 
 
 def _read_only(ctx: SceneCtx) -> SceneCtx:
-    """Mark every loaded part array, skeleton array and bake UV array read-only. The gate keeps
+    """Mark every loaded part array, skeleton array and bake part array read-only. The gate keeps
     work per run keyed on these arrays' identity (`memo`), so a write in place would leave a stale
     result; it raises instead. A plant that changes geometry builds a new array."""
-    arrays = [a for g in ctx.pieces.values() for a in g.parts.values()]
+    arrays = [a for g in ctx.pieces.values() for a in (*g.parts.values(), *g.stored().values())]
     arrays += [v for sk in ctx.skeletons.values() for v in vars(sk).values()
                if isinstance(v, np.ndarray)]
     if ctx.bake is not None:
-        arrays += list(ctx.bake.uv.values())
+        bake = ctx.bake
+        arrays += [a for table in (bake.uv, bake.positions, bake.normals, bake.stored)
+                   for a in table.values()]
     for a in arrays:
         a.flags.writeable = False
     return ctx

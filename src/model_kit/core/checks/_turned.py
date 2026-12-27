@@ -35,6 +35,7 @@ from itertools import pairwise
 import numpy as np
 
 from model_kit.core import geom
+from model_kit.core.geom import face_normals
 
 # One shell's profile: the ends of its lines, (N, 2, 2), each end (radius, height). Flat lines
 # are left out: they bound no height.
@@ -92,7 +93,7 @@ def fit(a: np.ndarray, b: np.ndarray, crease_deg: float, noise: float) -> Fit | 
     both = np.concatenate(corners)
     centre = both.mean(axis=0)  # the middle of a full ring lies on its axis
     faces = np.concatenate([a, b])
-    for spread in (both - centre, np.cross(faces[:, 1] - faces[:, 0], faces[:, 2] - faces[:, 0])):
+    for spread in (both - centre, face_normals(faces)):
         # Full rings spread alike across the axis, so the axis is the direction that stands apart.
         # Either spread can be a tie (a post as high as it is wide), and the two seldom are at once.
         value, vector = np.linalg.eigh(spread.T @ spread)

@@ -136,6 +136,44 @@ def test_meta_ball_radius(tmp_path):
     assert r["objects"] == ["toy", "toy/ball"], r
 
 
+THRESHOLDS = """
+def mean(el, threshold):
+    ob = soft.soft_part(part("ball", "meta", MetaForm((el,), 0.006, threshold, Smooth(0, 0.5, None))),
+                        MATS["Fill"], ROOT)
+    out = np.abs(piece_verts(ob) - np.array([0.0, 0.5, 0.0])).max(axis=0).tolist()
+    bpy.data.objects.remove(ob)
+    return out
+ball = Element("ball", (0.0, 0.5, 0.0), (0.1, 0.1, 0.1))
+egg = Element("ellipsoid", (0.0, 0.5, 0.0), (0.12, 0.08, 0.1))
+show(**{str(t): [mean(ball, t), mean(egg, t)] for t in (0.2, 0.6, 1.0, 1.4)})
+"""
+
+
+BIG = """
+el = Element("ellipsoid", (0.0, 0.5, 0.0), (1.1, 0.8, 1.0))
+sizes = {}
+for t in (0.6, 1.0):
+    ob = soft.soft_part(part("ball", "meta", MetaForm((el,), 0.05, t, Smooth(0, 0.5, None))),
+                        MATS["Fill"], ROOT)
+    sizes[str(t)] = (np.ptp(piece_verts(ob), axis=0) / 2).tolist()
+    bpy.data.objects.remove(ob)
+show(**sizes)
+"""
+
+
+def test_an_ellipsoid_of_a_metre_is_not_cut_short(tmp_path):
+    """Blender cuts an element's size to 20 without a word, so a large one takes a larger radius."""
+    for threshold, half in _run(tmp_path, BIG).items():
+        assert half == pytest.approx([1.1, 0.8, 1.0], abs=0.005), threshold
+
+
+def test_an_element_is_its_size_at_every_threshold(tmp_path):
+    """The half size is where the surface stands, so the threshold only sets how elements blend."""
+    for threshold, (ball, egg) in _run(tmp_path, THRESHOLDS).items():
+        assert ball == pytest.approx([0.1] * 3, abs=0.003), threshold
+        assert egg == pytest.approx([0.12, 0.08, 0.1], abs=0.003), threshold
+
+
 SHIN_PART = """
 m = MetaForm(SHIN, 0.006, 0.6, Smooth(5, 0.5, None), decimate=0.4)
 ob = soft.soft_part(part("shin", "meta", m), MATS["Fill"], ROOT)
@@ -155,6 +193,26 @@ show(closed=geom.is_closed(tris), volume=geom.signed_volume(tris), islands=len(s
      n=len(ob.data.vertices), faces=len(ob.data.polygons), metaballs=len(bpy.data.metaballs),
      meshes=sorted(bpy.data.meshes.keys()))
 """
+
+
+ROUNDED = """
+mb = bpy.data.metaballs.new("m")
+share, off = soft._surface_per_radius(0.6), []
+for k in range(200):
+    half = tuple(0.03 + 0.0007 * k + 0.01 * i for i in range(3))
+    e = mb.elements.new(type="ELLIPSOID")
+    soft._size_element(e, Element("ellipsoid", (0, 0, 0), half), share)
+    want = [float(np.float32(h / (share * 0.1))) for h in (half[0], half[2], half[1])]
+    if [e.size_x, e.size_y, e.size_z] != want:
+        off.append(k)
+show(off=off)
+"""
+
+
+def test_an_ellipsoid_s_size_does_not_take_up_the_radius_s_rounding(tmp_path):
+    """Blender keeps 0.1 as 0.10000000149. A size worked out from that is a hair off, and one hair
+    gives the polygons of a metaball another order."""
+    assert _run(tmp_path, ROUNDED)["off"] == []
 
 
 def test_meta_part_closed(tmp_path):

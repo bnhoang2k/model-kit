@@ -30,7 +30,7 @@ from ..bodies.quadruped import quadruped_scene
 from ..bodies.test_regressions import _chibi, _mesh
 from ..shapes import box
 from ..test_edges import revolve, sphere
-from .piece_scenes import make_ctx, refuses_the_core, tried_and_caught
+from .piece_scenes import caught, make_ctx, refuses_the_core, tried_and_caught
 from .sight_scenes import unviewed, viewed
 
 CREASE = 25.0
@@ -127,11 +127,6 @@ def plants_of(check, ctx, kind, key=""):
     piece `key` when one is given."""
     return [u.candidates[0] for u in check.plants(ctx)
             if kind_of(u) == kind and u.item.startswith(key)]
-
-
-def caught(check, plant) -> bool:
-    return any(f.item == plant.item
-               for f in check.run(plant.ctx, only=plant.scope, samples=plant.samples))
 
 
 def fixture_of(plant) -> str:
@@ -1040,3 +1035,14 @@ def test_a_bending_part_with_every_band_cut_has_no_edge_to_bend_near_and_says_so
     unit = unplanted(ctx, near_crease.BENDS_NEAR)
     assert unit.rules == (near_crease.BENDS_NEAR,) and unit.candidates == ()
     assert "rests in its band or has it cut" in unit.not_applicable
+
+
+def test_a_crease_angle_with_no_outline_key_is_unmeasured_and_null_is_no_outline():
+    """A style that leaves `outline` out does not say whether a line is drawn."""
+    edges = {"crease_deg": CREASE, "crease_why": "a test value, set by the test"}
+    for extra, status in (({}, "partial"), ({"outline": None}, "passed"),
+                          ({"outline": "none"}, "passed")):
+        ctx = dataclasses.replace(scene(lathe_parts()), style=Style(1.0, {}, {"edges": edges | extra}))
+        verdict = run_gate([NearCrease()], ctx, None)
+        assert verdict.status == status, extra
+        assert any("no outline in dials.edges" in x for x in verdict.coverage) is (extra == {})

@@ -313,7 +313,9 @@ class Listed:
     text: str
     source: str
     min_thickness: float
-    owner: str | None
+    owner: str | None = None
+    """A note of who or what the row belongs to. No check reads it."""
+
     finish: Finish = "solid"
     """`solid` unless the row is a marking: then its parts are decals (check `markings`)."""
 
@@ -410,7 +412,7 @@ class Specular:
                 _vec_at("color", self.color, 3, _share_problem))
 
 
-def _colour_param(field: str, value: object, tile_m: tuple[float, float]):
+def _colour_param(field: str, value: object, tile_m: tuple[float, float]):  # noqa: ARG001
     """A pattern param that is a linear colour."""
     return _vec_at(field, value, 3, _share_problem)
 
@@ -930,7 +932,7 @@ class Avoid:
     """A shape in `bone`'s rest frame that the solver keeps arms out of.
 
     `centre` is its middle; `half` is the half-size on each axis (box half-extents, or the
-    ellipsoid's semi-axes).
+    ellipsoid's semi-axes). The clearance a key asks for is the true distance to its surface.
     """
 
     id: str
@@ -1148,6 +1150,20 @@ class Target:
     tool: str | None
 
 
+def quat_matrix(q) -> np.ndarray:
+    """The (3, 3) turn of a quaternion [x, y, z, w] of any length but 0."""
+    q = np.asarray(q, dtype=float)
+    norm = np.linalg.norm(q)
+    if q.shape != (4,) or not np.isfinite(norm) or norm == 0:
+        raise ManifestError(f"a quaternion is 4 finite numbers, not all 0, got {q.tolist()}")
+    x, y, z, w = q / norm
+    return np.array([
+        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+    ])
+
+
 @dataclass(frozen=True)
 class Placement:
     """Where a clip puts a piece: rotate by `quaternion` ([x, y, z, w]), then move."""
@@ -1164,28 +1180,24 @@ class Placement:
             raise ManifestError(f"placement {self.id!r}: quaternion must be 4 finite numbers, "
                                 f"not all 0, got {self.quaternion!r}")
 
-    def _turn(self) -> np.ndarray:
-        x, y, z, w = np.asarray(self.quaternion, dtype=float) / np.linalg.norm(self.quaternion)
-        return np.array([
-            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-        ])
+    def turn(self) -> np.ndarray:
+        """The (3, 3) turn from the piece's frame to the world."""
+        return quat_matrix(self.quaternion)
 
     def matrix(self) -> np.ndarray:
         """The (4, 4) world-from-piece matrix: the turn, then the move. No scale."""
         m = np.eye(4)
-        m[:3, :3] = self._turn()
+        m[:3, :3] = self.turn()
         m[:3, 3] = np.asarray(self.position, dtype=float)
         return m
 
     def to_world(self, points) -> np.ndarray:
         """Piece-frame points (..., 3) to world points."""
-        return np.asarray(points, dtype=float) @ self._turn().T + np.asarray(self.position)
+        return np.asarray(points, dtype=float) @ self.turn().T + np.asarray(self.position)
 
     def to_piece(self, points) -> np.ndarray:
         """World points (..., 3) to piece-frame points."""
-        return (np.asarray(points, dtype=float) - np.asarray(self.position)) @ self._turn()
+        return (np.asarray(points, dtype=float) - np.asarray(self.position)) @ self.turn()
 
 
 @dataclass(frozen=True)
@@ -1387,6 +1399,10 @@ class LayoutPlacement:
     """Other placement ids of the same layout that this one touches by design, one for each
     contact. Not its `on` host, not itself, its `rests_on` once, another at most twice;
     `load_layout` checks that."""
+
+    def placement(self) -> Placement:
+        """Where this puts its piece: the record that carries points in and out of the layout."""
+        return Placement(self.id, self.piece, self.pack, self.position, self.quaternion)
 
     def __post_init__(self) -> None:
         q = np.asarray(self.quaternion, dtype=float)

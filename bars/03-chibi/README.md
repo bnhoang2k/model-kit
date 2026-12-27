@@ -27,23 +27,20 @@ A comparison bar for rigged pieces: a character, a creature, or any figure with 
 - `idle`: a keyed loop, frames 1 to 73 at 30 fps, no holds. Its breath lifts the body 6 mm while the feet stay planted. Its keys are in `idle.keys.json`; `clips.json` declares it.
 - `build.py`: builds the piece in Blender from `chibi.pack.json` and writes `chibi.glb` and `chibi.blend`. The .blend is not committed.
 - `export_scene.py`: exports `scene/` from that .blend.
+- `rebuild.py`: runs `build.py` and `export_scene.py` in Blender, one after the other.
 - `scene/`: the scene folder the gate reads, with no Blender needed: the manifests, the piece, the rig, the samples of `idle` every half frame, the node table of `chibi.glb`, and `sources/build.py`.
 - `sheet.png`: the chibi at true size, in every view.
 - [COMPARE.md](COMPARE.md): the rebuild's numbers against the earlier hand-built version.
 
 ## Rebuild and check
 
-Run from the repository root. To refresh the committed files, use `bars/03-chibi` as the out folder and `bars/03-chibi/scene` as the scene folder (the export script refuses a scene folder not named `scene`, because it deletes it). Blender does not read `PYTHONPATH`, so each Blender step puts the kit's `src` on its path first, as `model_kit.blender.runner.run_blender` does.
+Run in this folder, or in a copy of it in any project, with `MODEL_KIT_BLENDER` set to the Blender executable:
 
-    blender --background --factory-startup --python-exit-code 1 \
-        --python-expr "import sys; sys.path.insert(0, 'src')" \
-        --python bars/03-chibi/build.py -- <out folder>
-    blender --background --factory-startup --python-exit-code 1 <out folder>/chibi.blend \
-        --python-expr "import sys; sys.path.insert(0, 'src')" \
-        --python bars/03-chibi/export_scene.py -- <scene folder>
-    uv run model-kit gate <scene folder>
-    uv run model-kit sheet bars/03-chibi/chibi.pack.json --piece chibi \
-        --style bars/03-chibi/style.json --bar none --out bars/03-chibi/sheet.png
+    model-kit build rebuild.py
+    model-kit gate scene
+    model-kit sheet chibi.pack.json --piece chibi --style style.json --bar none --out sheet.png
+
+`rebuild.py` replaces the pack, the .glb and `scene/` in the folder it stands in. To keep the old files, work in a copy. In this repository, write `uv run model-kit`.
 
 The gate reads `partial`, with 18 findings, and this bar keeps them:
 

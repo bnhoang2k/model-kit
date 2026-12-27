@@ -21,7 +21,6 @@ from model_kit.core.edges import interior_edges, sagittas, segments_for
 from model_kit.core.geom import signed_volume
 from model_kit.core.grow.buds import grow_buds
 from model_kit.core.grow.mesh import limb_tris, round_sides, tube_tris
-from model_kit.core.grow.rules import KIT_RULES, load_rules
 from model_kit.core.grow.skeleton import CONE
 from model_kit.core.manifest import View
 from model_kit.core.metagate import Unmeasured, run_gate
@@ -37,11 +36,11 @@ from ..test_edges import revolve, sphere
 from .branching.branching_scene import (
     BUD_SPECIES,
     UPM,
+    bud_rules,
     tube_skeleton,
-    v2_rules_file,
     viewed_ctx,
 )
-from .piece_scenes import make_ctx, refuses_the_core, tried_and_caught
+from .piece_scenes import caught, make_ctx, refuses_the_core, tried_and_caught
 from .sight_scenes import unviewed
 
 CHECK = Detail()
@@ -94,10 +93,6 @@ BODIES = {"limb": humanoid_limb, "table leg": leg}
 def findings(ctx, item):
     return [f for f in CHECK.run(ctx, only={f"{item} blocky at {D:g} m",
                                             f"{item} finer than the eye at {D:g} m"})]
-
-
-def caught(plant) -> bool:
-    return any(f.item == plant.item for f in CHECK.run(plant.ctx, only=plant.scope))
 
 
 def test_the_check_is_registered_and_states_its_principle():
@@ -357,7 +352,7 @@ def test_the_rule_2_plant_declares_the_piece_from_so_far_that_half_the_segments_
     assert [f.item for f in CHECK.run(ctx)] == [f"{item} blocky at 1 m"]
     (unit,) = units_for(ctx, item, "finer than the eye")
     (plant,) = unit.candidates
-    assert plant.label.startswith("declared from") and caught(plant)
+    assert plant.label.startswith("declared from") and caught(CHECK, plant)
     assert unit.item != f"{item} finer than the eye at 1 m"
 
 
@@ -369,7 +364,7 @@ def test_the_rule_2_plant_keeps_a_farthest_view_legal():
     (plant,) = unit.candidates
     declared = plant.ctx.packs["kit"].pieces["Thing"].view
     assert declared.nearest_m > 2 * D and declared.farthest_m == declared.nearest_m
-    assert caught(plant)
+    assert caught(CHECK, plant)
 
 
 def test_a_piece_with_no_smooth_edge_has_no_plant_and_no_unmeasured_line():
@@ -528,15 +523,14 @@ def test_one_side_fewer_is_blocky_on_two_tubes(radius):
 
 
 @pytest.mark.parametrize("distance", [1.0, 0.3])
-def test_the_grown_tiny_trees_are_quiet(tmp_path_factory, distance):
-    """The bud grower's two fixture species, grown without `tubes.sides` (buds-v2) and meshed from
+def test_the_grown_tiny_trees_are_quiet(distance):
+    """The bud grower's two fixture species, meshed from
     the sight of a piece seen from `distance` metres: the check finds nothing blocky and nothing
     wasteful in any tube part, the lobed trunk included, even close up. It is judged on a branching
     piece, as the bars' trees are. (The mesher raises rather than return a tube it knows is over
     the gap, so a tree that passes here was cut fine enough.)"""
-    folder = tmp_path_factory.mktemp("v2-rules")
     for species in BUD_SPECIES:
-        sk = grow_buds(load_rules(v2_rules_file(species, folder), kit=KIT_RULES), piece="Tree",
+        sk = grow_buds(bud_rules(species), piece="Tree",
                        height_m=1.5, seed=1, lite=False, units_per_metre=UPM)
         assert sk.info["mesh"] == "buds-v2"
         ctx = viewed_ctx(sk, view=View(distance, "a test tree, seen from this far"))

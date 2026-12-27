@@ -105,7 +105,7 @@ def test_every_form_kind_round_trips(tmp_path):
             "deforms": [
                 {"kind": "push", "axis": "-z", "amount": [[0.6, 0.0], [0.9, 0.02]],
                  "along": "x", "ramp_from": 0.0, "ramp_to": 0.1, "ramp_max": 1.0},
-                {"kind": "flatten", "axis": "-y", "start": -0.8, "end": -0.85},
+                {"kind": "flatten", "axis": "-y", "start": 0.8, "end": 0.85},
             ],
             "why": "a cap with every option",
         }),
@@ -136,6 +136,21 @@ def test_every_form_kind_round_trips(tmp_path):
     out = tmp_path / "again.pack.json"
     out.write_text(pack_text(pack, out))  # pack_text itself reads the text back and compares
     assert load_pack(out, STYLE) == pack
+
+
+def test_a_threshold_no_element_reaches_raises(tmp_path):
+    """One element's field is 2 at its middle, so at 2 or more it has no surface at all."""
+    raw = _raw()
+    piece = _piece(raw)
+    form = {"elements": [{"kind": "ball", "centre": [0.0, 0.0, 0.0], "half": [0.05] * 3}],
+            "resolution": 0.01, "threshold": 1.9, "smooth": {"passes": 1, "factor": 0.4}}
+    piece["parts"].append({"name": "knob", "listed": "soft", "shape": "meta", "on": "body",
+                           "group": "extras", "form": form, "role": "solid"})
+    piece["rig"]["bind"]["knob"] = {"bones": ["body"], "mode": "rigid"}
+    assert _load(raw, tmp_path)
+    form["threshold"] = 2.0
+    with pytest.raises(ManifestError, match=r"threshold.*under 2"):
+        _load(raw, tmp_path)
 
 
 def test_old_packs_unchanged():

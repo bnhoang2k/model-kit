@@ -1,10 +1,11 @@
-"""The `model-kit` command: init, guide, gate, sheet, profile, bars and bake.
+"""The `model-kit` command: init, guide, build, gate, sheet, profile, bars and bake.
 
     model-kit init [--dir D]
     model-kit guide [--where]
+    model-kit build <build.py> [-- args ...]
     model-kit gate <scene> [--checks a,b] [--allow FILE]
     model-kit sheet <pack.pack.json> --piece P --style S [--bar auto|<slug>|none] ...
-    model-kit profile <build.py> [--blend B] [--top 30] [-- args ...]
+    model-kit profile <blender script> [--blend B] [--top 30] [-- args ...]
     model-kit bars [--root bars] [--check]
     model-kit bake <scene> --stage FILE [--replace] [--compare [--lights FILE | --look NAME]
                     [--compare-out DIR] [--compare-size N] [--compare-samples N]
@@ -12,7 +13,7 @@
     model-kit bake-web <scene>
 
 Exit codes: 0 done, 1 a finding (a failed or partial gate, a stale bars index), 2 cannot start
-or the run was not ok. A usage error prints the usage and exits 2. Nothing here falls back
+or the run was not ok. `build` exits with the build script's own code. A usage error prints the usage and exits 2. Nothing here falls back
 silently: a run that is not ok says why on stderr.
 """
 
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import pstats
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -62,6 +64,14 @@ def _run_sheet(args: argparse.Namespace) -> int:
     rows = 1 if args.bar == "none" else 2
     print(f"wrote {out}: {rows} rows x {len(args.views)} views")
     return 0
+
+
+def _run_build(args: argparse.Namespace) -> int:
+    if not args.build.is_file():
+        raise ManifestError(f"{args.build}: no build script there")
+    # This command's own Python has the kit, however the kit was installed (`uv tool install` gives
+    # it one that no `python` on the PATH is).
+    return subprocess.run([sys.executable, str(args.build), *args.args], check=False).returncode
 
 
 def _run_profile(args: argparse.Namespace) -> int:
@@ -109,6 +119,8 @@ def _run_bake(args: argparse.Namespace) -> int:
                         ("--compare-samples", args.compare_samples)):
         if value is not None and value < 1:
             raise ManifestError(f"{flag} must be at least 1, not {value}")
+    if args.timeout < 1:
+        raise ManifestError(f"--timeout must be at least 1 second, not {args.timeout}")
     if args.look is not None:  # an unknown look is refused before the long bake
         compare_module.look_values(compare_module.load_stage(args.stage), args.look)
     if args.compare_gpu:  # so is a machine with no graphics card
@@ -118,7 +130,7 @@ def _run_bake(args: argparse.Namespace) -> int:
         out = plan.out
         print(f"comparing the existing {out}")  # never rewrite a bake that is kept
     else:
-        out = bake_module.run_bake(plan, replace=args.replace, timeout=bake_module.BAKE_TIMEOUT)
+        out = bake_module.run_bake(plan, replace=args.replace, timeout=args.timeout)
         print(f"wrote {out}")
     try:  # a tone is a number that never passes or fails: a bad read must not fail the bake
         for line in tones_module.tone_lines(tones_module.surface_tones(out)):
@@ -170,8 +182,18 @@ def _parser() -> argparse.ArgumentParser:
     guide_p = commands.add_parser("guide", help="print the steps a coding agent follows",
                                   description="Print the kit's AGENTS.md.")
     guide_p.add_argument("--where", action="store_true",
-                         help="print where this install keeps its bars, kind rules and reference")
+                         help="print where this install keeps its bars, kind rules, browser "
+                              "files (js) and reference")
     guide_p.set_defaults(run=init_module.run_guide)
+
+    build_p = commands.add_parser(
+        "build", help="run a piece's build.py with the Python that has the kit",
+        usage="model-kit build [-h] build [-- build_args ...]",
+        description="Run a build script (a copied bar's build.py) in the current folder with the "
+                    "Python this kit is installed in, and exit with its code. Put the script's own "
+                    "arguments after `--`. To run a script inside Blender, use `profile`.")
+    build_p.add_argument("build", type=Path, help="the build script")
+    build_p.set_defaults(run=_run_build)
 
     gate_p = commands.add_parser("gate", help="run named checks on a saved scene folder",
                                  description="Run named checks on a saved scene folder.")
@@ -193,12 +215,13 @@ def _parser() -> argparse.ArgumentParser:
     sheet_p.set_defaults(run=_run_sheet)
 
     profile_p = commands.add_parser(
-        "profile", help="run a build script under cProfile inside Blender",
-        usage="model-kit profile [-h] [--blend BLEND] [--top TOP] build [-- build_args ...]",
-        description="Run a build script under cProfile inside Blender. Writes <build>.prof in "
+        "profile", help="run a Blender script under cProfile inside Blender",
+        usage="model-kit profile [-h] [--blend BLEND] [--top TOP] script [-- script_args ...]",
+        description="Run a Blender script under cProfile inside Blender. Writes <script>.prof in "
                     "the current folder and prints the top functions by cumulative time. Put "
-                    "the build's own arguments after `--`.")
-    profile_p.add_argument("build", type=Path, help="the build script")
+                    "the script's own arguments after `--`.")
+    profile_p.add_argument("build", type=Path, metavar="script", help="the script that runs inside "
+                           "Blender, such as a bar's *_build.py (not the build.py that starts Blender)")
     profile_p.add_argument("--blend", type=Path, help="a .blend file to open first (copied)")
     profile_p.add_argument("--top", type=int, default=30, help="functions to print (default 30)")
     profile_p.set_defaults(run=_run_profile)
@@ -222,6 +245,10 @@ def _parser() -> argparse.ArgumentParser:
     bake_p.add_argument("--replace", action="store_true",
                         help="bake over an existing <scene>/bake, which is kept until the new "
                              "bake succeeds (default: refuse)")
+    bake_p.add_argument("--timeout", type=int, metavar="SECONDS",
+                        default=bake_module.BAKE_TIMEOUT,
+                        help="stop the bake after this many seconds and keep the old one "
+                             "(default: %(default)s)")
     bake_p.add_argument("--compare", action="store_true",
                         help="then render each stage camera in Blender and in headless Chromium "
                              "and print the mean difference (sRGB, 0 to 1) per camera; the "
@@ -261,7 +288,7 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     """Run one subcommand and return its exit code."""
     argv = list(sys.argv[1:] if argv is None else argv)
-    # Everything after the first `--` is the build's own arguments (profile only). argparse
+    # Everything after the first `--` is the build's own arguments (build and profile only). argparse
     # cannot take them as a trailing positional once an option has come before it.
     build_args: list[str] = []
     if "--" in argv:
@@ -270,7 +297,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     try:
         args = parser.parse_args(argv)
-        if build_args and args.command != "profile":
+        if build_args and args.command not in ("build", "profile"):
             parser.error(f"{args.command} takes no arguments after `--`")
     except SystemExit as exc:  # argparse has printed the usage, or the help
         return CANNOT_START if exc.code else 0

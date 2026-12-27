@@ -2,7 +2,6 @@ import dataclasses
 
 import numpy as np
 
-from model_kit.core.checks.branching._pairs import place_pair
 from model_kit.core.checks.branching.near_miss import NearMissOrganic
 from model_kit.core.metagate import Unmeasured, run_gate
 from model_kit.core.tolerances import (
@@ -12,7 +11,15 @@ from model_kit.core.tolerances import (
     NEAR_OF_RADIUS,
 )
 
-from .branching_scene import grown_ctx, item, limb_index, plants_caught, small_tree, tiny_ctx
+from .branching_scene import (
+    grown_ctx,
+    item,
+    limb_index,
+    place_pair,
+    plants_caught,
+    small_tree,
+    tiny_ctx,
+)
 
 CHECK = NearMissOrganic()
 PAIR = item("leader.1 x twig.0")
@@ -58,7 +65,7 @@ def test_a_gap_of_exactly_the_crossing_limit_is_a_near_miss_and_not_a_crossing(m
 
     r = 0.0607
     row = [(0, 1, -CROSS_OF_RADIUS * r, r)]
-    monkeypatch.setattr(near_miss, "limb_pairs", lambda *a, **k: row)
+    monkeypatch.setattr(near_miss, "near_pairs", lambda *a, **k: row)
     assert len(CHECK.run(grown_ctx(small_tree()))) == 1
 
 

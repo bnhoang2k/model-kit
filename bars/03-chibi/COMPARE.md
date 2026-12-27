@@ -7,7 +7,7 @@ What is compared, and how:
 - Both models are read as the evaluated mesh in glTF axes, every mesh skinned to the armature, with the hand prop (`prop.R`) left out of both. The source's outline (SOLIDIFY) modifiers are off. The eyes are their own group, `eyes`, on both sides: lenses in the source, decals in the rebuild. A vertex belongs to its strongest deform group; a triangle belongs to a group when all three corners do.
 - The height for the limits is the source's: 0.99805 (rebuild 0.99810). Limits: box 0.00998 (0.01 of height), gap p99 0.00499 (0.005), gap max 0.00998 (0.01).
 - Points, source / rebuild: 15202 / 15100. Triangles: 30364 / 30100. The ankle groups (the shins), the body and the eyes differ in vertex count by design (see the first table), and the forearms and hands by one point each where the thumb's split into triangles moved, so shapes are compared, not vertices.
-- The source is posed through `pose_arrays` only. The forward-kinematics check (`key_action`, then `export_rig` and `export_samples`, with no `ManifestError`) runs on the rebuild only; the source is not exported.
+- The source is posed for its points and triangles only. The forward-kinematics check (`key_action`, then `export_rig` and `export_samples`, with no `ManifestError`) runs on the rebuild only; the source is not exported.
 - Posed comparisons turn the NLA off and reset the pose before each clip, on both sides, and read every 4th frame plus the clip's last frame.
 
 ## Rest box drift, per group (limit 0.00998)

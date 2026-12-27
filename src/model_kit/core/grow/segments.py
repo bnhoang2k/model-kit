@@ -210,20 +210,18 @@ def pieces(pts: np.ndarray, radii: np.ndarray, cuts=(), substeps: int = 1,
             "s0": cum[seg] + ds * fa, "s1": cum[seg] + ds * fb, "seg": seg}
 
 
-def left_out(same: np.ndarray, seg_a: np.ndarray, seg_b: np.ndarray, s0_a: np.ndarray,
-             s1_a: np.ndarray, s0_b: np.ndarray, s1_b: np.ndarray, r_a: np.ndarray,
+def left_out(same: np.ndarray, s0_a: np.ndarray, s1_a: np.ndarray, s0_b: np.ndarray, s1_b: np.ndarray, r_a: np.ndarray,
              r_b: np.ndarray, seat_a: np.ndarray, seat_b: np.ndarray, zone_a: np.ndarray,
              zone_b: np.ndarray, clearance: float) -> np.ndarray:
     """Which piece pairs the zones leave out. Per pair: whether the two pieces are on one limb,
-    their segments, each piece's arc-length interval (`s0`, `s1`) and radius, each limb's seat
+    each piece's arc-length interval (`s0`, `s1`) and radius, each limb's seat
     part, and each one's shared zone against the other (0 when they share none). Seat parts and
     zones are read at a piece's middle.
 
     Two pieces of one limb are left out when the arc between their intervals,
     `max(0, s0_b - s1_a, s0_a - s1_b)`, is at most `SELF_WINDOW_OF_RADII` times
     `(r_a + r_b) * (1 + clearance)`. Adjacent segments share a node, so their arc gap is 0 and
-    they are always left out. `seg_a` and `seg_b` are kept for callers that name segments; the
-    arc gap decides."""
+    they are always left out."""
     arc = np.maximum(0.0, np.maximum(s0_b - s1_a, s0_a - s1_b))
     window = (r_a + r_b) * (1.0 + clearance) * SELF_WINDOW_OF_RADII
     mid_a, mid_b = (s0_a + s1_a) / 2.0, (s0_b + s1_b) / 2.0
@@ -328,16 +326,37 @@ def prefix(pts: np.ndarray, radii: np.ndarray, s: float) -> tuple[np.ndarray, np
     return np.array(out_pts).reshape(-1, 3), np.array(out_radii)
 
 
-def _earlier_pairs(live: np.ndarray):
-    """Every pair (i, j) of `live`, i before j, in blocks of at most `PAIR_CHUNK` pairs: the
-    same pairs `np.triu_indices` gives, without holding all of them at once (a long limb of
-    short pieces has millions)."""
+def _piece_boxes(p: np.ndarray, q: np.ndarray, ra: np.ndarray, rb: np.ndarray, share: float
+                 ) -> tuple[np.ndarray, np.ndarray]:
+    """The box of each piece, padded by its thicker end times one plus the share. Two pieces with
+    a gap below `share` times the thinner radius have axes nearer than `r1 + r2 + share * min(r1,
+    r2)`, which the two pads together reach, so their boxes meet. (At a share of 0 two
+    pieces that just touch can miss by float rounding: their gap is 0 then, which breaks no rule.)"""
+    pad = (np.maximum(ra, rb) * (1.0 + share))[:, None]
+    return np.minimum(p, q) - pad, np.maximum(p, q) + pad
+
+
+def _meeting(a_lo: np.ndarray, a_hi: np.ndarray, b_lo: np.ndarray, b_hi: np.ndarray) -> np.ndarray:
+    """(a, b) bool: which boxes of one set meet which of the other. One axis at a time, so no
+    (a, b, 3) array exists."""
+    met = np.ones((len(a_lo), len(b_lo)), dtype=bool)
+    for k in range(3):
+        met &= a_lo[:, k, None] <= b_hi[:, k]
+        met &= b_lo[:, k] <= a_hi[:, k, None]
+    return met
+
+
+def _earlier_pairs(live: np.ndarray, lo: np.ndarray, hi: np.ndarray):
+    """Every pair (i, j) of `live`, i before j, whose boxes (rows of `lo` and `hi`) meet. Worked
+    in blocks of at most `PAIR_CHUNK` pairs, so not all are held at once (a long limb of short
+    pieces has millions)."""
     n = len(live)
+    lo, hi = lo[live], hi[live]
     block = max(1, PAIR_CHUNK // max(n, 1))
     for a in range(0, n, block):
-        rows = np.arange(a, min(a + block, n))
-        i = np.repeat(rows, n)
-        j = np.tile(np.arange(n), len(rows))
+        rows = slice(a, min(a + block, n))
+        i, j = np.nonzero(_meeting(lo[rows], hi[rows], lo, hi))
+        i += a
         ahead = j > i
         if ahead.any():
             yield live[i[ahead]], live[j[ahead]]
@@ -380,15 +399,15 @@ class Clearance:
         """Add a made limb's kept pieces, split at the end of its seat part."""
         pc = pieces(limb.out_pts, limb.out_radii, (limb.seat,),
                     max_len=self._max_len(limb.out_radii))
-        pad = (np.maximum(pc["ra"], pc["rb"]) * (1.0 + self.share))[:, None]
+        lo, hi = _piece_boxes(pc["p"], pc["q"], pc["ra"], pc["rb"], self.share)
         self.p, self.q = np.concatenate([self.p, pc["p"]]), np.concatenate([self.q, pc["q"]])
         self.ra = np.concatenate([self.ra, pc["ra"]])
         self.rb = np.concatenate([self.rb, pc["rb"]])
         self.mid = np.concatenate([self.mid, (pc["s0"] + pc["s1"]) / 2.0])
         self.seat = np.concatenate([self.seat, np.full(len(pc["seg"]), limb.seat)])
         self.owner += [limb] * len(pc["seg"])
-        self.lo = np.concatenate([self.lo, np.minimum(pc["p"], pc["q"]) - pad])
-        self.hi = np.concatenate([self.hi, np.maximum(pc["p"], pc["q"]) + pad])
+        self.lo = np.concatenate([self.lo, lo])
+        self.hi = np.concatenate([self.hi, hi])
 
     def _seat(self, limb: Limb) -> list[Limb]:
         """Set the limb's seat part and seat sphere; return its siblings from one place."""
@@ -403,17 +422,19 @@ class Clearance:
                 if from_one_place(sib.out_pts[0], sib.sphere, pts[0], limb.sphere)]
 
     def _others(self, near: np.ndarray, sibs: list[Limb], zones) -> list[tuple]:
-        """The other limbs' pieces, in groups: (p, q, ra, rb, mid, seat, their zone against the
-        new limb, the new limb's zone against them). Stored pieces share no zone; each sibling
+        """The other limbs' pieces, in groups: (p, q, ra, rb, box low corner, box high
+        corner, mid, seat, their zone against the new limb, the new limb's zone against them). Stored pieces share no zone; each sibling
         from one place is split afresh at its seat and zone ends."""
         n = len(near)
-        groups = [(self.p[near], self.q[near], self.ra[near], self.rb[near], self.mid[near],
-                   self.seat[near], np.zeros(n), 0.0)]
+        groups = [(self.p[near], self.q[near], self.ra[near], self.rb[near], self.lo[near],
+                   self.hi[near], self.mid[near], self.seat[near], np.zeros(n), 0.0)]
         for sib, (z_new, z_sib) in zip(sibs, zones, strict=True):
             pc = pieces(sib.out_pts, sib.out_radii, (sib.seat, z_sib),
                         max_len=self._max_len(sib.out_radii))
             m = len(pc["seg"])
-            groups.append((pc["p"], pc["q"], pc["ra"], pc["rb"], (pc["s0"] + pc["s1"]) / 2.0,
+            lo, hi = _piece_boxes(pc["p"], pc["q"], pc["ra"], pc["rb"], self.share)
+            groups.append((pc["p"], pc["q"], pc["ra"], pc["rb"], lo, hi,
+                           (pc["s0"] + pc["s1"]) / 2.0,
                            np.full(m, sib.seat), np.full(m, z_sib), z_new))
         return groups
 
@@ -437,24 +458,28 @@ class Clearance:
                           max_len=self._max_len(radii))
             live = np.flatnonzero(mine["s1"] <= keep)
             mine_r = np.maximum(mine["ra"], mine["rb"])  # each piece's thicker end
+            lo, hi = _piece_boxes(mine["p"], mine["q"], mine["ra"], mine["rb"], self.share)
             hit = np.zeros(len(mine["s0"]), dtype=bool)
-            for p, q, ra, rb, o_mid, o_seat, o_zone, z_new in self._others(near, sibs, zones):
-                if not len(p) or not len(live):
+            for p, q, ra, rb, o_lo, o_hi, o_mid, o_seat, o_zone, z_new in self._others(
+                    near, sibs, zones):
+                # Only pieces whose boxes meet can be too near: few of them in a whole tree.
+                i, j = np.nonzero(_meeting(lo[live], hi[live], o_lo, o_hi))
+                if not len(i):
                     continue
-                i, j = np.repeat(live, len(p)), np.tile(np.arange(len(p)), len(live))
+                i = live[i]
                 gap, r = gap_shares(mine["p"][i], mine["q"][i], mine["ra"][i], mine["rb"][i],
                                     p[j], q[j], ra[j], rb[j])
                 # Another limb's pieces: the self-window is masked (`same` is False), so its
                 # arc interval and radius are read as the piece's middle and thicker end.
-                out = left_out(np.zeros(len(i), dtype=bool), mine["seg"][i], mine["seg"][i],
+                out = left_out(np.zeros(len(i), dtype=bool),
                                mine["s0"][i], mine["s1"][i], o_mid[j], o_mid[j],
                                mine_r[i], np.maximum(ra[j], rb[j]), limb.seat, o_seat[j],
                                z_new, o_zone[j], self.share)
                 hit[i[(gap < self.share * r) & ~out]] = True
-            for i, j in _earlier_pairs(live):  # the limb against its own earlier pieces
+            for i, j in _earlier_pairs(live, lo, hi):  # the limb against its own earlier pieces
                 gap, r = gap_shares(mine["p"][i], mine["q"][i], mine["ra"][i], mine["rb"][i],
                                     mine["p"][j], mine["q"][j], mine["ra"][j], mine["rb"][j])
-                out = left_out(np.ones(len(i), dtype=bool), mine["seg"][i], mine["seg"][j],
+                out = left_out(np.ones(len(i), dtype=bool),
                                mine["s0"][i], mine["s1"][i], mine["s0"][j], mine["s1"][j],
                                mine_r[i], mine_r[j], limb.seat, limb.seat, 0.0, 0.0, self.share)
                 hit[j[(gap < self.share * r) & ~out]] = True

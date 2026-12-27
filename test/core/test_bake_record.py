@@ -68,6 +68,13 @@ def test_another_version_or_unit_is_refused_by_every_reader(tmp_path, record, sa
     ({"size": "4"}, "size must be a whole number"),
     ({"size": 0}, "size must be a whole number"),
     ({"size": True}, "size must be a whole number"),
+    ({"live": "figure"}, "live must be a list of names"),
+    ({"full_layers": "x"}, "full_layers must be a list of names"),
+    ({"full_layers": ["z"]}, "full_layers names layer 'z'"),
+    ({"lights": {}}, "lights must be a list"),
+    ({"lights": [{}]}, r"lights\[0\]\.id must be a name"),
+    ({"lights": [{"id": "a", "kind": "sun", "layer": "z"}]}, r"lights\[0\]\.layer names 'z'"),
+    ({"lights": [{"id": "a", "kind": "sun", "layer": "x"}] * 2}, r"lights\[1\]\.id 'a' is another"),
 ])
 def test_a_record_out_of_shape_is_refused(tmp_path, change, says):
     path = write(tmp_path, GOOD | change)

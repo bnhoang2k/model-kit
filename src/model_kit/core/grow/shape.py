@@ -1,8 +1,7 @@
 """Shape constants of the grower that are not species facts.
 
 Species, size and page-budget numbers live in a rules file, each citing a rule row. What stays
-here is geometry and numerics: turns in degrees, epsilons, and the crown ray march's step and
-caps. Lengths are in metres; the grower converts them with the style's units per metre.
+here is geometry and numerics: turns in degrees, epsilons and shares of a radius. Lengths are in metres; the grower converts them with the style's units per metre.
 """
 
 import numpy as np
@@ -22,20 +21,8 @@ FLAT_EPS = 1e-3  # a horizontal part (or a cross product) shorter than this is t
 SEGMENT_EPS = 1e-12  # floor on a segment's squared length, so a repeated point divides safely
 LEAF_FRAME_EPS = 1e-6  # a leaf frame axis this close to length 1 is unit (float noise only)
 
-# The random bend of a growing limb: per segment, a step drawn from this box (x, y, z), so a
-# limb wanders sideways more than up or down. Part of the growth algorithm, not of a species.
-WOBBLE_BOX = (1.0, 0.6, 1.0)
-
 # The petiole starts this share of the host's radius out from its axis, inside the tube.
 PETIOLE_START_OF_RADIUS = 0.5
-
-# The crown ray march (`Crown.reach`): step along the ray, give up past the cap, and never
-# return less than the minimum, so every limb has some length. REACH_FAR_F seeds the search
-# for the ray's deepest point when the ray never enters the crown.
-REACH_STEP_M = 0.02
-REACH_CAP_M = 16.0
-REACH_MIN_M = 0.1
-REACH_FAR_F = 9.0
 
 # Tube tips. A cone ends in one point this share of the end radius past
 # the last ring; a dome (the fork crotch) steps through two shrinking rings, each (ring radius
@@ -45,18 +32,11 @@ CONE_POINT_OF_RADIUS = 0.8
 DOME_RINGS = ((0.75, 0.45), (0.35, 0.85))
 DOME_POINT_OF_RADIUS = 1.0
 
-# --- the bud-grown mesh (`mesh.py`, skeletons whose info["mesh"] is "buds-v1"). Numerics of the
+# --- the bud-grown mesh (`mesh.py`, skeletons whose info["mesh"] is "buds-v2"). Numerics of the
 # mesh, not botanical facts: the root flare is a render shape that closes the crease an earlier
 # version of the grower showed where a thin root leaves a round trunk (about 79 deg, up to 126 deg underneath).
 
-# Merging collinear points: a point may be dropped when it lies within this share of its own radius
-# of the chord from the last kept point, and its radius is within this share of the radius the
-# chord gives there. 0.1 is the sagitta of a 7-sided tube facet (1 - cos(pi / 7) = 0.099): the
-# merge moves the surface no more than the tube's own faceting already does.
-MERGE_OFFSET_OF_RADIUS = 0.1
-MERGE_RADIUS_STEP = 0.1
-# The buds-v2 mesh (`mesh.py`) merges by what the eye resolves (`Sight.gap`) instead, so the two
-# shares above belong to the buds-v1 branch only. It rounds a bend of the axis with an arc in space
+# The mesh rounds a bend of the axis with an arc in space
 # that wants this many tube radii of radius (it takes less when its bands leave less room). An arc
 # of one tube radius or less folds the inner wall of the bend onto itself (the rings meet there and
 # the faces between them have no area), so the mesh keeps such a bend a sharp crease rather than
@@ -80,8 +60,6 @@ LOBE_MAX_HALF_WIDTH_DEG = 90.0
 # radii above it: the flare is about a trunk diameter tall. Rings are added across that height.
 FLARE_HEIGHT_OF_RADIUS = 2.0
 FLARE_RINGS = 4
-# A flare ring closer than this share of the radius to a ring already there is not added.
-FLARE_MIN_GAP_OF_RADIUS = 0.25
 
 # The pack welds corners equal to this many decimals (model units) into one vertex.
 WELD_DECIMALS = 6

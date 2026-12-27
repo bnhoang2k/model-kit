@@ -14,6 +14,7 @@ from model_kit.core.metagate import (
     Timing,
     Unmeasured,
     Verdict,
+    catches,
     emit,
     exit_code_for,
     run_gate,
@@ -82,6 +83,24 @@ def test_always_pass_check_stops_the_run():
 def test_finding_on_other_item_does_not_catch_plant():
     with pytest.raises(BlindCheck, match="wrong_item: planted"):
         run_gate([WrongItem()], [], None)
+
+
+def test_a_plant_reported_by_a_sibling_rule_or_at_another_sample_is_not_caught():
+    """`catches` is the gate's rule in full: the item, the rule, and only the plant's samples."""
+    class TwoRules(Sees):
+        rules = ("deep", "wide")
+
+        def run(self, ctx, only=None, samples=frozenset()):
+            return [Finding(self.name, f"at {s}", "bad", rule="wide")
+                    for s in (samples or {3, 7}) if s in {3, 7}]
+
+    def plant(rule, item, samples):
+        return Plant("planted", item, ["planted"], samples=frozenset(samples), rule=rule)
+
+    check = TwoRules()
+    assert catches(check, plant("wide", "at 3", {3}))
+    assert not catches(check, plant("deep", "at 3", {3}))  # only the sibling rule reports it
+    assert not catches(check, plant("wide", "at 7", {3}))  # only at a sample the gate leaves out
 
 
 def test_real_checks_run_before_any_plant(capsys):
@@ -486,6 +505,23 @@ def test_a_scoped_run_measures_the_named_pieces_as_the_full_run_does():
     assert scoped.lines == [line for line in full.lines if " | kit:Thing " in line]
 
 
+def test_a_scoped_run_keeps_every_finding_of_a_scene_check():
+    """Such a finding may name a light map, a placement, a clip or a piece that the run leaves out."""
+    items = ["lightmap chair density", "room a x b", "walk loop", "kit:Other base"]
+
+    class WholeScene(Sees):
+        def plants(self, ctx):
+            return [unit("bad item", "planted", ctx)]
+
+        def run(self, ctx, only=None, samples=frozenset()):
+            return [Finding(self.name, i, "bad") for i in only or items]
+
+    ctx = two_pieces()
+    scoped = run_gate([WholeScene()], ctx, None, scope=Scope(frozenset({"kit:Thing"})))
+    assert scoped.lines == run_gate([WholeScene()], ctx, None).lines
+    assert scoped.lines == [f"sees | {item} | bad" for item in items]
+
+
 def test_a_scoped_run_hands_the_allowlist_only_the_scene_checks(tmp_path):
     path = tmp_path / "a.allow"
     path.write_text("crossings | kit:Other base x post | pinned in its socket\n")
@@ -506,3 +542,8 @@ def test_a_wildcard_line_that_matches_a_piece_check_is_not_stale_in_a_scoped_run
     full = run_gate(checks, ctx, Allowlist.load(path))
     assert not any("stale" in line for line in full.lines)
     assert any("kit:Other base x post" in line for line in full.allowed)
+
+
+def test_a_verdict_cannot_pass_with_findings():
+    with pytest.raises(ValueError, match="not `passed`"):
+        Verdict("passed", 1, ["x"], [])

@@ -4,18 +4,24 @@ A bar folder with no bar.json yet is not one of these tests' cases (it is not a 
 one), so it never shows up as a skip. Tests that need a scene run only for bars that ship one.
 """
 
+import dataclasses
 import json
+import shutil
 from pathlib import Path
 
 import pytest
 
 from model_kit.bars import Bar, load_bar
 from model_kit.core import gate
-from model_kit.core.glb import read_glb_json
+from model_kit.core.glb import GlbFile, read_glb_json
+from model_kit.core.glb_shape import not_compared, shape_changes
 from model_kit.core.grow.buds import grow_buds
 from model_kit.core.grow.rules import KIT_RULES, load_rules
 from model_kit.core.grow.skeleton import load_skeleton, same_skeleton
-from model_kit.core.scene import SKELETON_SUFFIX, load_scene, piece_key
+from model_kit.core.scene import SKELETON_SUFFIX, SceneCtx, load_scene, piece_key
+from model_kit.core.scope import parse_pieces
+
+pytestmark = pytest.mark.spread_by("folder")
 
 BARS = Path(__file__).resolve().parents[2] / "bars"
 
@@ -43,12 +49,34 @@ def _has_scene(folder: Path, bar: Bar) -> bool:
     return (folder / bar.files.scene).is_dir()
 
 
-def _gated(folder: Path, bar: Bar) -> bool:
-    return (folder / bar.files.scene / "sources").is_dir()
-
-
 def _branching(folder: Path, bar: Bar) -> bool:
     return bar.cls == "branching" and _has_scene(folder, bar)
+
+
+# Scripts of a bar that run around its build and make no part of it, so its scene holds no copy.
+NOT_COPIED = {"export_scene.py", "rebuild.py"}
+
+
+def scene_problems(folder: Path, bar: Bar) -> list[str]:
+    """What a bar's scene lacks or holds in another version than the bar: the scripts and data files
+    it was built from (`no-fallback` lints them), its style, and the bake a `stage.json` asks for.
+    The gate cannot say these: a scene may have no sources, and may be lit live."""
+    scene = folder / bar.files.scene
+    name = scene.relative_to(folder).as_posix()
+    out = []
+    sources = sorted(p for p in (scene / "sources").glob("*")
+                     if p.is_file() and not p.name.startswith("."))  # .DS_Store
+    wanted = {p.name for p in folder.glob("*.py")} - NOT_COPIED
+    wanted |= {p.name for p in folder.glob("materials.json")}
+    out += [f"{name}/sources/{lost}: missing"
+            for lost in sorted(wanted - {p.name for p in sources})]
+    for path, own in [*((p, folder / p.name) for p in sources),
+                      (scene / "style.json", folder / bar.files.style)]:
+        if not own.is_file() or path.read_bytes() != own.read_bytes():
+            out.append(f"{path.relative_to(folder).as_posix()} is not the bar's {own.name}")
+    if (folder / "stage.json").is_file() and not (scene / "bake" / "bake.json").is_file():
+        out.append(f"{name}/bake/bake.json: missing, and the bar has a stage.json")
+    return out
 
 
 def test_there_are_bars():
@@ -87,7 +115,7 @@ def test_the_readme_of_a_pinned_bar_says_it_does_not_pass(folder):
     assert _pinned(folder)[2][-1] in text  # the verdict, such as `partial` or `failed: 1`
 
 
-@_params(_folders(_gated))
+@_params(_folders(_has_scene))
 def test_gate_verdict(folder, capsys):
     code = gate.main(load_bar(folder).gate_args())  # with --allow when the bar has an allowlist
     out = capsys.readouterr()
@@ -111,18 +139,47 @@ def _findings(err: str) -> list[str]:
             if line and not line.startswith(("coverage: ", "time: ", "allowed: "))]
 
 
-@_params(_folders(_gated))
+def _all_pieces(folder: Path) -> tuple[SceneCtx, str]:
+    """The bar's scene, and the `--pieces` that names every piece in it."""
+    ctx = load_scene(folder / load_bar(folder).files.scene)
+    return ctx, ",".join(piece_key(name, piece) for name, pack in ctx.packs.items()
+                         for piece in pack.pieces)
+
+
+@_params(_folders(_has_scene))
+def test_a_scene_scoped_to_every_piece_is_the_whole_scene(folder):
+    """The checks are given the same records and meshes, so they find what the full run finds.
+    `test_metagate.py` holds that the gate then keeps every finding, and the bars of `SCOPED` run
+    the whole of it."""
+    ctx, pieces = _all_pieces(folder)
+    scoped = parse_pieces(pieces, ctx).scene(ctx)
+
+    def same(a, b) -> bool:
+        return a is b or (isinstance(a, dict) and isinstance(b, dict) and list(a) == list(b)
+                          and all(same(a[key], b[key]) for key in a))
+
+    def differ(a, b) -> set[str]:
+        return {f.name for f in dataclasses.fields(a)
+                if not same(getattr(a, f.name), getattr(b, f.name))}
+
+    assert differ(ctx, scoped) <= {"packs"} and list(ctx.packs) == list(scoped.packs)
+    assert all(not differ(pack, scoped.packs[name]) for name, pack in ctx.packs.items())
+
+
+# The bars whose whole gate runs a second time, scoped: one with pinned findings, a tree, one with a
+# bake, and a room of many pieces.
+SCOPED = ("03-chibi", "04-sweetgum", "05-lamp", "07-room")
+
+
+@_params([BARS / name for name in SCOPED])
 def test_scoped_to_every_piece_the_findings_are_the_full_runs(folder, capsys):
     """The findings the bar's pin (or, with no pin, none) holds, which `test_gate_verdict` pins
     for the full run."""
-    scene = folder / load_bar(folder).files.scene
     pin = _pinned(folder)
     expected = [] if pin is None else _findings("\n".join(pin[2]))
     if expected and (expected[-1] == "partial" or expected[-1].startswith("failed:")):
         expected = expected[:-1]
-    keys = [piece_key(name, piece) for name, pack in load_scene(scene).packs.items()
-            for piece in pack.pieces]
-    code = gate.main([*load_bar(folder).gate_args(), "--pieces", ",".join(keys)])
+    code = gate.main([*load_bar(folder).gate_args(), "--pieces", _all_pieces(folder)[1]])
     scoped = capsys.readouterr()
     lines = scoped.out.strip().splitlines()
     assert code == 1 and lines and lines[-1] == "partial", scoped.err
@@ -139,12 +196,37 @@ def test_scene_pack_is_the_bar_pack(folder):
 
 
 @_params(_folders(_has_scene))
-def test_scene_source_is_the_bar_build(folder):
-    """A scene that keeps its build script keeps the bar's current one, so a lint of the
-    scene's sources reads the script that made it."""
-    source = folder / load_bar(folder).files.scene / "sources" / "build.py"
-    if source.exists():
-        assert source.read_bytes() == (folder / "build.py").read_bytes()
+def test_the_scene_is_whole_and_built_from_the_bars_files(folder):
+    assert scene_problems(folder, load_bar(folder)) == []
+
+
+# (what is done to a copy of the bar, the start of what is then said)
+@pytest.mark.parametrize("fault, said", [
+    ("edit a build script", "scene/sources/lamp_build.py is not the bar's"),
+    ("edit the style", "scene/style.json is not the bar's"),
+    ("delete a build script's copy", "scene/sources/lamp_build.py: missing"),
+    ("delete the bake", "scene/bake/bake.json: missing"),
+])
+def test_a_scene_out_of_step_with_its_bar_is_named(tmp_path, fault, said):
+    folder = tmp_path / "05-lamp"
+    shutil.copytree(BARS / "05-lamp", folder)
+    if fault == "edit a build script":
+        (folder / "lamp_build.py").write_text((folder / "lamp_build.py").read_text() + "# new\n")
+    elif fault == "edit the style":
+        (folder / "style.json").write_text((folder / "style.json").read_text() + "\n")
+    elif fault == "delete a build script's copy":
+        (folder / "scene" / "sources" / "lamp_build.py").unlink()
+    else:
+        shutil.rmtree(folder / "scene" / "bake")
+    (problem,) = scene_problems(folder, load_bar(folder))
+    assert problem.startswith(said)
+
+
+def test_a_hidden_file_of_the_system_is_no_source(tmp_path):
+    folder = tmp_path / "05-lamp"
+    shutil.copytree(BARS / "05-lamp", folder)
+    (folder / "scene" / "sources" / ".DS_Store").write_bytes(b"Bud1")
+    assert scene_problems(folder, load_bar(folder)) == []
 
 
 @_params(_folders(_branching))
@@ -199,3 +281,22 @@ def test_shipped_glb_triangles_are_the_pack_triangles(folder):
     for name, piece in pack["pieces"].items():
         assert name in by_root, f"{bar.files.glb}: no top-level node {name!r}; has {sorted(by_root)}"
         assert by_root[name] == piece["measured"]["tris"], f"{name}: glb vs pack tris"
+
+
+# Bars whose .glb is Draco-compressed: the kit's reader cannot read its triangles, so these are
+# compared by count alone (the test above).
+COMPRESSED = {"01-strat", "02-redbud", "04-sweetgum"}
+
+
+@_params(_folders(_has_scene))
+def test_a_shipped_glb_has_the_shape_the_checks_measured(folder):
+    """Each part of the .glb a page loads has its triangles where the scene folder has them. A
+    bar whose file's corners cannot be read is named in `COMPRESSED`, and no other bar is: of it the
+    names and the numbers of triangles are compared."""
+    bar = load_bar(folder)
+    ctx = load_scene(folder / bar.files.scene, bake=False)
+    for name, pack in ctx.packs.items():
+        glb = GlbFile(folder / f"{name}.glb")
+        assert (not_compared(glb) is not None) == (folder.name in COMPRESSED)
+        for piece in pack.pieces:
+            assert shape_changes(glb, piece, ctx.pieces[piece_key(name, piece)].stored()) == []

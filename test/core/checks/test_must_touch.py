@@ -49,7 +49,7 @@ from model_kit.core.tolerances import (
 from model_kit.core.units import Style
 
 from ..shapes import blob, block, box, open_plate, plate
-from .piece_scenes import tried_and_caught
+from .piece_scenes import caught, tried_and_caught
 
 RADIUS = 0.0586
 BUDGET = TOUCH_OF_EFFECTOR * RADIUS  # about 0.005
@@ -203,7 +203,7 @@ def plants_caught(ctx) -> bool:
     check = MustTouch()
     plants = planted(ctx)
     assert [p.label.split(":")[0] for p in plants] == ["lift", "slide"]
-    return all(any(f.item == p.item for f in check.run(p.ctx, only=p.scope)) for p in plants)
+    return all(caught(check, p) for p in plants)
 
 
 def test_effector_radius_and_default_budget():

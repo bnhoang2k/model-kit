@@ -8,7 +8,10 @@ outline: eyes draw none.
 - **Printed.** An open patch, or a closed part with no corner deeper inside the host than the
   piece's contact length (`sight.contact_length`: one arcminute at `view.nearest_m`), is printed.
   Every corner must lie within that distance of the host's surface, or the part `lifts off` it (it
-  floats above it or is sunk below it). A decal is built to stand off its host by exactly the
+  floats above it or is sunk below it). A flat face spans a curved host as a chord, so where the host
+  has an inside no face centre and no edge middle may lie deeper in it than that distance either: a
+  patch too coarse for its host's curve is buried in the middle. A middle that stands off a hollow
+  host is not judged. A decal is built to stand off its host by exactly the
   contact length (`sight.decal_lift`), so a gap equal to it is printed; the build's float32
   coordinates round that gap by up to `COMPARE_TOL`, which the test allows. Item
   `<pack>:<piece> <part> lifts off <host>`.
@@ -59,10 +62,11 @@ import numpy as np
 
 from model_kit.core import geom
 from model_kit.core.checks import pieces
-from model_kit.core.checks.pieces import PartMesh, PieceView, item_of
+from model_kit.core.checks.pieces import PartMesh, PieceView, item_of, touch_of
 from model_kit.core.edges import EdgeSet, interior_edges
 from model_kit.core.errors import ManifestError
-from model_kit.core.geom import NO_DIRECTION, SurfaceIndex
+from model_kit.core.geom import NO_DIRECTION, SurfaceIndex, face_normals
+from model_kit.core.joined import root_of
 from model_kit.core.metagate import Finding, Plant, PlantUnit, Unmeasured
 from model_kit.core.scene import SceneCtx
 from model_kit.core.tolerances import (
@@ -87,13 +91,6 @@ SOURCE = (
     "Acuity Testing in Adults, https://eyewiki.aao.org/Visual_Acuity_Testing_in_Adults, "
     "secondary). No source was read for the thickness of an inlay cut flush; the rule is this "
     "kit's own, from its call on eye rims.")
-
-
-def touch_of(view: PieceView) -> float:
-    """The piece's contact length. Only a piece with a `view` reaches here (`contact_pieces`)."""
-    if view.contact is None:
-        raise ValueError(f"{view.key}: no contact length without a view")
-    return view.contact
 
 
 @dataclass
@@ -136,6 +133,24 @@ def _lifts_off(item: str, host: str, near_dist: np.ndarray, touch: float) -> Fin
         "its host or is sunk below it"), PRINTED)
 
 
+def _middle_buried(item: str, host: PartMesh, tris: np.ndarray, hosts: SurfaceIndex, touch: float
+                   ) -> Finding | None:
+    """A face centre or an edge middle deeper inside the host than the touch distance."""
+    if not geom.has_inside(host.tris):
+        return None
+    middles = np.concatenate([tris.mean(axis=1), *(
+        (tris[:, k] + tris[:, (k + 1) % 3]) / 2 for k in range(3))])
+    dist = hosts.closest(middles).dist
+    over = dist > touch + COMPARE_TOL  # as `_lifts_off` allows the corners
+    over[over] = hosts.inside(middles[over])
+    if not over.any():
+        return None
+    return Finding(NAME, f"{item} lifts off {host.name}", (
+        f"its corners lie on {host.name}, but {int(over.sum())} of its {len(middles)} face centres and "
+        f"edge middles lie inside it by more than {touch:.4f}, the deepest {dist[over].max():.4f}: "
+        "its faces are too coarse for the host's curve, so its middle is buried"), PRINTED)
+
+
 def _loops(item: str, host: str, loops: list[np.ndarray]) -> Finding | None:
     shut = [len(line) > 3 and bool(np.array_equal(line[0], line[-1])) for line in loops]
     if len(loops) == 1 and shut[0]:
@@ -153,16 +168,12 @@ def _outward(tris: np.ndarray) -> np.ndarray:
     return tris[:, ::-1] if geom.signed_volume(tris) < 0 else tris
 
 
-def _face_normals(tris: np.ndarray) -> np.ndarray:
-    return np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
-
-
 def _host_normal(part: np.ndarray, host: np.ndarray, hosts: SurfaceIndex) -> np.ndarray | None:
     """The host's outward unit normal where the part sits: the area-weighted normal of the host
     triangles whose boxes meet the part's box, or, when none does (the part lies wholly inside),
     that of the host face nearest the part's centre. None when the faces cancel (a part through
     a plate meets two faces that look opposite ways)."""
-    outward = _face_normals(_outward(host)) if geom.is_closed(host) else _face_normals(host)
+    outward = face_normals(_outward(host)) if geom.is_closed(host) else face_normals(host)
     lo, hi = part.reshape(-1, 3).min(axis=0), part.reshape(-1, 3).max(axis=0)
     near = ((host.min(axis=1) <= hi) & (host.max(axis=1) >= lo)).all(axis=1)
     if near.any():
@@ -184,15 +195,13 @@ def _rim_loops(tris: np.ndarray, normal: np.ndarray, size: float
     back."""
     tris = _outward(tris)
     edges = interior_edges(tris, WELD_OF_PIECE_SIZE * size)
-    facing = _face_normals(tris) @ normal > 0.0
+    facing = face_normals(tris) @ normal > 0.0
     rim = edges.v[facing[edges.faces[:, 0]] != facing[edges.faces[:, 1]]]
     parent: dict[int, int] = {}
 
     def find(v: int) -> int:
-        while parent.setdefault(v, v) != v:
-            parent[v] = parent[parent[v]]
-            v = parent[v]
-        return v
+        parent.setdefault(v, v)
+        return root_of(parent, v)
 
     for a, b in rim.tolist():
         parent[find(a)] = find(b)
@@ -237,7 +246,7 @@ def _is_inset(view: PieceView, part: PartMesh, host: PartMesh, hosts: SurfaceInd
     return bool(inside.any() and hosts.closest(probe[inside]).dist.max() > touch_of(view))
 
 
-def _read(ctx: SceneCtx, view: PieceView, part: PartMesh) -> _Reading:
+def _read(view: PieceView, part: PartMesh) -> _Reading:
     out = _Reading()
     item, host = item_of(view, part.name), _host_of(view, part)
     if host is None:
@@ -254,7 +263,9 @@ def _read(ctx: SceneCtx, view: PieceView, part: PartMesh) -> _Reading:
         return out
     if not inset:
         out.kind = "printed"
-        if (found := _lifts_off(item, host.name, near.dist, touch)) is not None:
+        found = (_lifts_off(item, host.name, near.dist, touch)
+                 or _middle_buried(item, host, tris, hosts, touch))
+        if found is not None:
             out.findings.append(found)
         return out
     out.kind = "inset"
@@ -332,7 +343,7 @@ def _planted(ctx: SceneCtx, view: PieceView, part: PartMesh, tris: np.ndarray) -
     return pieces.with_geometry(ctx, view, geometry)
 
 
-def _moves(ctx: SceneCtx, view: PieceView, part: PartMesh, host: PartMesh,
+def _moves(view: PieceView, part: PartMesh, host: PartMesh,
            normal: np.ndarray | None, rule: str) -> list[tuple[str, np.ndarray]]:
     """The faulted copies of this part's mesh to try for the rule, as (how, triangles). `normal`
     is the host's outward unit normal at the part, if it has one."""
@@ -401,7 +412,7 @@ NOT_JUDGED = {
 }
 
 
-def _weave_judged(ctx: SceneCtx, view: PieceView, part: PartMesh, normal: np.ndarray | None
+def _weave_judged(view: PieceView, part: PartMesh, normal: np.ndarray | None
                   ) -> bool:
     """Whether the weave rule can judge this inset part: the host has an outward direction there,
     and the part has a rim. Otherwise `_read` leaves a gap (`Unmeasured`) in place of a verdict.
@@ -426,13 +437,13 @@ def _unit(ctx: SceneCtx, view: PieceView, rule: str) -> PlantUnit | None:
         if inset is None or ("inset" if inset else "printed") != want:
             continue
         normal = _host_normal(part.tris, host.tris, hosts) if inset else None
-        if rule == WEAVE and not _weave_judged(ctx, view, part, normal):
+        if rule == WEAVE and not _weave_judged(view, part, normal):
             continue  # the check reports this rule `Unmeasured` for the part: nothing to prove
         item = item_of(view, part.name)
         fault = _FAULT[rule].format(item=item, host=host.name)
         planted = [Plant(f"{how} {host.name}: {item}", fault, _planted(ctx, view, part, moved),
                          rule=rule)
-                   for how, moved in _moves(ctx, view, part, host, normal, rule)]
+                   for how, moved in _moves(view, part, host, normal, rule)]
         if planted:
             return PlantUnit(fault, tuple(planted), dummy=_dummy(ctx, view, rule))
         first = first or PlantUnit(fault, (), rules=(rule,))
@@ -479,12 +490,12 @@ def _lent_unit(ctx: SceneCtx, view: PieceView, rule: str) -> PlantUnit:
         if not geom.is_closed(part.tris):
             body = dataclasses.replace(part, tris=_thickened(
                 part.tris, -normal * pieces.DUMMY_SIDE * touch_of(view)))
-        if rule == WEAVE and not _weave_judged(ctx, view, body, normal):
+        if rule == WEAVE and not _weave_judged(view, body, normal):
             continue
         return PlantUnit(fault, tuple(
             Plant(f"made a body, {how} {host.name}: {fault}", fault,
                   _planted(ctx, view, part, moved), rule=rule)
-            for how, moved in _moves(ctx, view, body, host, normal, rule)),
+            for how, moved in _moves(view, body, host, normal, rule)),
             dummy=_dummy(ctx, view, rule))
     return PlantUnit(view.key, (), not_applicable=NOT_JUDGED[rule], rules=(rule,))
 
@@ -528,7 +539,7 @@ class InsetSeat:
             for part in _printed_parts(view):
                 prefix = f"{item_of(view, part.name)} "
                 if only is None or any(i.startswith(prefix) for i in only):
-                    yield view, part, _read(ctx, view, part)
+                    yield view, part, _read(view, part)
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
         """One unit per rule per piece with a printed part (see the module note)."""
@@ -560,7 +571,7 @@ class InsetSeat:
                 continue
             for part in _printed_parts(view):
                 lines += [Unmeasured(f"{NAME}: skipped ({why}): {item_of(view, part.name)}")
-                          for why in _read(ctx, view, part).gaps]
+                          for why in _read(view, part).gaps]
             lines += [f"{NAME}: skipped (no triangles): {item_of(view, p.name)}"
                       for p in view.parts if not p.solid and not len(p.tris)]
         return lines

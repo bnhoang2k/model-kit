@@ -252,12 +252,12 @@ lamp = Prop(id="lamp", piece="Lamp", pack="shop", bone="hand.R",
 export.export_rig(arm, pack, "Doll", out, clips=["sit_reach"])
 export.export_pieces(pack, out, pieces=["Bench", "Lamp"], hide_modifiers=["Outline"])
 export.export_samples(arm, action, pack, "Doll",
-                      keyed_clip("sit_reach", frames=(1, 3), props={"lamp": lamp}), out)
+                      keyed_clip("sit_reach", frames=(1, 48), props={"lamp": lamp}), out)
 assert hand.modifiers["Outline"].show_viewport, "the export restores the outline"
 assert seat.modifiers["Outline"].show_viewport, "the export restores the outline"
 
 poses = []
-for i in range(5):
+for i in range(5):  # the keys end at frame 3; the pose holds from there
     t = 1 + 0.5 * i
     scene.frame_set(int(math.floor(t)), subframe=t - math.floor(t))
     poses.append({b.name: [list(b.rotation_euler), list(b.location)] for b in arm.pose.bones})
@@ -323,7 +323,7 @@ def test_export_round_trips_through_load_scene(round_trip):
     assert ctx.rig_of_clip == {"sit_reach": "shop:Doll"}
     rig = ctx.rigs["shop:Doll"]
     s = ctx.samples["sit_reach"]
-    np.testing.assert_array_equal(s.times, [1.0, 1.5, 2.0, 2.5, 3.0])
+    np.testing.assert_array_equal(s.times, np.arange(1.0, 48.5, 0.5))  # the whole clip
     assert set(s.bones) == {"root", "body", "hand.R"}
 
     # Bone matrices: Blender's posed bones equal numpy FK on the exported rig.
@@ -335,8 +335,8 @@ def test_export_round_trips_through_load_scene(round_trip):
 
     # Group points: a vertex belongs to its strongest deform group (the mask never wins);
     # the outline shell is off.
-    assert s.groups["hand.R"].shape == (5, 8, 3)
-    assert s.groups["torso"].shape == (5, 3, 3)
+    assert s.groups["hand.R"].shape == (95, 8, 3)
+    assert s.groups["torso"].shape == (95, 3, 3)
     # The rigid hand's centre rides its bone: effector_mid carried by the posed matrix.
     mid = rig.effector_mid["hand.R"]
     for i in range(5):
@@ -374,7 +374,7 @@ def test_samples_hold_every_part_shell(round_trip):
     for part in parts:
         # 5 samples of the base mesh's 8 vertices (the outline shell is off); a cube's 6 quads
         # are 12 triangles, once.
-        assert s.shells[part].shape == (5, 8, 3) and s.shells[part].dtype == np.float32
+        assert s.shells[part].shape == (95, 8, 3) and s.shells[part].dtype == np.float32
         assert s.faces[part].shape == (12, 3) and s.faces[part].dtype == np.int32
         assert s.labels[part].shape == (8,) and s.labels[part].dtype == np.int32
         assert 0 <= s.faces[part].min() and s.faces[part].max() < 8

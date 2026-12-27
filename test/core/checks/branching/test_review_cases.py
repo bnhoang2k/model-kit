@@ -33,6 +33,7 @@ from .branching_scene import (
     small_leaves,
     small_limbs,
     small_tree,
+    tree_sight,
 )
 
 BRANCH, TWIG = 4, 5
@@ -312,7 +313,7 @@ def test_sunk_tree_fails_floor():
 
 def _shipped(edit, sk=None):
     sk = sk or small_tree()
-    parts = {name: tris.copy() for name, tris in grown_parts(sk, None).items()}
+    parts = {name: tris.copy() for name, tris in grown_parts(sk, tree_sight()).items()}
     edit(parts)
     return verdict(sk, parts=parts)
 
@@ -351,7 +352,7 @@ def test_twigs_at_half_radius_fail_skeleton_match():
     radii = np.array(sk.radii)
     for i in np.flatnonzero(sk.level == twigs):
         radii[sk.start[i]:sk.start[i + 1]] *= 0.5
-    thin = grown_parts(dataclasses.replace(sk, radii=radii), None)
+    thin = grown_parts(dataclasses.replace(sk, radii=radii), tree_sight())
     assert _shipped(lambda parts: parts.update(Twigs=thin["Twigs"]), sk) == {
         "skeleton-match": {"Twigs"}}
 

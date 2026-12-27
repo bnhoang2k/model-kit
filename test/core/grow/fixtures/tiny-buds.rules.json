@@ -82,20 +82,6 @@
       "source": "page budget, not a species fact"
     },
     {
-      "id": "tubes.sides",
-      "level": "tubes",
-      "rule": "tube sides per level",
-      "value": "12, 9, 7, 5, 4",
-      "source": "page budget, not a species fact"
-    },
-    {
-      "id": "lite.tree-line",
-      "level": "lite",
-      "rule": "lite tube sides per level",
-      "value": "8, 6, 5, 3, 3",
-      "source": "page budget, not a species fact"
-    },
-    {
       "id": "apical.control",
       "level": "apical",
       "rule": "control",
@@ -261,32 +247,6 @@
       ],
       "rows": [
         "levels.names"
-      ],
-      "tag": "budget"
-    },
-    "tubes.sides": {
-      "value": [
-        12,
-        9,
-        7,
-        5,
-        4
-      ],
-      "rows": [
-        "tubes.sides"
-      ],
-      "tag": "budget"
-    },
-    "lite.tube_sides": {
-      "value": [
-        8,
-        6,
-        5,
-        3,
-        3
-      ],
-      "rows": [
-        "lite.tree-line"
       ],
       "tag": "budget"
     },

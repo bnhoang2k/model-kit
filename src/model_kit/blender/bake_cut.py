@@ -48,7 +48,7 @@ neighbour shares is split on both sides, so no gap opens; a polygon whose area t
 more than the tolerance and float32 storage can move it is named. The pack's UV set 0 is
 interpolated onto the new corners.
 
-The tolerance is the bake's weld rule, `seam_jump.WELD` times an extent. In `cut_faces` the extent
+The tolerance is the bake's weld rule, `islands.WELD` times an extent. In `cut_faces` the extent
 is the largest extent of the mesh being cut; where two parts are compared (`contact_segments`, and
 the keep test in `cut_and_see`) it is the larger of the two parts' extents. Both add what float32
 storage can move what they compare: the keep test (`Surfaces.held`, which the bake's ring also
@@ -63,9 +63,11 @@ from mathutils import Vector
 from mathutils.geometry import delaunay_2d_cdt
 
 from model_kit.blender import runner
-from model_kit.core.checks.seam_jump import F32_EPS, WELD
 from model_kit.core.geom import SurfaceIndex
-from model_kit.core.strips import mean_width, mend_flat, noise_height
+from model_kit.core.islands import WELD
+from model_kit.core.joined import root_of
+from model_kit.core.strips import mean_width, mend_flat, merge_collinear, noise_height
+from model_kit.core.tolerances import FLOAT32_EPS
 
 CDT_CONSTRAINTS = 2  # delaunay_2d_cdt's output type: the faces of the input, constraints kept
 
@@ -147,16 +149,16 @@ def triangle_corners(ob) -> np.ndarray:
 def f32_reach(local: np.ndarray, m: np.ndarray, stored: int) -> np.ndarray:
     """(n,) the sum of the magnitudes at which float32 holds each corner (n, 3) of a part on its
     way into the enclosure test. Each float32 rounding moves a coordinate x by at most
-    `F32_EPS / 2 x |x|` (IEEE 754 round to nearest), so a point p by at most `F32_EPS / 2 x |p|`;
-    times `F32_EPS / 2`, the sum bounds how far all its roundings can move the corner. A point
+    `FLOAT32_EPS / 2 x |x|` (IEEE 754 round to nearest), so a point p by at most `FLOAT32_EPS / 2 x |p|`;
+    times `FLOAT32_EPS / 2`, the sum bounds how far all its roundings can move the corner. A point
     between corners (a middle, a centre, a nearest point) is a mix of them with weights that sum
     to 1, so it moves by at most what the corner of the most reach does.
 
     The roundings: `stored` times in its mesh, at its local place (`stored` is 1 for a corner as
     the pack holds it, 2 for a sample the cut placed on a plane read from such corners); the
     placement's location (`m`'s translation, `|t|`); and the placement's rotation, whose float32
-    entries (each row a unit vector, each entry within `F32_EPS / 2` of its value) move a point
-    by at most `sqrt(3) x F32_EPS / 2 x |p_local|`. World places are worked in float64, so none
+    entries (each row a unit vector, each entry within `FLOAT32_EPS / 2` of its value) move a point
+    by at most `sqrt(3) x FLOAT32_EPS / 2 x |p_local|`. World places are worked in float64, so none
     is added there."""
     return ((stored + np.sqrt(3.0)) * np.linalg.norm(local, axis=1)
             + float(np.linalg.norm(m[:3, 3])))
@@ -190,13 +192,13 @@ class Surfaces:
         float32 can move the two points. It samples: a polygon touched at just those points and
         clear between them reads as held.
 
-        The tolerance is `seam_jump.WELD` times the larger of the two parts' extents. A sample
-        and its nearest point on the other part are each allowed `F32_EPS / 2` times the most
+        The tolerance is `islands.WELD` times the larger of the two parts' extents. A sample
+        and its nearest point on the other part are each allowed `FLOAT32_EPS / 2` times the most
         `f32_reach` of the corners they lie between (the sample's as the cut may have placed
         them, stored twice; the other's as the pack holds them), so a part far from the origin,
         whose float32 step outgrows the tolerance, still lies against what it lies on. The
         distance itself is worked in float64, so its own rounding is far under both."""
-        half = F32_EPS / 2.0
+        half = FLOAT32_EPS / 2.0
         which = np.asarray(which, dtype=np.int64)
         if not len(which):
             return np.zeros(0, dtype=bool)
@@ -239,44 +241,10 @@ def polygon_areas(g: dict) -> np.ndarray:
     return 0.5 * np.linalg.norm(np.add.reduceat(cross, g["ls"], axis=0), axis=1)
 
 
-def merge_collinear(segs: list, tol: float) -> list:
-    """Join segments that lie on one line (within `tol`) and touch or overlap into one, so a long
-    straight outline made of many cells is one segment."""
-    segs = [(np.array(p, float), np.array(q, float)) for p, q in segs
-            if np.linalg.norm(np.array(q) - np.array(p)) > tol]
-    i = 0
-    while i < len(segs):
-        merged = True
-        while merged:
-            merged = False
-            p, q = segs[i]
-            d = q - p
-            length = np.linalg.norm(d)
-            d = d / length
-            for j in range(i + 1, len(segs)):
-                r, s = segs[j]
-
-                def off(x, p=p, d=d):
-                    return np.linalg.norm((x - p) - ((x - p) @ d) * d)
-
-                if off(r) > tol or off(s) > tol:
-                    continue
-                tr, ts = sorted(((r - p) @ d, (s - p) @ d))
-                if tr > length + tol or ts < -tol:
-                    continue  # on the line but apart
-                lo, hi = min(0.0, tr), max(length, ts)
-                segs[i] = (p + lo * d, p + hi * d)
-                del segs[j]
-                merged = True
-                break
-        i += 1
-    return segs
-
-
 def corner_slack(g: dict) -> np.ndarray:
     """(n,) how far float32 can have moved each corner of a part (`part_geometry` `g`) from its
-    true place: `F32_EPS / 2` times its `f32_reach`, a corner as the pack holds it."""
-    return F32_EPS / 2.0 * f32_reach(g["local"], g["m"], 1)
+    true place: `FLOAT32_EPS / 2` times its `f32_reach`, a corner as the pack holds it."""
+    return FLOAT32_EPS / 2.0 * f32_reach(g["local"], g["m"], 1)
 
 
 def plane_slack(corners: np.ndarray) -> tuple[np.ndarray, np.ndarray, float] | None:
@@ -488,12 +456,6 @@ def cut_faces(ob, segs_by_face: dict, only: set | None) -> tuple[int, int, list[
         # splits nothing (it ends inside P, or runs along P's outline) leaves one region.
         parent = list(range(len(fo)))
 
-        def find(x, parent=parent):
-            while parent[x] != x:
-                parent[x] = parent[parent[x]]
-                x = parent[x]
-            return x
-
         across: dict = {}
         for ti, f in enumerate(fo):
             for a_i, b_i in zip(f, list(f[1:]) + [f[0]]):
@@ -501,7 +463,7 @@ def cut_faces(ob, segs_by_face: dict, only: set | None) -> tuple[int, int, list[
                 if key in constraint:
                     continue
                 if key in across:
-                    parent[find(ti)] = find(across[key])
+                    parent[root_of(parent, ti)] = root_of(parent, across[key])
                 else:
                     across[key] = ti
         # A region thinner than the tolerance (a sliver, where two lines meet within `tol`) is no
@@ -514,12 +476,12 @@ def cut_faces(ob, segs_by_face: dict, only: set | None) -> tuple[int, int, list[
         # says nothing: a small region as wide as it is long is a piece.
         tri_area = [abs(area2([vo[i] for i in f])) for f in fo]
 
-        def widths(fo=fo, tri_area=tri_area, vo=vo, find=find):
+        def widths(fo=fo, tri_area=tri_area, vo=vo, parent=parent):
             """Each region's mean width: {root: 2 x area / its own perimeter}."""
             area: dict = {}
             sides: dict = {}  # (region, edge) -> how many of the region's triangles hold it
             for ti, f in enumerate(fo):
-                r = find(ti)
+                r = root_of(parent, ti)
                 area[r] = area.get(r, 0.0) + tri_area[ti]
                 for a_i, b_i in zip(f, list(f[1:]) + [f[0]]):
                     key = (r, min(a_i, b_i), max(a_i, b_i))
@@ -538,12 +500,12 @@ def cut_faces(ob, segs_by_face: dict, only: set | None) -> tuple[int, int, list[
                 break
             joined = False
             for ti, f in enumerate(fo):
-                if find(ti) != tiny[0]:
+                if root_of(parent, ti) != tiny[0]:
                     continue
                 for a_i, b_i in zip(f, list(f[1:]) + [f[0]]):
                     for tj, g in enumerate(fo):
-                        if find(tj) != tiny[0] and a_i in g and b_i in g:
-                            parent[find(ti)] = find(tj)
+                        if root_of(parent, tj) != tiny[0] and a_i in g and b_i in g:
+                            parent[root_of(parent, ti)] = root_of(parent, tj)
                             joined = True
                             break
                     if joined:
@@ -552,7 +514,7 @@ def cut_faces(ob, segs_by_face: dict, only: set | None) -> tuple[int, int, list[
                     break
             if not joined:
                 break
-        region_of = [find(ti) for ti in range(len(fo))]
+        region_of = [root_of(parent, ti) for ti in range(len(fo))]
         if len(set(region_of)) < 2:
             continue
         # where each output vertex goes: a corner of P, a point on one of P's edges, or a new
@@ -630,7 +592,7 @@ def cut_faces(ob, segs_by_face: dict, only: set | None) -> tuple[int, int, list[
                 set_loops.add((nf, loop.vert))
             nf[orig] = face[orig]
             by_region.setdefault(rg, []).append(nf)
-        bmesh.ops.delete(bm, geom=[face], context="FACES_ONLY")
+        bm.faces.remove(face)
         for tris in by_region.values():
             next_region += 1
             faces = tris
@@ -777,7 +739,7 @@ def triangulate_cdt(bm, faces: list, nl) -> tuple[list[int], list[tuple[int, flo
             for loop in nf.loops:
                 loop.copy_from_face_interp(face)
                 loop[nl] = normal_of[loop.vert]
-        bmesh.ops.delete(bm, geom=[face], context="FACES_ONLY")
+        bm.faces.remove(face)
     return mended, whole
 
 

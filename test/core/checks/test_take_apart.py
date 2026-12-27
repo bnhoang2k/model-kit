@@ -3,9 +3,9 @@ import dataclasses
 import numpy as np
 import pytest
 
-from model_kit.core import gate, geom
+from model_kit.core import gate, geom, memo
 from model_kit.core.bvh import Bvh
-from model_kit.core.checks import _contact, pieces, take_apart
+from model_kit.core.checks import _contact, crossings, pieces, take_apart
 from model_kit.core.checks.crossings import Crossings
 from model_kit.core.checks.take_apart import TakeApart
 from model_kit.core.errors import BlindCheck, TooManySamples, Unmeasurable
@@ -688,7 +688,7 @@ def unmeasured(check, ctx):
 @pytest.mark.parametrize("rise", SHEETS.values(), ids=SHEETS)
 def test_a_part_comes_off_a_sheet_over_the_cap_clear(rise, near_calls):
     parts, groups = sheet_scene(rise, hooked=False)
-    assert not _contact.solid_of(parts["sheet"], capped=False).whole
+    assert not _contact.solid_of(parts["sheet"]).whole
     ctx, check = make_ctx(parts, groups), TakeApart()
     assert check.run(ctx) == []
     assert unmeasured(check, ctx) == []
@@ -720,7 +720,7 @@ def test_a_whole_sheet_over_the_cap_against_a_second_is_unmeasured_and_named():
     # triangles of one where it meets the other, because `b` is `a` raised by a quarter of its
     # thickness, so each sheet's box holds all of the other's faces
     one = sheet(side=10, cell=0.1)
-    assert not _contact.solid_of(one, capped=False).whole
+    assert not _contact.solid_of(one).whole
     ctx = make_ctx({"a": one, "b": one + np.array([0.0, SHEET / 4, 0.0])},
                    {"a": {"group": "a"}, "b": {"group": "b"}})
     check = TakeApart()
@@ -1098,3 +1098,38 @@ def test_a_mesh_is_closed_by_the_same_count_of_its_edges_as_before():
             answers.append(geom.is_closed(mesh))
             assert answers[-1] == by_count(mesh)
     assert True in answers and False in answers
+
+
+def test_a_pair_where_it_stands_is_measured_once_in_a_run(monkeypatch):
+    """The first share of each way moves nothing, so it repeats the reading at rest, and crossings
+    has read the same pairs before. All of them must be one reading."""
+    ctx, unmoved = ring_on_rod(), []
+    for module in (crossings, take_apart):
+        real = module.measure
+
+        def spy(a, b, real=real):
+            if not a.shift.any() and not b.shift.any():
+                unmoved.append(frozenset((a.name, b.name)))
+            return real(a, b)
+
+        monkeypatch.setattr(module, "measure", spy)
+    with memo.session():
+        crossings.Crossings().run(ctx)
+        first = list(unmoved)
+        TakeApart().run(ctx)
+    assert first and unmoved == first
+
+
+def test_a_kept_answer_that_could_not_be_read_is_raised_again():
+    asked = []
+
+    def read(a, b):
+        asked.append((a, b))
+        raise Unmeasurable("no thickness there")
+
+    a, b = object(), object()
+    with memo.session():
+        for pair in ((a, b), (a, b), (b, a)):
+            with pytest.raises(Unmeasurable, match="no thickness"):
+                _contact.at_rest(read, *pair)
+    assert asked == [(a, b), (b, a)]  # the two orders are two answers

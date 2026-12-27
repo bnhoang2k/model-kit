@@ -59,9 +59,10 @@ from model_kit.core.checks.branching._pieces import KINDS, Grown, coverage, grow
 from model_kit.core.checks.entries import unit
 from model_kit.core.checks.pieces import free_name
 from model_kit.core.errors import ManifestError
-from model_kit.core.grow.buds import MESH_VERSION
+from model_kit.core.geom import face_normals
 from model_kit.core.grow.cards import CARDS_PREFIX, card_dials, card_parts
 from model_kit.core.grow.mesh import grown_parts, leaf_lean, needs_sight
+from model_kit.core.grow.skeleton import MESH_VERSION
 from model_kit.core.metagate import Finding, PlantUnit, Unmeasured
 from model_kit.core.scene import PieceGeom, SceneCtx
 from model_kit.core.sight import Sight, sight_for
@@ -113,10 +114,6 @@ def neighbours(a: np.ndarray, b: np.ndarray, radius: float) -> np.ndarray:
     return np.bincount(ia, minlength=len(a))
 
 
-def _normals(tris: np.ndarray) -> np.ndarray:
-    return np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
-
-
 def matched(a: np.ndarray, b: np.ndarray, tol: float
             ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Which triangles of a match some triangle of b, and the reverse: each corner of one within
@@ -128,7 +125,7 @@ def matched(a: np.ndarray, b: np.ndarray, tol: float
     if len(ia):
         d = np.sqrt(((a[ia][:, :, None, :] - b[ib][:, None, :, :]) ** 2).sum(axis=-1))
         corners = (d.min(axis=2) <= tol).all(axis=1) & (d.min(axis=1) <= tol).all(axis=1)
-        facing = (_normals(a[ia]) * _normals(b[ib])).sum(axis=1) > 0.0
+        facing = (face_normals(a[ia]) * face_normals(b[ib])).sum(axis=1) > 0.0
         placed[ia[corners]] = True
         good = corners & facing
         ok_a[ia[good]] = True
@@ -289,7 +286,7 @@ def _part_units(ctx: SceneCtx, g: Grown, geom: PieceGeom, expected, tol: float, 
     # Twice the calibrated length: the skeleton's own vertices may lie a tolerance past the part's.
     whole = ("part far", _moved(ctx, g, geom, part, None, reach + 2.0 * CALIBRATION_FAIL * tol))
     tris = np.asarray(geom.parts[part], dtype=float)
-    largest = int(np.argmax((_normals(tris) ** 2).sum(axis=1)))
+    largest = int(np.argmax((face_normals(tris) ** 2).sum(axis=1)))
     swaps = []
     for k in dict.fromkeys((largest, len(tris) // 2, len(tris) - 1)):
         flipped = np.array(tris)

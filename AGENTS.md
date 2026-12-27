@@ -4,10 +4,10 @@ Follow these steps for any 3D piece you build or check with Blender: a prop, a p
 character or a tree. A piece is one object a game loads. Never pick a size, a viewing distance or
 a limit so that a check passes. Measure it, cite it, or ask the person.
 
-`model-kit guide --where` prints where this install keeps its bars, its kind rules and
-[REFERENCE.md](REFERENCE.md). Paths below that start with `bars/` or `kinds/` are inside those
-folders. If the shell does not find `model-kit`, the kit is a dependency of this project: write
-`uv run model-kit` in every command below.
+`model-kit guide --where` prints where this install keeps its bars, its kind rules, its
+browser files and [REFERENCE.md](REFERENCE.md). Paths below that start with `bars/`, `kinds/` or
+`js/` are inside those folders. If the shell does not find `model-kit`, the kit is a dependency of
+this project: write `uv run model-kit` in every command below.
 
 ## 1. Name the piece and its kind
 
@@ -27,10 +27,12 @@ A bar is a finished reference piece. Most pass every check; the README of one th
 which findings stay and why. `bars/INDEX.md` lists each bar with what it fits and what it is wrong
 for. Pick the bar that fits the piece and read its `README.md`.
 
-- **Copy:** the bar's folder shape fits. Copy its `build.py`, its Blender script and its
-  `style.json` into one folder of the project and change what the piece needs. `build.py` runs
-  in plain Python and starts Blender itself; the Blender script builds the parts and writes the
-  pack, the .glb and a scene folder.
+- **Copy:** the bar's folder shape fits. Copy every file its README lists under "What is
+  in the folder", but not its pack, .glb, sheet and scene, which the build writes. Put them in one
+  folder of the project and change what the piece needs. `build.py` runs in plain Python
+  (`model-kit build build.py`) and starts Blender itself; the Blender script builds the parts and
+  writes the pack, the .glb and a scene folder. `03-chibi`, the rigged bar, differs: its pack is
+  written by hand, so copy that too, and `rebuild.py` is the script to give to `model-kit build`.
 - **Build:** no bar fits. Use only the kind's rules, and tell the person that no bar covers this
   piece.
 
@@ -53,17 +55,20 @@ patterned material also needs the part's UV set 0 in real metres: call `build.uv
 `uv=` to `extrude_profile`. [REFERENCE.md](REFERENCE.md) lists the fields and what the loader
 refuses. Never put a value in a record that you chose so that a check passes.
 
-Set `MODEL_KIT_BLENDER` to the Blender executable and run the piece's `build.py`. Then run the
-gate on the scene folder it wrote:
+Set `MODEL_KIT_BLENDER` to the Blender executable and run the piece's `build.py` with
+`model-kit build`, which uses the Python that has the kit. (In a copy of `03-chibi` the script is
+`rebuild.py`.) Then run the gate on the scene folder it wrote:
 
 ```bash
+model-kit build build.py
 model-kit gate <scene>
 ```
 
 It prints `passed`, `partial` or `failed: n`. A partial run is not a pass: a check could not
 measure something or could not show that one of its rules can fail, and the lines above it say what the
 pack leaves out. Fix each failure, build
-again and run the gate again. An allow line (`--allow FILE`) excuses one finding and needs a reason
+again and run the gate again. An allow line (`check | item | reason`, in a file named by
+`--allow FILE`) excuses one finding and needs a reason
 a stranger would accept, never "it passes this way". A bar may keep its allow file beside its
 `bar.json`, named in `files.allow` (a `.allow` file); the bar tests then gate its scene with it.
 
@@ -86,8 +91,12 @@ The gate checks numbers. It cannot tell whether the piece looks right. After it 
 piece beside its bar at one scale:
 
 ```bash
-model-kit sheet <name>.pack.json --piece <Piece> --style style.json --out sheet.png
+model-kit sheet <name>.pack.json --piece <Piece> --style style.json --bar <slug> --out sheet.png
 ```
+
+`<slug>` is the folder name of the bar you picked in step 2, such as `09-armchair`. Write
+`--bar none` when no bar fits. Without `--bar` the sheet draws the default bar of the piece's
+class, which may be another object.
 
 Read `sheet.png`. Compare the piece with the bar: its size against the 1 m post, its outline, its
 parts. Fix what looks wrong, then run the gate and the sheet again.
@@ -148,6 +157,10 @@ The bake prints more lines. None is a pass. Each says where to look:
   shape. It is information only.
 - `BAKE device <device>`: what the light was baked on, a GPU backend's name or `CPU`. `CPU` when
   you expected a GPU means a slower bake, not a wrong one.
+- `GLOW <placement>: <parts>: the material glows by itself; ...`: a part's own material carries a
+  glow (a screen, a sign). The bake switches it off, so no layer and no reflection picture holds
+  light from it, and the page still shows the part glowing. When the glow should light the pieces
+  round it, give the piece a light there.
 - `BAKE samples: N baked (two bakes of n); the stage asked for M`: the stage's `samples` cannot be
   split into two equal bakes, so the bake used N.
 - `STRIPS <placement>: n bands, n stretched, n widened`: how many thin islands the bake laid as a
@@ -157,6 +170,14 @@ The bake prints more lines. None is a pass. Each says where to look:
   line is an island left as the unwrap made it; `seam-jump` may then be unable to read its seams
   and the gate reads `partial`. `STRIPS <placement>: n flat specks laid as one point`: an island
   with no width beyond float noise takes no room and no light; no pixel of it is ever drawn.
+- `SHAPE <piece>: not compared with the scene folder: <file> is Draco-compressed`: the bake refuses
+  a pack's .glb whose triangles are not the ones the scene folder holds, because no check measured
+  them. It cannot read a Draco-compressed file, so look at that piece yourself.
+- `SHAPE <placement>: its baked parts stand up to <x> from the scene folder's`: the corners of a
+  compressed .glb, or of a pack built far from the origin, are not exactly the scene's. `bake.json`
+  keeps `<x>`, in project units, and `bake-files` allows that much later. A small number is
+  expected. A large one means that the .glb and the scene folder do not come from one build: build
+  the pack again and bake again.
 - `NORMALS <part>: file normals not kept (<reason>)`: the bake could not keep the normals the
   pack's .glb stores for that part (a Draco-compressed mesh is one reason), so it reads the
   normals Blender holds after the import, which can differ from the file's by about 3e-4. A
@@ -196,7 +217,8 @@ leave its edge hard ("Baked pieces" in `kinds/assembly/rules.md` gives the width
 read the missing finding as a pass.
 
 To see the bake against live three.js light, run `model-kit bake <scene> --stage stage.json
---compare`. It keeps an existing bake, renders each stage camera in Blender and in a browser, and
+--compare`. It keeps an existing bake (and stops when the stage's lights, layers, mode
+or live pieces changed since: add `--replace` to bake again), renders each stage camera in Blender and in a browser, and
 prints one number per camera. The number says where to look. It is never a pass. Its live
 stand-ins differ: the sun is measured, a point light uses the physical factor 1/(4 pi), a spot and
 a hemisphere are unmeasured, and an area light has none (it prints a note). A point or spot
@@ -221,20 +243,39 @@ size, and can get lighter or darker: three.js blurs what shows through it by a n
 a length, so it takes in the light or the dark beside what stands behind it. It is a limit of
 three.js ("`bake --compare`" in [REFERENCE.md](REFERENCE.md)), never a reason to change the material.
 
+To show the bake in a page, use the kit's light mixer, `js/bake-mixer.js`. Never write another
+one: the units are easy to get wrong. Copy it with the `vendor` folder beside it, and map `three`
+to the page's three.js in an import map, as `js/compare.html` does. The comment at the top of the
+file shows the calls. `applyBake` returns how many parts got a light map: compare it with the
+number of parts in `bake.json`'s `uv_channel`, because fewer means that some part draws with no
+bake. An `indirect` bake also needs `liveLights` for its direct light, and a lamp's shade needs
+`glowParts`.
+
 ## Changing the kit itself
 
 These rules are for work on this repository, not on a project that uses it.
 
 - `uv run pytest` runs the tests. Tests marked `blender` run only when `MODEL_KIT_BLENDER` is set.
-- `uv run --extra browser pytest -q -n 8 --dist loadscope` runs the whole suite, Blender and browser
-  tests included, on 8 workers (in a clone that has the `Makefile`, `make test-all` runs the same).
-  Each test file stays on one worker, so a file's shared Blender build or bake runs once. Set
-  `MODEL_KIT_BLENDER` first. Use plain `uv run pytest path::test` for one test: it starts faster
-  and is easier to debug. With `MODEL_KIT_DEVICE=GPU`, run the suite one test at a time.
-- `uv run model-kit profile <build.py> [--blend B] [--top 30] [-- args ...]` profiles a build
-  inside Blender and writes `<build>.prof` in the current folder.
+- `uv run --extra browser pytest -q -n auto --dist loadgroup` runs the whole suite, Blender and
+  browser tests included, on two of every three cores (in a clone that has the `Makefile`,
+  `make test-all` runs the same). Each test file stays on one worker, so a file's shared Blender
+  build or bake runs once; the cases of a file marked `spread_by` run apart. A test's id then ends
+  in `@` and its group: leave that off to run it alone. pytest saves failures under those ids, so
+  `--lf` finds them only with `-n` and `--dist loadgroup` again. Set `MODEL_KIT_BLENDER` first. Use
+  plain `uv run pytest path::test` for one test: it starts faster and is easier to debug. With
+  `MODEL_KIT_DEVICE=GPU`, run the suite one test at a time.
+- A test that takes too long fails, and so does a test file whose tests take too long together. In a
+  file marked `spread_by`, each case (one bar, for example) counts on its own. The message names what
+  was slow. The limits are `TEST_SECONDS` and `GROUP_SECONDS` in `test/conftest.py`, set for a 4-core
+  Linux machine. The shorter of clock time and processor time counts, so a test that runs on one core
+  is not slow because the machine is busy.
+- `uv run model-kit profile <blender script> [--blend B] [--top 30] [-- args ...]` profiles a
+  script that runs inside Blender (a bar's `*_build.py`, never the `build.py` that starts Blender)
+  and writes `<script>.prof` in the current folder.
 - A long solve writes one flushed line per solved key to stderr (clip, key, chain, seconds). Run
-  the build in the background with stderr in a log and read the log's tail.
+  the build in the background with stderr in a log and read the log's tail. The lines come live
+  when the solve runs in plain Python; a script that solves inside Blender shows them only when
+  Blender ends.
 - `uv run --group qsm python -I tools/qsm_to_skeleton.py <model.mat> <out.skeleton.npz>` converts
   one TreeQSM scan into a measured-tree skeleton. It needs scipy.
 - After editing a `bar.json`, run `uv run model-kit bars` to rewrite `bars/INDEX.md`; `--check`

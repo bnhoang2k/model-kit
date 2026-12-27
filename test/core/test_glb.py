@@ -1,5 +1,6 @@
 """The .glb node table, read from a tiny .glb that the test writes with `struct`."""
 
+import dataclasses
 import json
 import struct
 import zlib
@@ -8,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from model_kit.core import glb
 from model_kit.core.errors import ManifestError
 from model_kit.core.glb import (
     GlbNode,
@@ -407,3 +409,54 @@ def test_a_bad_embedded_picture_gives_no_stats_and_no_crash(tmp_path):
     path = material_glb(tmp_path, [_oak_with_pictures(False)], {"a/b": [0]}, images=images)
     ((material,),) = glb_materials(path).values()
     assert [p.stats is None for p in material.pictures] == [True, True, False]
+
+
+# --- one read of the file, and a picture decoded only when it is asked about ------------------
+
+
+def _counted(monkeypatch, name):
+    """Count the calls of one name of the glb module."""
+    calls = []
+    real = getattr(glb, name)
+    monkeypatch.setattr(glb, name, lambda *a: (calls.append(1), real(*a))[1])
+    return calls
+
+
+def test_a_picture_is_decoded_once_and_only_when_its_stats_are_read(tmp_path, monkeypatch):
+    png = rgb_png(np.arange(2 * 3 * 3, dtype=np.uint8).reshape(2, 3, 3))
+    path = material_glb(tmp_path, [_oak_with_pictures(False)], {"a/b": [0]},
+                        images=(("image/png", png),) * 3)
+    decoded = _counted(monkeypatch, "read_png")
+    ((material,),) = glb_materials(path).values()
+    assert not decoded
+    picture = material.pictures[0]
+    assert picture.stats is picture.stats is not None
+    assert len(decoded) == 1
+
+
+def test_a_picture_may_still_be_given_its_stats(tmp_path):
+    png = rgb_png(np.zeros((2, 2, 3), dtype=np.uint8))
+    path = material_glb(tmp_path, [_oak_with_pictures(False)], {"a/b": [0]},
+                        images=(("image/png", png),) * 3)
+    picture = glb_materials(path)["a/b"][0].pictures[0]
+    assert dataclasses.replace(picture, stats=None).stats is None
+    assert picture.stats is not None
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        picture.stats = None
+    with pytest.raises(TypeError, match="stats"):
+        glb.GlbPicture(**{f.name: None for f in dataclasses.fields(picture) if f.name != "stats"})
+
+
+def test_a_baked_scene_loads_with_one_read_of_its_layout_and_no_picture_decoded(monkeypatch):
+    from model_kit.core.bake_data import load_bake
+
+    scene = Path(__file__).parents[2] / "bars" / "05-lamp" / "scene"
+    opened = []
+    real = Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda p: (opened.append(p.name), real(p))[1])
+    decoded = _counted(monkeypatch, "read_png")
+    bake = load_bake(scene)
+    assert bake.materials
+    assert [n for n in opened if n.endswith(".glb")] == [n for n in set(opened)
+                                                         if n.endswith(".glb")] != []
+    assert not decoded

@@ -52,9 +52,9 @@ runner.done()
 
 
 def build_pack(tmp_path: Path, folder: Path, name: str, piece: str, units: float, width: float,
-               height: float) -> Path:
+               height: float, body: str = BUILD) -> Path:
     script = tmp_path / f"build_{name}.py"
-    script.write_text(BUILD)
+    script.write_text(body)
     result = run_blender(script, [name, piece, str(units), str(width), str(height), str(folder)],
                          timeout=HANG)
     assert "Traceback" not in result.log, result.log
@@ -160,6 +160,69 @@ def test_the_post_stands_right_of_the_piece_in_every_cell(tmp_path):
                 and max(abs(a - b) for a, b in zip(p, background, strict=True)) > 12]
         assert piece and post, f"column {col}: a piece or post is missing"
         assert min(x for x, _ in post) > max(x for x, _ in piece), f"column {col}: post not right"
+
+
+HANGING = BUILD.replace("0, height,", "-height, 0,").replace("pack = build", """
+picture = bpy.data.images.new("Paint", 8, 8)
+picture.pixels = [c for i in range(64) for c in ((0.9, 0.5, 0.1, 1) if i % 2 else (0.7, 0.3, 0.1, 1))]
+picture.pack()
+nodes = fill.node_tree
+tex = nodes.nodes.new("ShaderNodeTexImage")
+tex.image = picture
+nodes.links.new(tex.outputs["Color"], nodes.nodes["Principled BSDF"].inputs["Base Color"])
+pack = build""", 1).replace(
+    "from pathlib", "import bpy\nfrom pathlib", 1)
+
+
+CORNERS = BUILD.replace("0, height,", "-height, 0,").replace("pack.register", """
+paint = bpy.data.objects[f"{piece}/body"].data.color_attributes.new("Col", "FLOAT_COLOR", "CORNER")
+for i, corner in enumerate(paint.data):
+    corner.color = (0.9, 0.5, 0.1, 1) if i % 2 else (0.7, 0.3, 0.1, 1)
+nodes = fill.node_tree
+read = nodes.nodes.new("ShaderNodeVertexColor")
+read.layer_name = "Col"
+nodes.links.new(read.outputs["Color"], nodes.nodes["Principled BSDF"].inputs["Base Color"])
+pack.register""", 1).replace("from pathlib", "import bpy\nfrom pathlib", 1)
+
+
+# The top, a tenth of the surface, is cut into 441 blue faces.
+FINE_PATCH = CORNERS.replace('paint = bpy', """
+import bmesh
+me = bpy.data.objects[f"{piece}/body"].data
+cut = bmesh.new()
+cut.from_mesh(me)
+top = max(cut.faces, key=lambda f: f.calc_center_median().z)
+bmesh.ops.subdivide_edges(cut, edges=list(top.edges), cuts=20, use_grid_fill=True)
+cut.to_mesh(me)
+paint = bpy""", 1).replace("nodes = fill", """
+high = max(v.co.z for v in me.vertices)
+for poly in me.polygons:
+    for i in poly.loop_indices:
+        paint.data[i].color = (0, 0, 1, 1) if poly.center.z > high - 1e-6 else (0.9, 0.5, 0.1, 1)
+nodes = fill""", 1)
+
+
+@pytest.mark.parametrize("body", [HANGING, CORNERS, FINE_PATCH],
+                         ids=["a picture", "painted corners", "a finely cut patch"])
+def test_a_hanging_painted_piece_is_drawn_whole_in_its_colour(tmp_path, body):
+    """A piece that hangs under its origin fits in the cell with its post, and shows the mean
+    colour of its base colour picture, or of the colours painted on its faces by their area (Workbench draws
+    one colour a material), not white."""
+    new = tmp_path / "new"
+    new.mkdir()
+    pack = build_pack(tmp_path, new, "shop", "Lamp", 1.0, 0.4, 0.8, body=body)
+    out = sheet.make_sheet(pack, "Lamp", new / "style.json", bar="none",
+                           out=tmp_path / "out" / "sheet.png")
+    Image = pytest.importorskip("PIL.Image")
+    image = Image.open(out).convert("RGB")
+    cw, ch = sheet.CELL
+    for col in range(5):
+        c = image.crop((170 + col * cw, 70, 170 + (col + 1) * cw, 70 + ch))
+        pixels = {(x, y): c.getpixel((x, y)) for x in range(cw) for y in range(ch)}
+        piece = [xy for xy, p in pixels.items() if p[0] - p[2] > 60]
+        assert len(piece) > 500, f"column {col}: the piece is not orange"
+        xs, ys = [x for x, _ in piece], [y for _, y in piece]
+        assert min(xs) > 1 and max(xs) < cw - 2 and min(ys) > 1 and max(ys) < ch - 2, col
 
 
 def test_card_sheet_shows_gaps(cards_built, monkeypatch):  # noqa: F811

@@ -9,7 +9,8 @@ inside such a part, `core.slices` finds `SLICES` rings on the skin, the lines wh
 the joint's child side is 1/8, 2/8 ... 7/8, at rest and at every pose, and measures each ring's
 outline. The poses are every sample of every clip of the rig, and no others: a piece is judged
 only as it will be seen, so the ends of a joint's range, which no clip reaches, are not judged.
-A ring is the same band of skin at rest and posed, so it follows a limb round a sharp bend and
+A ring is found once, at rest, and followed: it is the same band of skin in every pose, also where
+a sleeve with an inner and an outer wall holds two outlines at one weight. So it follows a limb round a sharp bend and
 round an L-shaped joint, where a plane cut would run along the limb and measure the cut, not the
 skin. Per ring, against its rest ring:
 
@@ -34,7 +35,7 @@ shared by several sub-joints). The 6.4% limit comes from one knee study, Ringenb
 2024. Split joints are the open option.
 
 A part bound to one bone does not bend and prints a not-applicable line. A part with no skin
-weights and a ring that closes nowhere are `Unmeasured`.
+weights and a ring that closes nowhere at rest are `Unmeasured`.
 
 A part blended across a joint with no vertex wholly on either side is measured too; a ring
 it cannot close is `Unmeasured`. A part with a vertex that carries no skin weight is `Unmeasured`
@@ -44,9 +45,9 @@ Plants, per bending joint inside a part and kind, so the elbow and the knee are 
 the chest: a band of the skin shrunk toward the bone axis by half at one clip sample (girth); a band
 turned end for end about the axis, or squeezed by half when the weights leave the ring little
 turned (collapse). A plant is a copy of the scene with one sample's
-shell edited, at the middle ring (weight 1/2) of the first clip sample that closes the joint's
-rings, built from the rest rings and the posed shells alone. The gate skips an item that already
-fails, and a joint that no clip sample of the rig closes is a plain not-applicable unit.
+shell edited, at the middle ring (weight 1/2) of the first clip sample that poses
+the part, built from the rest rings and the posed shells alone. The gate skips an item that already
+fails, and a joint whose part no clip sample of the rig poses is a plain not-applicable unit.
 """
 
 from __future__ import annotations
@@ -67,7 +68,7 @@ from model_kit.core.metagate import Finding, PlantUnit, Unmeasured
 from model_kit.core.pose.stress import STRESS_CLIP
 from model_kit.core.rig import pose_world
 from model_kit.core.scene import RigRest, SceneCtx
-from model_kit.core.slices import Slice, crossing_triangles, ring_loop, ring_slices
+from model_kit.core.slices import Ring, Slice, crossing_triangles, find_rings
 from model_kit.core.tolerances import BEND_AREA_FLOOR, BEND_GIRTH_CHANGE, BIND_WEIGHT_FLOOR
 
 NAME = "bend-quality"
@@ -107,7 +108,8 @@ class _Joint:
     joint: str
     faces: np.ndarray  # (T, 3) vertex ids of the part
     weight: np.ndarray  # (V,) child-side weight of each vertex; NaN for another bone tree's
-    rest: list[Slice]
+    rings: list[Ring]
+    rest: list[Slice]  # each ring's size at rest
 
 
 @dataclass(eq=False)
@@ -194,7 +196,7 @@ def _prepare(ctx: SceneCtx, key: str) -> _Prepared:
                                              f"{key} {part}"))
             continue
         faces = rest.faces[part].astype(int)
-        tris = rest.shells[part][0].astype(float)[faces]
+        shell = rest.shells[part][0]
         found = False
         for joint in bending:
             weight = _child_weight(rest, part, _below(parent, joint), _tree(parent, joint))
@@ -202,14 +204,15 @@ def _prepare(ctx: SceneCtx, key: str) -> _Prepared:
                 continue  # the joint is not inside this part
             found = True
             try:
-                rest_rings = ring_slices(tris, weight[faces], world[joint][:3, 3], SLICES)
-                if any(not (r.area > 0 and r.perimeter > 0) for r in rest_rings):
+                rings = find_rings(shell, faces, weight, world[joint][:3, 3], SLICES)
+                sizes = [ring.measure(shell) for ring in rings]
+                if any(not (r.area > 0 and r.perimeter > 0) for r in sizes):
                     raise Unmeasurable("a rest ring has no area")
             except Unmeasurable as err:
                 prepared.lines.append(Unmeasured(f"{NAME}: skipped ({err}): {key} {part} "
                                                  f"{joint}"))
                 continue
-            prepared.joints.append(_Joint(part, joint, faces, weight, rest_rings))
+            prepared.joints.append(_Joint(part, joint, faces, weight, rings, sizes))
         if not found:
             prepared.lines.append(f"{NAME}: not applicable (no bending joint lies inside the "
                                   f"part): {key} {part}")
@@ -243,16 +246,10 @@ def _measure_joint(prep: _Prepared, joint: _Joint, where: _Where, scan: _Scan,
     shell = where.shells.get(joint.part)
     if shell is None:
         return
-    try:
-        got = ring_slices(shell.astype(float)[joint.faces], joint.weight[joint.faces],
-                          where.bones[joint.joint][:3, 3], SLICES)
-    except Unmeasurable as err:
-        scan.lines.append(Unmeasured(f"{NAME}: skipped ({err}) at {where.label}: {prep.key} "
-                                     f"{joint.part} {joint.joint}"))
-        return
-    for k, (now, then) in enumerate(zip(got, joint.rest, strict=True), start=1):
+    for k, (ring, then) in enumerate(zip(joint.rings, joint.rest, strict=True), start=1):
         scan.slices += 1
-        q = 4 * math.pi * now.area / now.perimeter**2
+        now = ring.measure(shell)
+        q = 4 * math.pi * now.area / now.perimeter**2 if now.perimeter > 0 else 0.0
         scan.shape = [min(scan.shape[0], q), max(scan.shape[1], q)] if scan.shape else [q, q]
         head_item = f"{prep.key} {joint.part} {joint.joint} slice {k}"
         girth = now.perimeter / then.perimeter - 1.0
@@ -311,7 +308,7 @@ def _turn(points: np.ndarray, centre: np.ndarray, axis: np.ndarray, angle: float
     return centre + along + (d - along) * cos + np.cross(axis, d) * sin
 
 
-def _pinch(points, over, centre, axis) -> np.ndarray:
+def _pinch(points, over, centre, axis) -> np.ndarray:  # noqa: ARG001 - as `_twist` takes them
     """The points drawn toward the line through `centre` along `axis` by `PINCH_PLANT`."""
     d = points - centre
     return points - PINCH_PLANT * (d - (d @ axis)[:, None] * axis)
@@ -325,40 +322,34 @@ def _twist(points, over, centre, axis) -> np.ndarray:
 
 
 def _spot(ctx: SceneCtx, key: str, joint: _Joint) -> tuple[str, int, str] | None:
-    """Where a joint's plants go: (the clip, the sample, the label `<clip> frame <n>`) of the
-    first clip sample, at the middle, the start and the end of each clip of the rig in turn, whose
-    posed part closes all `SLICES` rings. None when no sample of the rig does: the check measures
-    nothing of this joint, and says so in its coverage."""
+    """Where a joint's plants go: (the clip, the sample, the label `<clip> frame <n>`) of the first
+    clip sample whose posed part gives the middle ring a length. None when no sample of the rig does."""
     for clip, rig_key in ctx.rig_of_clip.items():
         data = ctx.samples.get(clip)
         if rig_key != key or data is None or clip == STRESS_CLIP or joint.part not in data.shells:
             continue
-        for s in first_middle_last(range(len(data.times))):
-            try:
-                ring_slices(data.shells[joint.part][s].astype(float)[joint.faces],
-                            joint.weight[joint.faces], data.bones[joint.joint][s][:3, 3], SLICES)
-            except Unmeasurable:
-                continue
-            return clip, s, f"{clip} frame {float(data.times[s]):g}"
+        every = range(len(data.times))
+        for s in dict.fromkeys([*first_middle_last(every), *every]):
+            if joint.rings[SLICES // 2].measure(data.shells[joint.part][s]).perimeter > 0:
+                return clip, s, f"{clip} frame {float(data.times[s]):g}"
     return None
 
 
 def _joint_units(ctx: SceneCtx, key: str, joint: _Joint) -> list[PlantUnit]:
     """The girth unit and the collapse unit of one joint. Each edits the ring at the middle level
-    (weight 1/2, where a hinge pinches most) of the first clip sample that closes its rings."""
+    (weight 1/2, where a hinge pinches most) of the first clip sample that poses the part."""
     spot = _spot(ctx, key, joint)
     head_item = f"{key} {joint.part} {joint.joint}"
     if spot is None:
         return [PlantUnit(head_item, (), not_applicable=(
-            "no clip sample of the rig closes all the rings of this joint"), rules=KINDS)]
+            "no clip sample of the rig poses the part of this joint"), rules=KINDS)]
     clip, s, where = spot
     data = ctx.samples[clip]
     shell = data.shells[joint.part][s].astype(float)
     corner = joint.weight[joint.faces]
     level = (SLICES // 2 + 1) / (SLICES + 1)
     ids = np.unique(joint.faces[crossing_triangles(corner, level)])
-    centre, axis = _axis(ring_loop(shell[joint.faces], corner, data.bones[joint.joint][s][:3, 3],
-                                   level))
+    centre, axis = _axis(joint.rings[SLICES // 2].on(shell))
     over = joint.weight[ids] >= level
 
     def planted(edit) -> SceneCtx:
@@ -441,6 +432,12 @@ class BendQuality:
         for key, scan in self._all(ctx).items():
             lines += scan.lines
             joints = self._prep(ctx, key).joints
+            if joints:
+                clips = [c for c, k in ctx.rig_of_clip.items() if k == key and c != STRESS_CLIP]
+                lines += [Unmeasured(f"{NAME}: skipped (no samples): {clip}") for clip in clips
+                          if clip not in ctx.samples]
+                if not clips:
+                    lines.append(f"{NAME}: not applicable (no clip poses the rig): {key}")
             if scan.slices:
                 lines.append(
                     f"{NAME}: measured {len(joints)} joint(s), {scan.slices} rings; shape ratio "

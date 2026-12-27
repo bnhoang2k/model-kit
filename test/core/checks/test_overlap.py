@@ -9,15 +9,17 @@ times the mitt radius.
 """
 
 import dataclasses
+import gc
 import json
 import tempfile
+import weakref
 from functools import cache
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from model_kit.core import gate
+from model_kit.core import gate, memo
 from model_kit.core.checks.overlap import REVERSED, Overlap
 from model_kit.core.errors import BlindCheck, ManifestError
 from model_kit.core.geom import is_closed
@@ -526,6 +528,40 @@ def test_the_kept_body_follows_the_piece_record_not_only_the_rest_file():
     pack = dataclasses.replace(ctx.packs["kit"], pieces={**ctx.packs["kit"].pieces,
                                                          "Doll": printed})
     assert items(dataclasses.replace(ctx, packs={"kit": pack})) == []  # the same rest file
+
+
+def _part_of(tris, span):
+    """The part "a" as overlap keeps it, in a piece `span` wide."""
+    from types import SimpleNamespace
+
+    from model_kit.core.checks.overlap import _inst_parts
+
+    parts = {"a": tris, "far": tris + [span, 0.0, 0.0]}
+    piece = SimpleNamespace(parts=tuple(SimpleNamespace(name=n, prints=False) for n in parts))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("model_kit.core.checks.overlap._is_printed", lambda piece, name: False)
+        return _inst_parts(piece, SimpleNamespace(parts=parts))["a"]
+
+
+def test_a_part_is_kept_for_the_run_and_no_longer():
+    parts = [box((0.0, 0.0, 0.0), (1.0, 1.0, 1.0)).astype(float) for _ in range(5)]
+    alive = [weakref.ref(tris) for tris in parts]
+    with memo.session():
+        for tris in parts:
+            assert _part_of(tris, 2.0) is _part_of(tris, 2.0)
+    del parts, tris
+    gc.collect()
+    assert [ref() for ref in alive] == [None] * 5
+
+
+def test_a_part_shared_by_two_pieces_is_judged_at_the_size_of_each():
+    """Whether a part is closed depends on the weld, and the weld on the piece's size."""
+    cracked = box((0.0, 0.0, 0.0), (1.0, 1.0, 1.0)).astype(float)
+    cracked[0, 0] += 1e-4
+    fresh = [_part_of(cracked, span).index is not None for span in (2.0, 1e5)]
+    assert fresh == [False, True]
+    with memo.session():
+        assert [_part_of(cracked, span).index is not None for span in (2.0, 1e5)] == fresh
 
 
 def test_a_decal_part_of_a_placed_piece_is_left_out():

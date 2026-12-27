@@ -243,8 +243,8 @@ def test_a_seedling_without_a_twig_pair_is_planted(make_check, species):
 # --- the plants never call the verdict ---------------------------------------------------------
 
 NEVER = {
-    "crossing-organic": (CrossingOrganic, crossing, ("limb_pairs", "_findings")),
-    "near-miss-organic": (NearMissOrganic, near_miss, ("limb_pairs", "_findings")),
+    "crossing-organic": (CrossingOrganic, crossing, ("near_pairs", "_findings")),
+    "near-miss-organic": (NearMissOrganic, near_miss, ("near_pairs", "_findings")),
     "limb-seat": (LimbSeat, limb_seat, ("_limb_findings", "_leaf_findings", "_allowance")),
     "floor-organic": (FloorOrganic, floor, ("_limb_findings", "_findings", "_low_past", "_leaf_low",
                                             "_leaf_bounds")),

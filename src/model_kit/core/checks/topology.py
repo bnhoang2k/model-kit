@@ -12,7 +12,9 @@ piece's parts), then:
 - an edge on one face is open, and an edge on 3 or more faces is non-manifold;
 - an edge whose two faces both run along it the same way is a flipped neighbour (winding is
   not consistent);
-- a closed, consistent surface must also enclose a positive volume, or it is inside out.
+- each shell of a closed, consistent surface (triangles joined through shared corners) must enclose
+  a positive volume, or it is inside out. A shell that lies wholly in the part's outward shells is a
+  hollow and faces in by design.
 
 Open surfaces (`Part.open_surface`: shape `leaf`, `cable` or `decal`) and solid parts that skip
 their outline (role `skip_outline`) are not measured: a leaf is a sheet, a cable an open tube and
@@ -27,7 +29,9 @@ with none of the other faults.
 Plants, built from the part's triangles alone, never from whether the part is clean. On every
 measured part with triangles one face is flipped (the first, then the last). Each other rule has one
 unit per piece, on the measured part with the fewest triangles: a face with a repeated corner added,
-one face taken out, one face given twice, every face turned over, and every face taken out. A part
+one face taken out, one face given twice, every face turned over, and every face taken out. One more
+gives that part a second shell that is inside out, of half its volume, beside the piece: the part's
+volume as a whole stays positive. A part
 that is broken already can hide a fault (an open one has no volume to read), so each unit but the
 last has a dummy: a box added beside the piece with the same fault. A part with no triangles is
 reported by the check itself, so it is not planted on.
@@ -43,7 +47,7 @@ import numpy as np
 
 from model_kit.core.checks import pieces
 from model_kit.core.checks.pieces import PartMesh, item_of
-from model_kit.core.geom import signed_volume, weld
+from model_kit.core.geom import SurfaceIndex, shell_ids, signed_volume, weld
 from model_kit.core.metagate import Finding, Plant, PlantUnit
 from model_kit.core.scene import SceneCtx
 from model_kit.core.tolerances import WELD_OF_PIECE_SIZE, ZERO_AREA_OF_LONGEST_EDGE_SQUARED
@@ -97,11 +101,33 @@ def problems(tris: np.ndarray, size: float) -> list[tuple[str, str]]:
         out.append((NON_MANIFOLD, f"{many} edges on 3 or more faces"))
     if flipped:
         out.append((FLIPPED, f"{flipped} flipped edges (winding is not consistent)"))
-    if not out:
-        volume = signed_volume(corners)
-        if not volume > 0.0:
-            out.append((INSIDE_OUT, f"volume {volume:.6f}, not positive (inside out)"))
-    return out
+    return out or _inside_out(corners, WELD_OF_PIECE_SIZE * size)
+
+
+def _inside_out(tris: np.ndarray, near: float) -> list[tuple[str, str]]:
+    """The shells of a closed, consistent surface that face in and are no hollow of the part."""
+    shell, count = shell_ids(tris)
+    volume = np.array([signed_volume(tris[shell == k]) for k in range(count)])
+    inward = np.flatnonzero(~(volume > 0.0))
+    if count == 1:
+        return [(INSIDE_OUT, f"volume {volume[0]:.6f}, not positive (inside out)")
+                ] if len(inward) else []
+    outward = tris[~np.isin(shell, inward)]
+    solid = SurfaceIndex(outward) if len(outward) else None
+    wrong = [k for k in inward if solid is None or not _hollow(tris[shell == k], solid, near)]
+    if not wrong:
+        return []
+    return [(INSIDE_OUT, (f"{len(wrong)} of its {count} shells inside out (the largest of volume "
+                         f"{volume[wrong].min():.6f}, not positive)"))]
+
+
+def _hollow(shell: np.ndarray, solid: SurfaceIndex, near: float) -> bool:
+    """Whether the shell lies wholly in the solid. A corner or a face centre on the solid's surface,
+    to the weld, says nothing (a box set against another), so the others are asked."""
+    points = np.concatenate([shell.reshape(-1, 3), shell.mean(axis=1),
+                             shell.mean(axis=(0, 1))[None]])
+    clear = points[solid.closest(points).dist > near]
+    return bool(len(clear)) and bool(solid.inside(clear).all())
 
 
 def _flipped(tris: np.ndarray, face: int) -> np.ndarray:
@@ -119,6 +145,12 @@ FAULTS = {
     NON_MANIFOLD: ("one face given twice", lambda t: np.concatenate([t, t[:1]])),
     INSIDE_OUT: ("every face turned over", lambda t: t[:, ::-1]),
 }
+
+
+def _one_shell_out(tris: np.ndarray, at: np.ndarray) -> np.ndarray:
+    """The part with one more shell, a box of half its volume with its corner `at`, inside out."""
+    side = float(np.cbrt(abs(signed_volume(tris)) / 2.0))
+    return np.concatenate([tris, pieces.box_mesh(at, at + side)[:, ::-1]])
 
 
 def _dummy(ctx: SceneCtx, view: pieces.PieceView, rule: str,
@@ -153,6 +185,12 @@ def _units(ctx: SceneCtx, view: pieces.PieceView) -> list[PlantUnit]:
     out += [PlantUnit(item, (planted(label, small, rule, fault(small.tris)),),
                       dummy=_dummy(ctx, view, rule, fault) if sized else None)
             for rule, (label, fault) in FAULTS.items()]
+    if sized and signed_volume(small.tris) != 0.0:
+        apart = pieces.beside(view, view.size)
+        out.append(PlantUnit(item, (planted(
+            "a second shell, inside out", small, INSIDE_OUT, _one_shell_out(small.tris, apart)),),
+            dummy=_dummy(ctx, view, INSIDE_OUT,
+                         lambda t: _one_shell_out(t, t.reshape(-1, 3).max(axis=0) + view.size))))
     return [*out, PlantUnit(item, (planted("every face taken out", small, EMPTY,
                                            small.tris[:0]),))]
 

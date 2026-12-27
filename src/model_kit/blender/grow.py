@@ -31,7 +31,7 @@ from model_kit.blender import build
 from model_kit.blender.axes import BLENDER_TO_GLTF
 from model_kit.core.errors import ManifestError
 from model_kit.core.glb import read_glb_json
-from model_kit.core.grow.buds import LITE_ONLY, V1_LITE_SWAPS
+from model_kit.core.grow.buds import LITE_ONLY
 from model_kit.core.grow.cards import CardDials, card_part_name, card_parts
 from model_kit.core.grow.mesh import LeafLean, crown_normals, grown_parts, leaf_part_name
 from model_kit.core.grow.rules import GrowthRules
@@ -83,17 +83,12 @@ def mesh_from_tris(name: str, tris: np.ndarray, mat, parent, *, smooth: bool,
     return build.mesh_obj(name, bm, mat, parent, smooth=smooth, props=props)
 
 
-# The params a lite grow reads in place of a full one are `buds.V1_LITE_SWAPS` (in a buds-v1 rules
-# file only) and `LITE_ONLY`.
 LITE_LEVEL = "lite"
 
 
 def used_params(rules: GrowthRules, lite: bool) -> set[str]:
-    """The keys of the params a grow in this mode reads: all but the other mode's swaps."""
-    out = set(rules.params)
-    if lite:
-        return out - set(V1_LITE_SWAPS)
-    return out - set(V1_LITE_SWAPS.values()) - set(LITE_ONLY)
+    """The keys of the params a grow in this mode reads: a full grow reads none of `LITE_ONLY`."""
+    return set(rules.params) - (set() if lite else set(LITE_ONLY))
 
 
 def _level_rows(rules: GrowthRules, part: str, leaf_shade: str | None, lite: bool):

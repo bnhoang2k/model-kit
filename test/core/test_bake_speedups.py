@@ -6,6 +6,7 @@ pictures. The reference is the spec here: a change to the live code that moves o
 Pure numpy, no Blender.
 """
 
+import itertools
 import struct
 import zlib
 from pathlib import Path
@@ -18,6 +19,7 @@ from model_kit.core.bake_data import any_texel, load_bake, texels
 from model_kit.core.bake_grid import phase_error, shrink_covered
 from model_kit.core.checks import bake_files
 from model_kit.core.errors import ManifestError
+from model_kit.core.strips import merge_collinear
 
 from .checks.bake_scenes import SCENES
 
@@ -356,8 +358,9 @@ def test_shrink_and_phase_error_equal_the_reference(n2, dtype):
         pic, covered, masks = grid_case(rng, n2, dtype)
         got, want = shrink_covered(pic, covered), shrink_ref(pic, covered)
         assert same(got[0], want[0]) and same(got[1], want[1])
-        assert phase_error(pic, covered, masks) == phase_ref(pic, covered, masks)
-        assert "none" not in phase_error(pic, covered, masks)
+        judged = {name: np.flatnonzero(mask) for name, mask in masks.items()}
+        assert phase_error(pic, covered, judged) == phase_ref(pic, covered, masks)
+        assert "none" not in phase_error(pic, covered, judged)
 
 
 def test_a_block_with_no_covered_texel_stays_zero():
@@ -371,3 +374,69 @@ def test_a_block_with_no_covered_texel_stays_zero():
 
 def test_bake_grid_module_is_the_one_blender_imports():
     assert bake_grid.phase_error is phase_error
+
+
+# ---- merge_collinear ------------------------------------------------------------------------
+
+def merge_ref(segs, tol):
+    """`merge_collinear` one pair at a time: the first later segment that joins, then again."""
+    segs = [(np.array(p, float), np.array(q, float)) for p, q in segs
+            if np.linalg.norm(np.array(q) - np.array(p)) > tol]
+    i = 0
+    while i < len(segs):
+        merged = True
+        while merged:
+            merged = False
+            p, q = segs[i]
+            d = q - p
+            length = np.linalg.norm(d)
+            d = d / length
+            for j in range(i + 1, len(segs)):
+                r, s = segs[j]
+
+                def off(x, p=p, d=d):
+                    return np.linalg.norm((x - p) - ((x - p) @ d) * d)
+
+                if off(r) > tol or off(s) > tol:
+                    continue
+                tr, ts = sorted(((r - p) @ d, (s - p) @ d))
+                if tr > length + tol or ts < -tol:
+                    continue
+                segs[i] = (p + min(0.0, tr) * d, p + max(length, ts) * d)
+                del segs[j]
+                merged = True
+                break
+        i += 1
+    return segs
+
+
+def outline_cells(rng, lines, cells, wobble):
+    """Segments along `lines` random lines, cut into cells, some missing, in random order and
+    direction, each end moved by up to `wobble`."""
+    out = []
+    for _ in range(lines):
+        start, along = rng.random(3) * 4, rng.normal(size=3)
+        marks = np.sort(rng.random(cells + 1))
+        for a, b in itertools.pairwise(marks):
+            if rng.random() > 0.15:
+                ends = [start + t * along + rng.uniform(-wobble, wobble, 3) for t in (a, b)]
+                out.append(tuple(ends if rng.random() > 0.5 else ends[::-1]))
+    return [out[i] for i in rng.permutation(len(out))]
+
+
+@pytest.mark.parametrize("wobble", [0.0, 1e-6, 0.9e-5, 3e-5])  # under, near and over the tolerance
+def test_joined_segments_equal_the_reference(wobble):
+    rng = np.random.default_rng(7)
+    joined = 0
+    for lines, cells in ((1, 1), (1, 30), (4, 12), (12, 5)):
+        for _ in range(5):
+            segs = outline_cells(rng, lines, cells, wobble)
+            got, want = merge_collinear(segs, 1e-5), merge_ref(segs, 1e-5)
+            assert np.array_equal(np.array(got), np.array(want))
+            joined += len(segs) - len(got)
+    assert joined > 50 or wobble == 3e-5
+
+
+def test_joining_nothing_gives_nothing():
+    dot = (np.zeros(3), np.zeros(3))
+    assert merge_collinear([], 1e-5) == [] == merge_collinear([dot], 1e-5)

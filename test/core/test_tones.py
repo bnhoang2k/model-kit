@@ -62,8 +62,8 @@ def placed(tmp_path, nodes, materials, live=(), images=()):
     bake.mkdir()
     write_glb(bake / "room.glb", js, binary=blob)
     (bake / "bake.json").write_text(json.dumps({
-        "bake": 1, "units": "irradiance/pi", "layout": "room", "size": 4, "layers": {},
-        "live": list(live)}))
+        "bake": 1, "units": "irradiance/pi", "mode": "full", "layout": "room", "size": 4,
+        "layers": {}, "live": list(live)}))
     return bake
 
 

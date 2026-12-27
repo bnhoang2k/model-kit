@@ -377,3 +377,65 @@ def test_a_root_far_out_on_the_grid_may_carry_its_float32_rounding():
     assert findings(shift(ctx, "Lamp", rounded - at[0])) == []
     assert items(shift(ctx, "Lamp", CALIBRATION_FAIL * node_tol(ctx, "Lamp"))) == [
         "kit:Lamp root-offset"]
+
+
+# --- a turned or scaled root ------------------------------------------------------------------------
+
+HALF = 0.5**0.5
+
+
+def with_root(ctx, name, **fields):
+    """The scene with fields of the piece's root node replaced."""
+    def change(nodes):
+        (i,) = [i for i, n in enumerate(nodes) if n.name == name and n.parent is None]
+        nodes[i] = dataclasses.replace(nodes[i], **fields)
+    return edited(ctx, change)
+
+
+@pytest.mark.parametrize("scene", [clean, placed])
+@pytest.mark.parametrize("fields, item", [
+    ({"rotation": (HALF, 0.0, 0.0, HALF)}, "kit:Lamp root-turn"),
+    ({"scale": (100.0, 100.0, 100.0)}, "kit:Lamp root-scale"),
+    ({"scale": (1.0, 1.0, 1.001)}, "kit:Lamp root-scale"),
+])
+def test_a_turned_or_scaled_root_is_found(scene, fields, item):
+    assert items(with_root(scene(), "Lamp", **fields)) == [item]
+
+
+def test_the_same_turn_written_with_the_other_sign_is_no_turn():
+    assert items(with_root(clean(), "Lamp", rotation=(0.0, 0.0, 0.0, -1.0))) == []
+
+
+def test_a_root_may_carry_the_turn_its_layout_placement_has():
+    ctx = placed()
+    (layout,) = ctx.layouts.values()
+    (spot,) = [p for p in layout.placements.values() if p.piece == "Lamp"][:1]
+    turn = (0.0, HALF, 0.0, HALF)
+    turned = dataclasses.replace(layout, placements={
+        **layout.placements, spot.id: dataclasses.replace(spot, quaternion=turn)})
+    ctx = with_root(dataclasses.replace(ctx, layouts={layout.name: turned}), "Lamp",
+                    translation=spot.position, rotation=turn)
+    assert not any("root-turn" in i for i in items(ctx))
+    assert items(with_root(ctx, "Lamp", rotation=(HALF, 0.0, 0.0, HALF))) == ["kit:Lamp root-turn"]
+
+
+def test_a_layout_turn_typed_to_six_decimals_is_the_same_turn():
+    ctx = placed()
+    (layout,) = ctx.layouts.values()
+    (spot,) = [p for p in layout.placements.values() if p.piece == "Lamp"][:1]
+    eighth = np.sin(np.pi / 8), np.cos(np.pi / 8)
+    turned = dataclasses.replace(layout, placements={**layout.placements, spot.id: dataclasses.replace(
+        spot, quaternion=(0.0, round(eighth[0], 6), 0.0, round(eighth[1], 6)))})
+    ctx = dataclasses.replace(ctx, layouts={layout.name: turned})
+    at = {"translation": spot.position}
+    assert items(with_root(ctx, "Lamp", rotation=(0.0, eighth[0], 0.0, eighth[1]), **at)) == []
+    (found,) = ExportHygiene().run(with_root(ctx, "Lamp", rotation=(0.0, HALF, 0.0, HALF), **at))
+    assert found.item == "kit:Lamp root-turn" and f"as the layout turns {spot.id!r}" in found.detail
+
+
+def test_a_part_node_may_stand_and_turn_on_its_own():
+    def change(nodes):
+        (i,) = [i for i, n in enumerate(nodes) if n.name == "Lamp/pin"]
+        nodes[i] = dataclasses.replace(nodes[i], translation=(1.0, 0.0, 0.0),
+                                       rotation=(HALF, 0.0, 0.0, HALF), scale=(2.0, 2.0, 2.0))
+    assert items(edited(clean(), change)) == []

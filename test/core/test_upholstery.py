@@ -217,16 +217,19 @@ def test_a_refusal_names_the_value_that_failed(kw, named):
 # more than the arm and closes the notch on top by as much, so its roll overhangs 2.5 cm, not 1.5 cm: at 1.5 cm the
 # notch turns under the crease angle and the arm is refused.
 TAPER = {**ARM, "overhang": 0.025, "thick_foot": 0.03}
-# The bytes of arms as they were cut before `thick_foot` existed: sha256 over the whole's float64
-# vertex bytes and the repr of its faces, UVs and regions. The thin arm's cord is thick against its
+# Arms as they were cut before `thick_foot` existed: sha256 over the whole's vertices and UVs, rounded
+# to 9 decimals, and its faces and regions. The code before `thick_foot` gives these same digests.
+# Rounded, because the last bits are the processor's: the same code on OpenBLAS's kernels for other
+# processors moves a value by up to 6e-17. 9 decimals is a nanometre, and no value here lies
+# within 1e-13 of where two rounded ones part. The thin arm's cord is thick against its
 # overhang: too thick for any narrowing of it, so a cord rule for the taper must leave it alone.
 THIN = {"thick": 0.052, "roll": 0.04, "overhang": 0.015, "nose": 0.2, "piping": 0.008}
-BEFORE = [({"lean_deg": 6.0}, "5244b6bc2352f1032510c3376b3c99e9bd6f45c93b47f1d4e0105c63cac4fece"),
-          ({"lean_deg": 0.0}, "2ede0557add4d6bd07b9cda8cd37b53d03999398a0d75eda227f28092ad9a2b1"),
+BEFORE = [({"lean_deg": 6.0}, "bd8030d018d5a475bde677778f75e76b3d1745f46cb71c42264e28667af18b31"),
+          ({"lean_deg": 0.0}, "734bc48891c8b179b391ef89c985d8a6c178cdc8c30269f0a8aaadd7c9fd9eda"),
           ({"lean_deg": -8.0, "piping": None},
-           "3a7fbff9313e60c6453767513b18fce223b7520e264469999dbf452d2efd3e37"),
-          ({**THIN, "lean_deg": 0.0}, "955741d33cb6ac351a6d12670a1ef7d66fa0cc994bd4c08bdb930daf08abc551"),
-          ({**THIN, "lean_deg": 6.0}, "f3765b3ae08950de4aa06bc7645e6853308c244cec102778d22a92d3d82308a0")]
+           "baa49e593b4c41511d2c5e7dde5028130cdd52116dc8d19216a77ac914017ac4"),
+          ({**THIN, "lean_deg": 0.0}, "fab7c683d47554eca70000907d731b0a0f25e2fe8cbd9b770acade27f38f977c"),
+          ({**THIN, "lean_deg": 6.0}, "03bea924aa206bd3f00455cacfcac5700788c9bf0ba34dd438603181b587b877")]
 
 
 def _taper(**kw):
@@ -234,13 +237,15 @@ def _taper(**kw):
 
 
 def _digest(m: cloth.ClothMesh) -> str:
-    h = hashlib.sha256(np.ascontiguousarray(m.verts, dtype=float).tobytes())
-    h.update(repr((m.faces, m.uvs, m.regions)).encode())
+    rounded = lambda values: np.round(np.asarray(values, dtype=float), 9) + 0.0  # no -0.0
+    h = hashlib.sha256(np.ascontiguousarray(rounded(m.verts)).tobytes())
+    uvs = [None if uv is None else rounded(uv).tolist() for uv in m.uvs]
+    h.update(repr((m.faces, uvs, m.regions)).encode())
     return h.hexdigest()
 
 
 @pytest.mark.parametrize(("kw", "digest"), BEFORE)
-def test_an_arm_that_does_not_narrow_keeps_its_bytes(kw, digest):
+def test_an_arm_that_does_not_narrow_is_cut_as_before(kw, digest):
     for foot in ({}, {"thick_foot": None}):
         assert _digest(_arm(**{"piping": PIPING, **kw, **foot}).whole()) == digest
 
@@ -477,7 +482,7 @@ def _person_sizes(rng: random.Random):
     back = rng.uniform(0.25, 0.6)
     return ({"thick": thick, "roll": roll, "overhang": overhang, "nose": reach * rng.uniform(1.02, 2.5),
              "length": rng.uniform(0.4, 0.9), "height_back": back,
-             "height_front": back + rng.uniform(0.0, 0.15), "lean_deg": rng.uniform(-8.0, 12.0),
+             "height_front": back + rng.uniform(-0.15, 0.15), "lean_deg": rng.uniform(-8.0, 12.0),
              "thick_foot": thick * rng.uniform(0.15, 1.0),
              "piping": rng.choice((None, 0.0015, 0.0025, 0.004))},
             Sight(rng.choice((0.5, 1.08, 2.0)) * math.tan(math.radians(1.0 / 60.0)), 35.0))
@@ -486,7 +491,7 @@ def _person_sizes(rng: random.Random):
 @pytest.mark.parametrize("seed", range(4))
 def test_every_narrowing_arm_a_person_might_size_is_clean_or_refused(seed):
     """Of random sizes, each arm that builds is one closed shell with no face crossing another and
-    none of no area, smooth inside its roll in float32, its strip's straight runs laid without
+    none of no area, with no facet the eye sees, smooth inside its roll in float32, its strip's straight runs laid without
     stretch and none of its strip's faces turned over in the paint, and its cord clean."""
     rng, built = random.Random(seed), 0
     for _ in range(50):
@@ -500,6 +505,10 @@ def test_every_narrowing_arm_a_person_might_size_is_clean_or_refused(seed):
         size = float(np.linalg.norm(np.ptp(whole.verts, axis=0)))
         assert topology.problems(whole.tris(), size) == [], kw
         assert len(geom.self_crossings(whole.tris())) == 0, kw
+        for turn in (0, 1):
+            tris = cloth.ClothMesh(whole.verts.astype(np.float32).astype(float),
+                                   whole.faces).tris(turn)
+            assert detail._read(tris, size, sight.crease_deg, ()).sagitta.max() <= sight.gap, kw
         band = whole.verts.astype(np.float32).astype(float)[
             [(f[0], f[k], f[k + 1]) for f, r in zip(sewn.body.faces, sewn.body.regions, strict=True)
              if r == "band" for k in range(1, len(f) - 1)]]
@@ -935,6 +944,17 @@ def _ships_clean(sewn: cloth.Sewn, size: float, sight: Sight) -> None:
     """`_sound`, with a cord."""
     assert sewn.piping is not None
     _sound(sewn, size, sight)
+
+
+def test_an_arm_that_folds_just_under_the_crease_angle_is_refused():
+    """No finer cut changes the angle between two panels: at 34.9 degrees the fold would shade as a
+    curve and show as a facet. One degree of crease angle less, and it is a crease."""
+    arm = {"thick": 0.1547, "roll": 0.0918, "overhang": 0.0676, "nose": 0.1966, "length": 0.5422,
+           "height_back": 0.2675, "height_front": 0.2528, "thick_foot": 0.084, "lean_deg": 7.401}
+    gap = 0.5 * math.tan(math.radians(1 / 60))
+    with pytest.raises(ManifestError, match="the fold at .* turns 34.9 degrees"):
+        upholstery.rolled_arm(**arm, sight=Sight(gap, 35.0))
+    assert upholstery.rolled_arm(**arm, sight=Sight(gap, 34.0)).body.faces
 
 
 @pytest.mark.parametrize("thick_foot", [ARMCHAIR_ARM["thick_foot"], 0.03, 0.05])

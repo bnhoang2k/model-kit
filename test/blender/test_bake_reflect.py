@@ -35,6 +35,8 @@ from model_kit.blender import runner
 from model_kit.core.bake_data import load_bake
 from model_kit.core.checks.bake_files import BakeFiles
 from model_kit.core.errors import ManifestError
+from model_kit.core.exr import _header
+from model_kit.core.exr import read_exr as read_shipped
 from model_kit.core.scene import load_scene
 
 pytestmark = pytest.mark.blender
@@ -134,6 +136,44 @@ def test_one_picture_per_point_and_layer(world, tmp_path):
             assert f"REFLECT {point} {layer}: mean radiance " in printed
             assert (folder / f"reflect-{point}-{layer}.png").is_file()  # the web copy
     assert f"{SIZE}x{SIZE // 2}, " in printed
+
+
+def test_a_picture_file_says_nothing_of_the_run_that_made_it(world):
+    """A date or a render time in the header would change the file at every bake of the same scene.
+    Every picture of a bake holds what the light pictures hold: the pixels, and how to read them."""
+    folder, info, _ = main_bake(world)
+    layers = {entry["picture"] for entry in info["layers"].values()}
+    keys = {path.name: set(_header(path, path.read_bytes())[0]) for path in folder.glob("*.exr")}
+    assert len(keys) > len(layers) > 0
+    for name, held in keys.items():
+        assert held == keys[min(layers)], name
+        assert not [key for key in held if "date" in key.lower() or "time" in key.lower()], name
+
+
+WRITE_SCRIPT = """
+import sys
+from pathlib import Path
+import numpy as np
+from model_kit.blender import runner
+from model_kit.blender.picture_files import write_exr
+
+given, out = runner.script_args()
+write_exr(Path(out), np.load(given)[::-1])
+runner.done()
+"""
+
+
+def test_a_written_picture_reads_back_the_same(tmp_path):
+    """Every half-float value of a picture that is not square comes back as it was given."""
+    pic = np.random.default_rng(3).uniform(-14, 9, (9, 20, 3))
+    pic = np.exp2(pic).astype(np.float16).astype(np.float32)
+    np.save(tmp_path / "given.npy", pic)
+    script = tmp_path / "write.py"
+    script.write_text(WRITE_SCRIPT)
+    result = runner.run_blender(script, [str(tmp_path / "given.npy"), str(tmp_path / "out.exr")],
+                                timeout=HANG)
+    assert result.ok, result.log[-2000:]
+    assert np.array_equal(read_shipped(tmp_path / "out.exr"), pic)
 
 
 CAMERA_SCRIPT = '''
@@ -238,8 +278,43 @@ def test_a_point_inside_a_part_stops_the_bake(world):
         bake.run_bake(bake.plan_bake(bar / "scene", path), replace=False, timeout=HANG)
     assert "reflection point 'buried'" in str(err.value)
     assert "'block/body'" in str(err.value)
-    assert not (bar / "scene" / "bake").exists()
-    assert not (bar / "scene" / "bake.partial").exists()
+    assert not list((bar / "scene").glob("bake*"))
+
+
+SPLIT = """
+import json
+import bpy
+from model_kit.blender import runner
+from model_kit.blender.bake_reflect import inside
+
+def mesh(name, corners, faces):
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(corners, [], faces)
+    ob = bpy.data.objects.new(name, me)
+    bpy.context.scene.collection.objects.link(ob)
+    return ob
+
+box = [(x, y, z) for x in (-0.1, 0.1) for y in (-0.1, 0.1) for z in (-0.1, 0.1)]
+faces = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+off = [tuple(c + 1e-5 for c in box[i]) for i in faces[0]]  # one face with corners of its own
+small = mesh("chair/box", box + off, [(8, 9, 10, 11), *faces[1:]])
+sheet = [(-1.5, -1.5, -1), (1.5, -1.5, -1), (1.5, 1.5, -1)]
+near, other = (mesh(name, sheet, [(0, 1, 2)]) for name in ("chair/sheet", "rug/sheet"))
+bpy.context.view_layer.update()
+print("INSIDE " + json.dumps([inside((0, 0, 0), [small, ob]) for ob in (near, other)]), flush=True)
+runner.done()
+"""
+
+
+def test_a_split_corner_is_joined_by_the_size_of_the_whole_placement(tmp_path):
+    """The checks join a part's corners within a share of its whole piece's size. A small box of a 4 m
+    piece is closed for them, so it is for the bake; the same box in a piece of its own is torn."""
+    script = tmp_path / "split.py"
+    script.write_text(SPLIT)
+    result = runner.run_blender(script, [], timeout=HANG)
+    assert result.ok, result.log[-2000:]
+    (line,) = [ln.split("INSIDE ")[1] for ln in result.log.splitlines() if "INSIDE " in ln]
+    assert json.loads(line) == ["chair/box", None]
 
 
 def test_a_point_under_an_open_sheet_does_not_stop_the_bake(world):

@@ -325,3 +325,62 @@ def test_a_blind_check_stops_the_run():
 
     with pytest.raises(BlindCheck, match="no-fallback"):
         run_gate([Blind()], scene(), None)
+
+
+# --- the same fault written other ways ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("source, found", [
+    ('p = pack["mounts"].get(k, (0, 0, 0))', "get-default mounts"),
+    ("p = load_mounts().get(k, (0, 0, 0))", "get-default load_mounts"),
+    ("p = (mounts or {}).get(k)", "get-no-default mounts"),
+    ("p = mounts[k] if k in mounts.keys() else 0", "conditional-index mounts"),
+    ("p = 0 if k not in mounts else mounts[k]", "conditional-index mounts"),
+    ("if k in mounts:\n    p = mounts[k]\nelse:\n    p = 0", "conditional-set mounts"),
+    ("if k not in mounts:\n    p = 0\nelse:\n    p = mounts[k]", "conditional-set mounts"),
+    ("try:\n    p = mounts[k]\nexcept KeyError:\n    p = 0", "caught-miss mounts"),
+    (("def f():\n    try:\n        return mounts[k]\n    except (KeyError, TypeError):\n"
+     "        return None"), "caught-miss mounts"),
+    ("try:\n    work()\nexcept Exception: ...", "except-pass"),
+])
+def test_a_fallback_written_another_way_is_found(source, found):
+    assert list(_scan_source("f.py", source)) == [f"f.py {found}"]
+
+
+def test_a_miss_that_is_told_and_still_replaced_is_found():
+    source = ("def f():\n    try:\n        return mounts['x']\n    except KeyError as e:\n"
+              "        print(e)\n        return {}\n")
+    for value in ("0.5", "(0, 0, 0)", "ORIGIN"):
+        assert items(source.format(value)) == ["build.py caught-miss mounts"]
+
+
+@pytest.mark.parametrize("handler", ["except Exception:", "except BaseException:", "except:"])
+def test_a_broad_except_that_makes_up_a_point_is_found(handler):
+    source = f"try:\n    p = mounts['x']\n{handler}\n    p = 0\n"
+    assert items(source) == ["build.py caught-miss mounts"]
+
+
+@pytest.mark.parametrize("source", [
+    'c = PARTS["clamp"].get("colour", GREY)',
+    'c = bpy.data.objects["seat"].get("bevel")',
+    'c = clamp(v, 0, 1).get("a")',
+    "try:\n    p = mounts['x']\nexcept KeyError:\n    msg = 'no x'\n    sys.exit(msg)",
+    "try:\n    p = work()\nexcept Exception:\n    p = 0",
+    "def main():\n    try:\n        p = mounts['x']\n    except Exception as e:\n        print(e)\n        return 1"])
+def test_one_thing_with_a_watched_name_or_a_script_that_ends_is_no_fallback(source):
+    assert items(source) == []
+
+
+@pytest.mark.parametrize("source", [
+    'p = pack["colours"].get(k, 0)',
+    "p = load_colours().get(k, 0)",
+    "p = (colours or {}).get(k)",
+    "if k in mounts:\n    p = mounts[k]\nelse:\n    raise ValueError(k)",
+    "if k in mounts:\n    p = mounts[k]\nelse:\n    q = 0",
+    "if k in mounts:\n    p = mounts[other]\nelse:\n    p = 0",
+    "try:\n    p = mounts[k]\nexcept KeyError:\n    raise ValueError(k)",
+    "try:\n    p = colours[k]\nexcept KeyError:\n    p = 0",
+    "try:\n    p = mounts[k]\nexcept ValueError:\n    p = 0",
+])
+def test_a_near_neighbour_of_a_fallback_passes(source):
+    assert _scan_source("f.py", source) == {}

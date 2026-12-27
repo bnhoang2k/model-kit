@@ -50,6 +50,7 @@ import bmesh
 import bpy
 import numpy as np
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
 
 from model_kit.blender.axes import BLENDER_TO_GLTF
 from model_kit.blender.patterns import bake_pattern
@@ -88,6 +89,7 @@ from model_kit.core.manifest.records import (
     part_prop_problem,
 )
 from model_kit.core.targets import TIP_AXIS, seat_root
+from model_kit.core.tolerances import ROOT_SCALE, ROOT_TURN
 from model_kit.core.units import check_crease_deg
 from model_kit.core.writer import pack_text, write_pack
 
@@ -97,6 +99,7 @@ DRACO = {"export_draco_mesh_compression_enable": True,
          "export_draco_mesh_compression_level": 6}
 BEVEL = 0.035  # side-profile bevel of extrude_profile, in build units
 UV_LAYER = "UVMap"  # UV set 0: the layer glTF exports as TEXCOORD_0, in real metres
+SAME_POINT_OF_SIZE = 1e-6  # two profile points nearer than this share of its farthest are one: float32 noise
 FILL_GRID = (24, 12)  # rays across X and up Y that fill_fraction casts front to back
 DEFAULT_ROLE = "solid"
 _NAME = re.compile(r"[A-Za-z0-9_-]+")
@@ -471,13 +474,18 @@ def box_bm(x0, x1, y0, y1, z0, z1):
 
 
 def slab(name, x0, x1, y0, y1, z0, z1, mat, parent, r=0.0, crisp=False, props=None, seg=3):
-    """A box. r > 0 adds a Bevel modifier (soft); crisp boxes stay flat and sharp."""
+    """A box. r > 0 adds a Bevel modifier that wide (soft); crisp boxes stay flat and sharp. A
+    bevel that does not fit under half the thinnest side raises."""
+    side = min(x1 - x0, y1 - y0, z1 - z0)
+    if r > 0 and not crisp and not r < side / 2:
+        raise ManifestError(f"slab {name!r}: a bevel of {r:g} does not fit its thinnest side, "
+                            f"{side:g}: give r under {side / 2:g}")
     bm = box_bm(x0, x1, y0, y1, z0, z1)
     ob = mesh_obj(name, bm, mat, parent, smooth=not crisp,
                   props=dict({"shape": "box"}, **(props or {})))
     if r > 0 and not crisp:
         mod = ob.modifiers.new("bevel", "BEVEL")
-        mod.width = min(r, (x1 - x0) / 2 - 1e-3, (y1 - y0) / 2 - 1e-3, (z1 - z0) / 2 - 1e-3)
+        mod.width = r
         mod.segments = seg
         mod.limit_method = "ANGLE"
     return ob
@@ -485,7 +493,7 @@ def slab(name, x0, x1, y0, y1, z0, z1, mat, parent, r=0.0, crisp=False, props=No
 
 def rounded_profile(pts, segs=4):
     """pts: [(u, y, radius)] around a closed side profile. Returns 2D points with quadratic
-    rounded corners."""
+    rounded corners. Two corners that meet on one edge share the point where they meet."""
     out = []
     n = len(pts)
     for i, (u, y, r) in enumerate(pts):
@@ -499,7 +507,8 @@ def rounded_profile(pts, segs=4):
         for k in range(segs + 1):
             t = k / segs
             out.append(p0 * (1 - t) ** 2 + P * 2 * (1 - t) * t + p1 * t * t)
-    return out
+    size = max(abs(v) for u, y, _ in pts for v in (u, y))
+    return [p for i, p in enumerate(out) if (p - out[i - 1]).length > SAME_POINT_OF_SIZE * size]
 
 
 def uv_box(ob, units_per_metre: float) -> None:
@@ -589,7 +598,11 @@ def extrude_profile(name, pts, plane, lo, hi, mat, parent, props=None, uv=None, 
 
 
 def lathe_into(bm, pts, x=0.0, z=0.0, segs=32, y0=0.0):
-    """[(radius, y)] bottom to top, spun about glTF Y at (x, z), added to bm."""
+    """[(radius, y)] bottom to top, spun about glTF Y at (x, z), added to bm. Fewer than
+    3 segments enclose nothing, so they raise. A ring of radius 0 is `segs` points at one place;
+    `remove_doubles` welds them."""
+    if segs < 3:
+        raise ManifestError(f"a lathe needs 3 segments or more, got {segs}")
     rings = []
     for (r, y) in pts:
         rings.append([bm.verts.new(B(x + r * math.cos(2 * math.pi * k / segs), y0 + y,
@@ -597,10 +610,7 @@ def lathe_into(bm, pts, x=0.0, z=0.0, segs=32, y0=0.0):
                       for k in range(segs)])
     for a, b in pairwise(rings):
         for k in range(segs):
-            try:
-                bm.faces.new((a[k], a[(k + 1) % segs], b[(k + 1) % segs], b[k]))
-            except ValueError:  # a ring of radius 0 makes repeat faces; remove_doubles welds it
-                pass
+            bm.faces.new((a[k], a[(k + 1) % segs], b[(k + 1) % segs], b[k]))
     bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
 
 
@@ -641,18 +651,6 @@ def flare_pts(r0, h0, rp, y1, R=0.1):
         out.append((rp + R + math.cos(a) * R, h0 + R + math.sin(a) * R))
     out += [(rp, y1), (0, y1)]
     return out
-
-
-def add_face(bm, pts, hint):
-    """A face from glTF points, wound so its normal points along hint (open shells need
-    explicit winding)."""
-    n = Vector((0, 0, 0))
-    for i in range(len(pts)):
-        a, b = Vector(pts[i]), Vector(pts[(i + 1) % len(pts)])
-        n += Vector(((a.y - b.y) * (a.z + b.z), (a.z - b.z) * (a.x + b.x),
-                     (a.x - b.x) * (a.y + b.y)))
-    order = list(pts) if n.dot(Vector(hint)) >= 0 else list(reversed(pts))
-    return bm.faces.new([bm.verts.new(B(*p)) for p in order])
 
 
 # --- export and the axis self-test ---------------------------------------------------------
@@ -761,16 +759,44 @@ def tris_of(ob):
     return sum(len(p.vertices) - 2 for p in ob.data.polygons)
 
 
+def _placed_points(mesh, matrix) -> np.ndarray:
+    """Every vertex of `mesh` carried by `matrix`, in glTF axes, (N, 3). The same numbers as
+    `G3(matrix @ v.co)` gives for each: Blender multiplies in single precision, adds in double and
+    keeps the sum in single, so this does too."""
+    co = np.empty(3 * len(mesh.vertices), dtype=np.float32)
+    mesh.vertices.foreach_get("co", co)
+    m = np.array(matrix, dtype=np.float32)
+    terms = co.reshape(-1, 1, 3) * m[None, :3, :3]
+    total = np.zeros((len(terms), 3))
+    for k in range(3):
+        total += terms[:, :, k]
+    placed = (total + m[:3, 3]).astype(np.float32).astype(float)
+    return np.stack([placed[:, 0], placed[:, 2], -placed[:, 1]], axis=1)
+
+
 def r4(v):
     return round(v + 0.0, 4)
 
 
+def _slots(ob) -> list:
+    """The materials the exporter gives the object, slot by slot: a slot may hold the object's own in
+    place of its mesh's."""
+    return [slot.material for slot in ob.material_slots]
+
+
 def fill_fraction(root, lo, hi):
     """The fraction of a 24 x 12 grid of rays, front (+Z) to back over the piece's X-Y bounds,
-    that hit the piece."""
-    scene = bpy.context.scene
+    that hit the piece. Nothing else in the scene is read, so its place there makes no difference."""
     dg = bpy.context.evaluated_depsgraph_get()
-    mine = {ch.name for ch in root.children_recursive}
+    trees = []
+    for ob in root.children_recursive:
+        if ob.type != "MESH":
+            continue
+        shown = ob.evaluated_get(dg)
+        mesh = shown.to_mesh()
+        trees.append(BVHTree.FromPolygons([ob.matrix_world @ v.co for v in mesh.vertices],
+                                          [tuple(p.vertices) for p in mesh.polygons]))
+        shown.to_mesh_clear()
     nx, ny = FILL_GRID
     depth = hi[2] - lo[2] + 2.0
     direction = (root.matrix_world.to_3x3() @ Vector(B(0, 0, -1))).normalized()
@@ -780,8 +806,7 @@ def fill_fraction(root, lo, hi):
         for j in range(ny):
             Y = lo[1] + (j + 0.5) / ny * (hi[1] - lo[1])
             origin = root.matrix_world @ Vector(B(X, Y, hi[2] + 1.0))
-            ok, _loc, _n, _i, ob, _m = scene.ray_cast(dg, origin, direction, distance=depth)
-            if ok and ob is not None and ob.name in mine:
+            if any(tree.ray_cast(origin, direction, depth)[0] is not None for tree in trees):
                 hits += 1
     return hits / float(nx * ny)
 
@@ -838,6 +863,21 @@ class _Entry:
         """Append `record` to the piece's tuple field `name`, and return it."""
         self.piece = replace(self.piece, **{name: (*getattr(self.piece, name), record)})
         return record
+
+
+def _check_root(pack: str, piece: str, root: bpy.types.Object, *, laid_out: bool) -> None:
+    """Raise when a piece's root is scaled, or turned in a pack that is laid out on its grid."""
+    _, turn, scale = root.matrix_world.decompose()
+    if max(abs(s - 1.0) for s in scale) > ROOT_SCALE:
+        raise ManifestError(f"pack {pack!r}: the root of {piece} is scaled by "
+                            f"{[round(s, 7) for s in scale]}; scale its parts, not the root")
+    if laid_out and max(abs(v) for v in (turn.x, turn.y, turn.z)) > ROOT_TURN:
+        raise ManifestError(f"pack {pack!r}: the root of {piece} is turned; turn its parts, not "
+                            "the root")
+
+
+PIECE_RECORDS = ("uses", "holds", "seats", "mounts", "connectors", "keep_off", "lights")
+"""The fields of a `Piece` that hold a build script's own records, one at a time."""
 
 
 class PackBuilder:
@@ -958,6 +998,15 @@ class PackBuilder:
         )
         return root
 
+    def add_record(self, root, name: str, record):
+        """Append a finished record to the piece's field `name`, one of `PIECE_RECORDS`: what a
+        maker that builds an authored piece uses. A build script calls `use`, `hold` and the
+        others, which make the record."""
+        if name not in PIECE_RECORDS:
+            raise ManifestError(f"pack {self.name!r}: {name!r} is no list of records of a piece; "
+                                f"they are {list(PIECE_RECORDS)}")
+        return self._entry(root).add(name, record)
+
     def stand(self, root, loc, facing):
         """A stand point (glTF loc, compass facing), measured into `measured.stands`."""
         return empty("Stand", root, loc, {"kind": "stand"}, facing, "SINGLE_ARROW")
@@ -1044,6 +1093,10 @@ class PackBuilder:
         right after the modifiers are applied and before anything is measured or written: it is
         the place for work that `_apply_and_shade` would undo, such as custom normals.
 
+        A piece's root may be scaled in no pack, and turned only in one with no `spacing` (where it
+        may stand as a layout places it): the parts are measured in the root's own frame, so the
+        pack would not show it.
+
         Before `gate(pack)` runs, the records pass the loader's own check (`writer.pack_text`)
         and the layout is checked (unless `spacing` is None): `spacing` must keep neighbouring
         pieces apart. The gate runs before any file is written; a gate that raises stops the
@@ -1056,6 +1109,9 @@ class PackBuilder:
                 f"pack {self.name!r}: order {list(order)} must name each registered piece once; "
                 f"registered: {sorted(self._entries)}")
         bits = position_bits(glb_options)  # a bad option raises before the scene is changed
+        bpy.context.view_layer.update()  # a root moved in code has a stale matrix until then
+        for name in order:
+            _check_root(self.name, name, self._entries[name].root, laid_out=self.spacing is not None)
         scene = bpy.context.scene
         _apply_and_shade(scene, self.crease_deg)
         if before_export is not None:
@@ -1119,7 +1175,7 @@ class PackBuilder:
         part whose first UV layer is not `UVMap`."""
         names: list[str] = []
         faced = {p.material_index for p in ob.data.polygons}
-        for i, m in enumerate(ob.data.materials):
+        for i, m in enumerate(_slots(ob)):
             used = m.get("material") if m and i in faced else None
             if used is None:
                 continue
@@ -1190,15 +1246,14 @@ class PackBuilder:
         by_part = dict(zip((p.name for p in parts), meshes, strict=True))
         for ob in meshes:
             tris += tris_of(ob)
-            for m in ob.data.materials:
+            for m in _slots(ob):
                 if m and m.name not in slot_names:
                     slot_names.append(m.name)
-            mw = inv @ ob.matrix_world
-            for v in ob.data.vertices:
-                g = G3(mw @ v.co)
-                for a in range(3):
-                    lo[a], hi[a] = min(lo[a], g[a]), max(hi[a], g[a])
-                tip = max(tip, float(np.dot(g, TIP_AXIS)))
+            points = _placed_points(ob.data, inv @ ob.matrix_world)
+            if len(points):
+                lo = np.minimum(lo, points.min(axis=0)).tolist()
+                hi = np.maximum(hi, points.max(axis=0)).tolist()
+                tip = max(tip, float((points @ TIP_AXIS).max()))
         measured = {
             "kind": meta["kind"], "zones": meta["zones"], "snap": meta["snap"],
             "foot": {"w": r4(hi[0] - lo[0]), "d": r4(hi[2] - lo[2])},
@@ -1348,7 +1403,7 @@ _ATTR_READ = {
     "FLOAT_VECTOR": ("vector", 3, np.float32), "FLOAT2": ("vector", 2, np.float32),
     "FLOAT_COLOR": ("color", 4, np.float32), "BYTE_COLOR": ("color", 4, np.float32),
     "QUATERNION": ("value", 4, np.float32), "FLOAT4X4": ("value", 16, np.float32),
-    "INT32_2D": ("value", 2, np.int32),
+    "INT32_2D": ("value", 2, np.int32), "INT16_2D": ("value", 2, np.int32),  # custom normals
 }
 
 

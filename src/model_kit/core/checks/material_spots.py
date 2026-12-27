@@ -14,7 +14,6 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
-from typing import Any
 
 from model_kit.core.glb import GlbMaterial
 from model_kit.core.manifest import Material
@@ -37,10 +36,23 @@ class Spot:
     carried: tuple[GlbMaterial, ...]
 
 
-def material_spots(ctx: SceneCtx, name: str) -> tuple[list[Spot], list[Unmeasured]]:
-    """Every material a part names that a file's table can be read for, and a coverage line for
-    each file that has no table."""
-    found: list[Spot] = []
+@dataclasses.dataclass(frozen=True)
+class Node:
+    """One part's node in one file: the materials the pack says it is made of (`names`, which may be
+    none) and what the file's primitives carry."""
+
+    file: str  # "pack" or "bake"
+    pack: str
+    node: str  # the file's node key
+    where: str
+    names: tuple[str, ...]
+    entries: tuple[GlbMaterial | None, ...]
+
+
+def material_nodes(ctx: SceneCtx, name: str) -> tuple[list[Node], list[Unmeasured]]:
+    """Every part of a pack with materials in each file's table that can be read, and a coverage line
+    for each file that has no table."""
+    found: list[Node] = []
     notes: list[Unmeasured] = []
     for pack in ctx.packs.values():
         if not pack.materials:
@@ -53,31 +65,33 @@ def material_spots(ctx: SceneCtx, name: str) -> tuple[list[Spot], list[Unmeasure
         for piece_name, piece in pack.pieces.items():
             for part in piece.parts:
                 node = f"{piece_name}/{part.name}"
-                where = part_key(pack.name, piece_name, part.name)
-                found += _read(table, "pack", pack.name, node, where, pack.materials, part.materials)
-    spots_baked, baked_notes = _baked(ctx, name)
-    return found + spots_baked, notes + baked_notes
+                found.append(Node("pack", pack.name, node, part_key(pack.name, piece_name, part.name),
+                                  tuple(part.materials), tuple(table.get(node, ()))))
+    baked, baked_notes = _baked(ctx, name)
+    return found + baked, notes + baked_notes
 
 
-def _read(table: Any, file: str, pack: str, node: str, where: str, records: Any,
-          names: Collection[str]) -> list[Spot]:
-    entries = tuple(table.get(node, ()))
-    return [Spot(file, pack, node, where, name, records[name], entries,
-                 tuple(m for m in entries if m is not None and m.key == name))
-            for name in names]
+def material_spots(ctx: SceneCtx, name: str) -> tuple[list[Spot], list[Unmeasured]]:
+    """Every material a part names in each file (`material_nodes`), and the same coverage lines."""
+    nodes, notes = material_nodes(ctx, name)
+    return [Spot(n.file, n.pack, n.node, n.where, one, ctx.packs[n.pack].materials[one], n.entries,
+                 tuple(m for m in n.entries if m is not None and m.key == one))
+            for n in nodes for one in n.names], notes
 
 
-def _baked(ctx: SceneCtx, name: str) -> tuple[list[Spot], list[Unmeasured]]:
-    """The spots of the baked layout file. A placement is read as the piece its layout names; one
-    id that two layouts give to different pieces is not read."""
+def _baked(ctx: SceneCtx, name: str) -> tuple[list[Node], list[Unmeasured]]:
+    """The nodes of the baked layout file. A placement is read as the piece the baked layout names. A
+    bake that records no layout of the scene is read by every layout, and one id that two of them
+    give to different pieces is then not read."""
     bake = ctx.bake
     if bake is None:
         return [], []
+    baked = ctx.layouts.get(bake.layout)
     who: dict[str, set[tuple[str, str]]] = {}
-    for layout in ctx.layouts.values():
+    for layout in ctx.layouts.values() if baked is None else [baked]:
         for pid, placed in layout.placements.items():
             who.setdefault(pid, set()).add((placed.pack, placed.piece))
-    spots: list[Spot] = []
+    found: list[Node] = []
     notes: list[Unmeasured] = []
 
     def made_of_materials(pack_name: str, piece_name: str) -> bool:
@@ -93,7 +107,7 @@ def _baked(ctx: SceneCtx, name: str) -> tuple[list[Spot], list[Unmeasured]]:
         return [], notes
     for pid in sorted(who):
         if not any(node.startswith(f"{pid}/") for node in bake.materials):
-            continue  # a placement of another layout, or one the bake does not hold
+            continue  # left live, or lost: `bake-files` says which
         if len(who[pid]) > 1:
             if any(made_of_materials(*one) for one in who[pid]):
                 notes.append(Unmeasured(f"{name}: skipped (placement {pid!r} names different "
@@ -105,12 +119,12 @@ def _baked(ctx: SceneCtx, name: str) -> tuple[list[Spot], list[Unmeasured]]:
         pack = ctx.packs[pack_name]
         for part in pack.pieces[piece_name].parts:
             node = f"{pid}/{part.name}"
-            spots += _read(bake.materials, "bake", pack_name, node, f"bake {node}", pack.materials,
-                           part.materials)
-    return spots, notes
+            found.append(Node("bake", pack_name, node, f"bake {node}", tuple(part.materials),
+                              tuple(bake.materials.get(node, ()))))
+    return found, notes
 
 
-def put_entries(ctx: SceneCtx, spot: Spot, entries: Collection[GlbMaterial | None]) -> SceneCtx:
+def put_entries(ctx: SceneCtx, spot: Spot | Node, entries: Collection[GlbMaterial | None]) -> SceneCtx:
     """The scene with `spot`'s node holding `entries`; every other table is the scene's own."""
     if spot.file == "bake":
         table = {**ctx.bake.materials, spot.node: tuple(entries)}

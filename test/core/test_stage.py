@@ -31,7 +31,7 @@ def stage_data() -> dict:
         "lights": {
             "sun": {"kind": "sun", "position": [0, 5, 0], "direction": [0, -1, 0],
                     "layer": "window"},
-            "bulb": {"kind": "point", "position": [1, 1, 0], "radius_m": 0.05,
+            "bulb": {"kind": "point", "position": [1, 1, 0], "radius": 0.05,
                      "layer": "lamp"},
         },
         "cameras": {"main": {"position": [0, 1, 3], "target": [0, 1, 0], "fov_deg": 50,
@@ -113,6 +113,29 @@ def test_kind_specific_fields_refused_elsewhere(tmp_path):
         load_stage(write(tmp_path, data))
 
 
+def test_the_old_name_of_a_radius_is_refused_and_says_its_unit(tmp_path):
+    """`radius_m` said metres and held layout units. The number stays, the name goes."""
+    data = stage2()
+    data["lights"] = {**data["lights"], "bulb": {
+        "kind": "point", "position": [1, 1, 0], "radius_m": 0.05, "layer": "lamp"}}
+    refused(tmp_path, data, r"bulb.*radius_m.*`radius`.*layout's units")
+    area = V2["work_areas"]["talk"]
+    refused(tmp_path, stage2(work_areas={"talk": area | {"radius_m": 0.05}}),
+            r"talk.*radius_m.*`radius`.*layout's units")
+    # A sun takes no radius under either name, so it is not told to rename one.
+    data = stage2()
+    data["lights"] = {**data["lights"], "sun": {**data["lights"]["sun"], "radius_m": 0.05}}
+    with pytest.raises(ManifestError, match="radius_m") as err:
+        load_stage(write(tmp_path, data))
+    assert "`radius`" not in str(err.value)
+
+
+def test_a_work_area_keeps_its_radius(tmp_path):
+    area = V2["work_areas"]["talk"] | {"radius": 0.05}
+    assert load_stage(write(tmp_path, stage2(work_areas={"talk": area}))
+                      ).work_areas["talk"].radius_m == 0.05
+
+
 def test_repeated_live_id_named(tmp_path):
     with pytest.raises(ManifestError, match="'Lamp_1'"):
         load_stage(write(tmp_path, stage_data() | {"live": ["Lamp_1", "Lamp_1"]}))
@@ -134,6 +157,24 @@ def test_hemisphere_needs_sky_ground(tmp_path):
     data["lights"]["bulb"] = {"kind": "hemisphere", "position": [0, 3, 0], "layer": "lamp"}
     with pytest.raises(ManifestError, match="sky_ground"):
         load_stage(write(tmp_path, data))
+
+
+HALF = {"kind": "hemisphere", "position": [0, 3, 0], "sky_ground": "sky", "layer": "lamp"}
+
+
+def test_two_skies_on_one_layer_are_refused(tmp_path):
+    """The bake lights a layer with one sky at strength 1, so it would drop the second."""
+    data = stage_data()
+    data["lights"] |= {"dawn": HALF, "dusk": HALF}
+    with pytest.raises(ManifestError, match=r"dusk.*second 'sky'.*'lamp'.*'dawn'"):
+        load_stage(write(tmp_path, data))
+
+
+@pytest.mark.parametrize("other", [{"sky_ground": "ground"}, {"layer": "window"}])
+def test_a_sky_beside_a_ground_or_on_two_layers_loads(tmp_path, other):
+    data = stage_data()
+    data["lights"] |= {"dawn": HALF, "dusk": HALF | other}
+    assert {"dawn", "dusk"} <= set(load_stage(write(tmp_path, data)).lights)
 
 
 def test_spot_cone_is_a_half_angle_below_90(tmp_path):
@@ -229,14 +270,11 @@ def test_full_layers_round_trip(tmp_path):
     """An `indirect` stage names the layers whose direct light it bakes as well."""
     stage = load_stage(write(tmp_path, stage2(full_layers=["window"])))
     assert stage.full_layers == frozenset({"window"})
-    assert stage.bakes_direct("window") and not stage.bakes_direct("lamp")
     check_stage(stage, layouts("Box_1", "Lamp_1"))
 
 
-def test_full_layers_absent_is_empty_and_a_full_stage_bakes_every_layer_direct(tmp_path):
+def test_full_layers_absent_is_empty(tmp_path):
     assert load_stage(write(tmp_path, stage2())).full_layers == frozenset()
-    full = load_stage(write(tmp_path, stage2(mode="full")))
-    assert all(full.bakes_direct(layer) for layer in full.layers)
 
 
 @pytest.mark.parametrize(("changes", "match"), [

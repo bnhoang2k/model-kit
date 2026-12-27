@@ -13,35 +13,36 @@ import numpy as np
 
 from model_kit.core import edges
 from model_kit.core.errors import ManifestError
-from model_kit.core.geom import NO_DIRECTION
-from model_kit.core.grow.buds import MESH_V1, MESH_VERSION
+from model_kit.core.geom import NO_DIRECTION, face_normals
+from model_kit.core.grow.leaf import leaf_triangles
 from model_kit.core.grow.shape import (
     CONE_POINT_OF_RADIUS,
     DOME_POINT_OF_RADIUS,
     DOME_RINGS,
     FILLET_RADIUS_OF_TUBE_RADIUS,
     FLARE_HEIGHT_OF_RADIUS,
-    FLARE_MIN_GAP_OF_RADIUS,
     FLARE_RINGS,
     FLAT_EPS,
     LOBE_MAX_HALF_WIDTH_DEG,
     LOBE_OF_ROOT_RADIUS,
     LOBE_SPREAD,
-    MERGE_OFFSET_OF_RADIUS,
-    MERGE_RADIUS_STEP,
     PERP_EPS,
-    PETIOLE_FLAT_EPS,
     SEAT_T_EPS,
     SEGMENT_EPS,
     SIDE,
     UP,
     WELD_REACH,
 )
-from model_kit.core.grow.skeleton import DOME, Skeleton, arc_lengths, unit
+from model_kit.core.grow.skeleton import (
+    DOME,
+    MESH_VERSION,
+    RETIRED_MESH,
+    Skeleton,
+    arc_lengths,
+    unit,
+)
 from model_kit.core.sight import Sight
 from model_kit.core.units import Style
-
-EMPTY = np.zeros((0, 3, 3))
 
 
 def leaf_part_name(shade: str) -> str:
@@ -215,16 +216,13 @@ def _seated_points(pts: np.ndarray, seats) -> np.ndarray:
 
 
 def _merge_collinear(pts: np.ndarray, radii: np.ndarray, seated: np.ndarray,
-                     within: float | None = None) -> np.ndarray:
+                     within: float) -> np.ndarray:
     """Indexes of the points to keep, ascending. From a kept anchor, the run is extended while
-    every skipped point lies within MERGE_OFFSET_OF_RADIUS of its radius from the anchor-to-end
-    chord, its radius is within MERGE_RADIUS_STEP of the chord's, and none is seated. Measuring
-    from the anchor (not turn by turn) stops a gentle curve of many small turns from being flattened.
-    The first and last points stay. Fixed order, no random choice.
-
-    With `within` (the buds-v2 mesh: the piece's seen floor in the skeleton's units) both
-    tolerances are that one length instead of a share of the radius: a point goes when dropping it
-    moves the surface by less than the eye resolves."""
+    every skipped point lies within `within` of the anchor-to-end chord, its radius is within the
+    same length of the chord's, and none is seated. `within` is the piece's seen floor in the
+    skeleton's units: a point goes when dropping it moves the surface by less than the eye
+    resolves. Measuring from the anchor (not turn by turn) stops a gentle curve of many small turns
+    from being flattened. The first and last points stay. Fixed order, no random choice."""
     n = len(pts)
     kept = [0]
     a = 0
@@ -237,7 +235,7 @@ def _merge_collinear(pts: np.ndarray, radii: np.ndarray, seated: np.ndarray,
     return np.array(kept, dtype=int)
 
 
-def _spans(pts, radii, seated, a: int, e: int, within: float | None = None) -> bool:
+def _spans(pts, radii, seated, a: int, e: int, within: float) -> bool:
     """Whether the points strictly between a and e can all go."""
     mid = slice(a + 1, e)
     if seated[mid].any():
@@ -248,9 +246,7 @@ def _spans(pts, radii, seated, a: int, e: int, within: float | None = None) -> b
     off = np.sqrt(((pts[a] + f[:, None] * ab - pts[mid]) ** 2).sum(axis=1))
     r = radii[mid]
     step = np.abs(radii[a] + f * (radii[e] - radii[a]) - r)
-    if within is not None:
-        return bool((off <= within).all() and (step <= within).all())
-    return bool((off <= MERGE_OFFSET_OF_RADIUS * r).all() and (step <= MERGE_RADIUS_STEP * r).all())
+    return bool((off <= within).all() and (step <= within).all())
 
 
 def _fillet(d_in: np.ndarray, d_out: np.ndarray, node: np.ndarray, rho: float, tau: float,
@@ -580,20 +576,17 @@ def _lobes(sk: Skeleton, pts, radii, roots) -> list[Lobe]:
     return out
 
 
-def _with_flare_rings(pts, radii, lobes, steps: int = FLARE_RINGS, apart: float | None = None
+def _with_flare_rings(pts, radii, lobes, steps: int, apart: float
                       ) -> tuple[np.ndarray, np.ndarray]:
     """The polyline with rings added across each lobe's height (`steps` of them from its seat to
-    its top, FLARE_RINGS in buds-v1), so the flare has a profile even where the limb has few
-    points. A ring goes in unless it lies within FLARE_MIN_GAP_OF_RADIUS of the radius there of
-    another (in buds-v2, within `apart`, the length the eye resolves)."""
+    its top), so the flare has a profile even where the limb has few points. A ring goes in unless
+    it lies within `apart`, the length the eye resolves, of another."""
     cum = arc_lengths(pts)
     have = list(cum)
     for lobe in lobes:
         for j in range(steps + 1):
             s = lobe.seat_s + lobe.height * j / steps
-            gap = apart if apart is not None else (
-                FLARE_MIN_GAP_OF_RADIUS * float(np.interp(s, cum, radii)))
-            if 0.0 < s < cum[-1] and all(abs(s - h) > gap for h in have):
+            if 0.0 < s < cum[-1] and all(abs(s - h) > apart for h in have):
                 have.append(s)
     have.sort()
     arcs = np.array(have)
@@ -602,55 +595,6 @@ def _with_flare_rings(pts, radii, lobes, steps: int = FLARE_RINGS, apart: float 
 
 
 # ------------------------------------------------------------------------------------- leaves
-
-
-def leaf_triangles(node, base, mid, across, normal, length, *, outline, fold, blade_centre,
-                   petiole_tip, petiole_width, lite: bool) -> np.ndarray:
-    """Triangles of m leaves given as arrays (`node`, `base`, `mid`, `across`, `normal`: (m, 3);
-    `length`: (m,)) and the skeleton's mesh settings, blades first then petioles:
-    (m * per_leaf, 3, 3). `_leaf_batch` reads the arrays from a skeleton; the grower calls this
-    before its skeleton exists, to keep leaves out of the soil (`buds._leaves`)."""
-    node, base = np.asarray(node, dtype=float), np.asarray(base, dtype=float)
-    mid, across = np.asarray(mid, dtype=float), np.asarray(across, dtype=float)
-    normal = np.asarray(normal, dtype=float)
-    outline, blade_centre = np.asarray(outline, dtype=float), np.asarray(blade_centre, dtype=float)
-    k = len(outline)
-    length = np.asarray(length, dtype=float)[:, None]  # (m, 1)
-    x, y = outline[:, 0], outline[:, 1]
-    rim_local = np.stack([x, y, fold * np.abs(x)], axis=1)  # (k, 3): across, along, up
-    local = np.concatenate([rim_local, blade_centre[None]])  # centre last
-
-    def place(local_pts):
-        # (m, p, 3) = base + across * x L + mid * y L + normal * z L
-        return (
-            base[:, None, :]
-            + across[:, None, :] * local_pts[None, :, 0, None] * length[:, :, None]
-            + mid[:, None, :] * local_pts[None, :, 1, None] * length[:, :, None]
-            + normal[:, None, :] * local_pts[None, :, 2, None] * length[:, :, None]
-        )
-
-    verts = place(local)  # (m, k + 1, 3)
-    rim, centre = verts[:, :k], verts[:, k]
-    blade = np.stack(
-        [np.broadcast_to(centre[:, None], rim.shape), rim, np.roll(rim, -1, axis=1)], axis=2
-    )  # (m, k, 3, 3)
-    if lite:
-        return blade.reshape(-1, 3, 3)
-    a = node
-    b = base + mid * (petiole_tip * length)
-    d = b - a
-    side = np.cross(d, UP)
-    flat = np.sqrt((side * side).sum(axis=1)) > PETIOLE_FLAT_EPS
-    side_len = np.maximum(np.linalg.norm(side, axis=1), PETIOLE_FLAT_EPS)
-    side = np.where(flat[:, None], side / side_len[:, None], across)
-    side = side * petiole_width
-    q0, q1, q2, q3 = a - side, a + side, b + side, b - side
-    quad = np.stack([np.stack([q0, q1, q2], axis=1), np.stack([q0, q2, q3], axis=1)], axis=1)
-    # Face the same way as the blade.
-    face = np.cross(q1 - q0, q2 - q1)
-    flip = (face * normal).sum(axis=1) < 0.0
-    quad[flip] = quad[flip][:, :, ::-1]
-    return np.concatenate([blade, quad], axis=1).reshape(-1, 3, 3)
 
 
 def _leaf_batch(sk: Skeleton, idx: np.ndarray) -> np.ndarray:
@@ -826,15 +770,17 @@ def _limb_tris(sk: Skeleton, i: int, kids: list[int], sight: Sight | None) -> np
     if mesh is None:  # the original mesh: one tube, every point a ring
         return tube_tris(sk.limb_points(i), sk.limb_radii(i), int(sk.sides[sk.level[i]]),
                          int(sk.tip[i]))
-    if mesh == MESH_V1:
-        return _limb_tris_v1(sk, i, kids)
+    if mesh == RETIRED_MESH:
+        raise ManifestError(f"skeleton {sk.info.get('piece')!r}: the {RETIRED_MESH!r} mesh is gone. "
+                            f"Grow the tree again from its rules file, without 'tubes.sides': the "
+                            f"{MESH_VERSION!r} mesh takes its tube sides from the piece's view")
     if mesh == MESH_VERSION:
         return _limb_tris_v2(sk, i, kids, sight)
     raise ManifestError(f"skeleton {sk.info.get('piece')!r}: unknown mesh version {mesh!r}; this "
-                        f"kit meshes {MESH_V1!r}, {MESH_VERSION!r} and the original mesh")
+                        f"kit meshes {MESH_VERSION!r} and the original mesh")
 
 
-def _merged(sk: Skeleton, i: int, kids: list[int], within: float | None
+def _merged(sk: Skeleton, i: int, kids: list[int], within: float
             ) -> tuple[np.ndarray, np.ndarray]:
     """Limb i's points and radii with the collinear points that seat nothing merged away."""
     pts, radii = sk.limb_points(i), sk.limb_radii(i)
@@ -843,20 +789,10 @@ def _merged(sk: Skeleton, i: int, kids: list[int], within: float | None
     return pts[keep], radii[keep]
 
 
-def _limb_tris_v1(sk: Skeleton, i: int, kids: list[int]) -> np.ndarray:
-    """Buds-v1: collinear points that seat nothing are merged (by a share of the radius), each
-    buried child (a root) pulls a lobe out of this limb's lowest rings, and the sides are
-    `Skeleton.sides`."""
-    pts, radii = _merged(sk, i, kids, None)
-    lobes = _lobes(sk, pts, radii, [c for c in kids if sk.buried[c]])
-    if lobes:
-        pts, radii = _with_flare_rings(pts, radii, lobes)
-    return tube_tris(pts, radii, int(sk.sides[sk.level[i]]), int(sk.tip[i]), lobes)
-
-
 def _limb_tris_v2(sk: Skeleton, i: int, kids: list[int], sight: Sight | None) -> np.ndarray:
-    """Buds-v2: the same tube, but every length that sets how finely it is cut is what the eye
-    resolves (`sight.gap`): collinear points go when dropping them moves the wall by less, a kink
+    """Buds-v2: each buried child (a root) pulls a lobe out of this limb's lowest rings, and every
+    length that sets how finely the tube is cut is what the eye resolves (`sight.gap`): collinear
+    points that seat nothing go when dropping them moves the wall by less, a kink
     that would show is rounded where its bands leave room for an arc wider than the tube, and kept
     as the skeleton's sharp crease where they do not (`_round_bends`), the corners per ring are
     the fewest whose gap to the curve is under it (`edges.segments_for`, or `_lobed_rings` where
@@ -893,13 +829,12 @@ def part_names(sk: Skeleton) -> list[str]:
 def grown_parts(sk: Skeleton, sight: Sight | None) -> dict[str, np.ndarray]:
     """One part per level name and then per leaf shade; a level or shade with nothing is left out.
 
-    A skeleton whose `info["mesh"]` is "buds-v2" (the bud grower's, from a rules file without
-    `tubes.sides`) takes its tube sides and its axis rings from `sight`, the piece's seen floor
+    A skeleton whose `info["mesh"]` is "buds-v2" (the bud grower's) takes its tube sides and its axis rings from `sight`, the piece's seen floor
     and the style's crease angle: a tube has the fewest segments whose gap to the curve the eye
     cannot see (`edges.segments_for`), and never fewer than make it round (`round_sides`). It
-    needs a `sight`; a missing one raises. A "buds-v1" skeleton (a rules file with `tubes.sides`)
-    gets the lobed root flare and the collinear point merge, with `Skeleton.sides`. Every other
-    skeleton keeps the original mesh exactly. Neither older mesh reads `sight`."""
+    needs a `sight`; a missing one raises. A skeleton that names no mesh keeps the original
+    mesh exactly, with `Skeleton.sides`, and reads no `sight`. A "buds-v1" skeleton is refused:
+    that mesh is gone."""
     parts: dict[str, np.ndarray] = {}
     kids = _children(sk)
     for li, name in enumerate(sk.level_names):
@@ -949,7 +884,7 @@ def crown_normals(leaf_parts: dict[str, np.ndarray], lean: LeafLean) -> dict[str
     c = lean.toward_out
     out = {}
     for name, tris in leaf_parts.items():
-        face = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+        face = face_normals(tris)
         face = _unit_rows(face)
         radial = _unit_rows(tris - centre)  # (N, 3, 3)
         out[name] = _unit_rows(c * radial + (1.0 - c) * face[:, None, :])

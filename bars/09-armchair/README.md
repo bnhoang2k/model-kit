@@ -60,8 +60,8 @@ walks round the chair.
 - `scene/`: the saved scene the gate reads, with its bake in `scene/bake/`. It does not ship in
   the wheel. The `.png` copy of the picture in `scene/bake/` is ignored by git; `model-kit
   bake-web bars/09-armchair/scene` writes it again.
-- `sheet.png`: `Armchair` beside the lamp bar at one scale. It draws each material's base colour and
-  not its pattern. `Oak`'s base is white, so the legs look light grey there; the bake shows the oak.
+- `sheet.png`: `Armchair` beside the lamp bar at one scale. It draws each material in its mean
+  colour and not its pattern; the bake shows the weave and the grain.
 
 ## Parts
 

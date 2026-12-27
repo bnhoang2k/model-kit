@@ -11,7 +11,25 @@ from model_kit.core.grow.rules import KIT_RULES, GrowthRules, RuleReader, load_r
 
 TINY = Path(__file__).parent / "fixtures" / "tiny.rules.json"
 TINY_BUDS = Path(__file__).parent / "fixtures" / "tiny-buds.rules.json"
-TUBE_SIDES_ROWS = ("tubes.sides", "lite.tree-line")
+
+
+@pytest.mark.parametrize("key", ["tubes.sides", "lite.tube_sides"])
+def test_a_tube_sides_param_is_refused_by_name(tmp_path, key):
+    """The mesh that read them is gone: a tree's tube sides come from the piece's view."""
+    data = buds_data()
+    data["params"][key] = {"value": [12, 9, 7, 5, 4], "rows": ["internode.length"], "tag": "budget"}
+    with pytest.raises(ManifestError, match=rf"'{key}'.*buds-v1.*gone.*view"):
+        load_buds(tmp_path, data)
+
+
+@pytest.mark.parametrize("row", ["tubes.sides", "lite.tree-line"])
+def test_a_tube_sides_row_is_refused_even_as_a_note(tmp_path, row):
+    data = buds_data()
+    data["rows"].append({"id": row, "level": row.split(".")[0], "rule": "tube sides per level",
+                         "value": "12, 9, 7, 5, 4", "source": "a test"})
+    data["notes"] = [*data["notes"], row]
+    with pytest.raises(ManifestError, match=rf"'{row}'.*buds-v1.*gone"):
+        load_buds(tmp_path, data)
 
 
 def tiny_data() -> dict:
@@ -40,9 +58,7 @@ def test_loads_tiny():
     r = RuleReader(rules)
     assert r.num("crown.base_of_height") == 0.42
     assert r.range("trunk.height_m") == (1.6, 2.4)
-    assert r.int_range("branch.angle_deg") == (35, 55)
     assert r.choices("branch.count_choices") == (3.0, 4.0, 5.0)
-    assert r.int_choices("branch.count_choices") == (3, 4, 5)
     assert r.int("branch.tiers") == 2
     assert r.names("leaf.kinds") == ("oval", "lobed")
     pts = r.points("leaf.outline")
@@ -189,23 +205,15 @@ def test_reader_wrong_kind_raises():
         r.points("trunk.height_m")
 
 
-def test_int_rejects_fraction(tmp_path):
+def test_int_rejects_fraction():
     r = reader()
     with pytest.raises(ManifestError, match="crown.base_of_height"):
         r.int("crown.base_of_height")
-    with pytest.raises(ManifestError, match="trunk.height_m"):
-        r.int_range("trunk.height_m")
-    data = tiny_data()
-    data["params"]["branch.count_choices"]["value"] = [3, 4.5]
-    with pytest.raises(ManifestError, match="branch.count_choices"):
-        RuleReader(load_rules(write(tmp_path, data))).int_choices("branch.count_choices")
 
 
-def test_int_returns_python_ints():
+def test_int_returns_a_python_int():
     r = reader()
     assert type(r.int("branch.tiers")) is int
-    assert all(type(v) is int for v in r.int_choices("branch.count_choices"))
-    assert all(type(v) is int for v in r.int_range("branch.angle_deg"))
 
 
 def test_range_must_not_run_backwards(tmp_path):
@@ -215,10 +223,10 @@ def test_range_must_not_run_backwards(tmp_path):
         RuleReader(load_rules(write(tmp_path, data))).range("trunk.height_m")
 
 
-def test_metres_converts():
+def test_the_reader_remembers_the_keys_it_read():
     r = reader()
-    assert r.metres("trunk.girth_m", 0.5) == 0.11
-    assert r.metres_range("trunk.height_m", 0.5) == (0.8, 1.2)
+    assert r.num("trunk.girth_m") == 0.22
+    assert r.range("trunk.height_m") == (1.6, 2.4)
     assert r.read == frozenset({"trunk.girth_m", "trunk.height_m"})
 
 
@@ -315,10 +323,11 @@ def test_fit_names_existing_ranges_and_seeds_1_to_4(tmp_path):
     data["params"]["apical.control"]["fit"]["ranges"] = ["spread_of_height", "lai"]
     with pytest.raises(ManifestError, match=r"fit\.ranges\[1\].*'lai'"):
         load_buds(tmp_path, data)
-    data = buds_data()
-    data["params"]["apical.control"]["fit"]["seeds"] = [1, 2]
-    with pytest.raises(ManifestError, match=r"fit\.seeds.*1, 2, 3, 4"):
-        load_buds(tmp_path, data)
+    for seeds in ([1, 2], [1.5, 2, 3, 4.9]):
+        data = buds_data()
+        data["params"]["apical.control"]["fit"]["seeds"] = seeds
+        with pytest.raises(ManifestError, match=rf"fit\.seeds.*1, 2, 3, 4.*got.*{seeds[0]}"):
+            load_buds(tmp_path, data)
     data = buds_data()
     del data["params"]["apical.control"]["fit"]
     with pytest.raises(ManifestError, match=r"params\.apical\.control.*fit"):
@@ -481,34 +490,3 @@ def test_kit_leaf_season_is_a_model_not_a_fact():
     assert rules.params["leaves.on_current_year"].tag == "model"
 
 
-def test_a_species_file_with_lite_tube_sides_but_no_tube_sides_fails_the_load(tmp_path):
-    """No `tubes.sides` makes a buds-v2 file, whose sides come from the view. A stranded
-    `lite.tube_sides` param would be a v1 key nobody reads."""
-    data = buds_data()
-    del data["params"]["tubes.sides"]
-    with pytest.raises(ManifestError, match=r"lite\.tube_sides.*buds-v2"):
-        load_buds(tmp_path, data)
-
-
-@pytest.mark.parametrize("row", ["tubes.sides", "lite.tree-line"])
-def test_a_tube_sides_row_in_a_buds_v2_file_fails_the_load(tmp_path, row):
-    """A buds-v2 file (no `tubes.sides` param) may not keep the v1 sides rows, even as notes."""
-    data = buds_data()
-    for key in ("tubes.sides", "lite.tube_sides"):
-        del data["params"][key]
-    data["rows"] = [r for r in data["rows"] if r["id"] not in TUBE_SIDES_ROWS or r["id"] == row]
-    data["notes"] = [*data["notes"], row]
-    with pytest.raises(ManifestError, match=rf"{row}.*buds-v2"):
-        load_buds(tmp_path, data)
-
-
-def test_a_buds_v2_file_without_the_sides_rows_loads(tmp_path):
-    data = buds_data()
-    for key in ("tubes.sides", "lite.tube_sides"):
-        del data["params"][key]
-    data["rows"] = [r for r in data["rows"] if r["id"] not in ("tubes.sides", "lite.tree-line")]
-    load_buds(tmp_path, data)
-
-
-def test_a_buds_v1_file_with_both_sides_params_still_loads(tmp_path):
-    load_buds(tmp_path, buds_data())

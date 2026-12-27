@@ -12,8 +12,21 @@ on the mirrored clip. The rig's mirror pairs give the swap (`solve.other_side`: 
   `Unmeasured` (a `both` hold needs none). A `both` hold maps to itself: the same hold, with the
   swapped
   `who`. Item `<mirrored> mirror-of <source> holds[<i>]`.
-- **Targets.** Source target `j` maps to a mirrored target at the same key on the mirrored
-  chain. Item `<mirrored> mirror-of <source> targets[<j>]`.
+- **Targets.** Source target `j` maps to a mirrored target at the same key, on the mirrored chain and
+  with the mirrored `tool`, that aims at the mirrored place. The mirrored tool is a prop that the
+  mirrored clip carries on the mirrored bone, whatever its id, so each hand may have its own (a stick
+  per hand); where that bone carries the source tool's piece too, it is that one. A target aims at its ref's point plus
+  its offset, read in the piece's own frame. The mirrored one is on the same placement and lies
+  within the piece's contact length of the source's aim reflected through the use station's centre
+  plane (the station of the hold or the seat; for a mount or a use, the piece's only one). A `both`
+  hold, a seat, a mount and a use name no side, so each is also its own mirror, as in the hold rule:
+  the same one with the offset reflected is right too (a lever that stands to one side is worked by
+  either hand). So where a piece has a pair of them (the two seats of a bench), an arm that should aim
+  at the other one and aims at the same one is not found. A target
+  on `rig:<bone>` maps to the mirrored bone. Item `<mirrored> mirror-of <source> targets[<j>]`. Its aim
+  is `Unmeasured` where no mirror can be read: a piece with no `view` (it has no contact length) or
+  with several stations and none named, a carried prop, and a bone with an offset, whose frame the
+  rig's mirror map does not give. The key, the chain, the tool and the ref's piece are still judged.
 
 A scene with a rigged clip, rigs that all have a mirror map and no clip that mirrors another prints
 one not-applicable line, so a body with a mirror map and no
@@ -27,8 +40,11 @@ unit per item, built from the clips alone (never from which hold or target the c
 each drops one swap on every hold (or every target) of a copy of the mirrored clip. For a hold:
 the `who` is left unswapped, the hold is left unswapped, the `when` becomes one inside the clip's
 frames that no hold of the two clips has, and last the mirrored clip loses its holds. For a target:
-the chain is left unswapped, and the keys move past every key of the two clips. The gate tries them
-in order and stops the run when the check catches none.
+the chain is left unswapped, and the keys move past every key of the two clips. A target whose aim
+can be read has a second unit: every ref is the source's own, unmirrored, and, for an aim on the
+centre plane, every offset is moved to one side, then to the other, by `CALIBRATION_FAIL` contact
+lengths. The gate tries
+them in order and stops the run when the check catches none.
 """
 
 from __future__ import annotations
@@ -41,14 +57,24 @@ import numpy as np
 from model_kit.core.checks.entries import Entry, unit
 from model_kit.core.checks.sides import OTHER, right_of, use_of
 from model_kit.core.errors import ManifestError
-from model_kit.core.manifest import Clip, ClipHold, MirrorSpec, Window, anchor
+from model_kit.core.manifest import (
+    Anchor,
+    Clip,
+    ClipHold,
+    MirrorSpec,
+    Target,
+    Use,
+    Window,
+    anchor,
+)
 from model_kit.core.metagate import Finding, PlantUnit, Unmeasured
 from model_kit.core.scene import SceneCtx, piece_key, rig_spec
 from model_kit.core.sight import contact_length
 from model_kit.core.solve import other_side
+from model_kit.core.tolerances import CALIBRATION_FAIL
 
 NAME = "mirror-pair"
-HOLD, TARGET = "hold", "target"  # its rules
+HOLD, TARGET, AIM = "hold", "target", "target aim"  # its rules
 
 
 def _with_clip(ctx: SceneCtx, clip: Clip) -> SceneCtx:
@@ -78,6 +104,19 @@ def _unread(ctx: SceneCtx, source: Clip, i: int, item: str) -> str | None:
     return None
 
 
+def _flipped(step, use: Use, item: str) -> np.ndarray:
+    """An offset with its part along the user's right turned round."""
+    right = right_of(use, item)
+    step = np.asarray(step, dtype=float)
+    return step - 2.0 * float(step @ right) * right
+
+
+def _reflected(point, use: Use, item: str) -> np.ndarray:
+    """A point of a piece on the other side of its use station's centre plane."""
+    middle = np.asarray(use.point, dtype=float)
+    return middle + _flipped(np.asarray(point, dtype=float) - middle, use, item)
+
+
 def _hold_entry(ctx: SceneCtx, source: Clip, mirrored: Clip, i: int, mirror, item: str
                 ) -> Entry | str:
     """The hold's entry, or why it cannot be read (`_unread`)."""
@@ -90,11 +129,7 @@ def _hold_entry(ctx: SceneCtx, source: Clip, mirrored: Clip, i: int, mirror, ite
     if spot.side == "both":
         partners = [spot.id]
     else:
-        right = right_of(use, item)
-        right = right / np.linalg.norm(right)
-        point = np.asarray(spot.point, dtype=float)
-        station = np.asarray(use.point, dtype=float)
-        reflected = point - 2.0 * float((point - station) @ right) * right
+        reflected = _reflected(spot.point, use, item)
         tol = _reach_of(ctx, source, i)
         partners = [h.id for h in found.piece.holds if h.side == OTHER[spot.side]
                     and float(np.linalg.norm(np.asarray(h.point, dtype=float) - reflected)) <= tol]
@@ -115,15 +150,101 @@ def _hold_entry(ctx: SceneCtx, source: Clip, mirrored: Clip, i: int, mirror, ite
     return Entry(item, bool(hits), detail, HOLD)
 
 
-def _target_entry(ctx: SceneCtx, source: Clip, mirrored: Clip, j: int, mirror, item: str
+@dataclasses.dataclass(frozen=True)
+class _Plane:
+    """What the aim of a target on a piece is mirrored by."""
+
+    found: Anchor
+    use: Use  # the station whose centre plane is the mirror
+    reach: float  # how far a mirrored aim may lie from the reflected one: the contact length
+
+
+def _plane(ctx: SceneCtx, source: Clip, target: Target, item: str) -> _Plane | str | None:
+    """The mirror of a source target's aim, why it has none, or None for a bone."""
+    if target.ref.is_bone:
+        return None
+    found = anchor(ctx.packs, target.ref, clip=source)
+    if found.placed_by.startswith("prop:"):
+        return "its ref is on a carried prop, whose pose the clip gives"
+    if found.kind in ("hold", "seat"):
+        use = use_of(found.piece, found.item.use, item)
+    elif len(found.piece.uses) == 1:
+        use = found.piece.uses[0]
+    else:
+        return f"the piece has {len(found.piece.uses)} use stations and the ref names none"
+    reach = contact_length(found.piece, ctx.packs[target.ref.pack].units_per_metre)
+    if reach is None:
+        return "the piece declares no view, so it has no contact length"
+    return _Plane(found, use, reach)
+
+
+def _aims(plane: _Plane, offset, item: str) -> list[np.ndarray]:
+    """The places that mirror a source target's aim."""
+    spot = plane.found.item
+    across = _reflected(np.add(spot.point, offset), plane.use, item)
+    if plane.found.kind == "hold" and spot.side != "both":
+        return [across]
+    return [across, np.add(spot.point, _flipped(offset, plane.use, item))]
+
+
+def _tools(source: Clip, mirrored: Clip, tool: str | None, mirror: MirrorSpec, item: str
+           ) -> tuple[str | None, ...]:
+    """The tools a mirrored target may have for the source's `tool`."""
+    if tool is None:
+        return (None,)
+    prop = source.props.get(tool)
+    if prop is None:
+        raise ManifestError(f"{item}: tool {tool!r} names no prop of {source.name}")
+    bone = other_side(prop.bone, mirror)
+    held = [p for p in mirrored.props.values() if p.bone == bone]
+    same = [p for p in held if (p.pack, p.piece) == (prop.pack, prop.piece)]
+    return tuple(p.id for p in same or held)
+
+
+def _aim_unread(ctx: SceneCtx, source: Clip, mirrored: Clip, target: Target, mirror: MirrorSpec,
+                item: str) -> str | None:
+    """Why the aim of a source target cannot be judged, or None when it can."""
+    plane = _plane(ctx, source, target, item)
+    if plane is None:
+        partners = [t for t in mirrored.targets if t.key == target.key
+                    and t.chain == other_side(target.chain, mirror)]
+        moved = any(any(t.offset) for t in (target, *partners))
+        return "a bone's own frame has no mirror in the rig's map" if moved else None
+    return plane if isinstance(plane, str) else None
+
+
+def _target_entry(ctx: SceneCtx, source: Clip, mirrored: Clip, j: int, mirror: MirrorSpec, item: str
                   ) -> Entry:
     src = source.targets[j]
-    chain = other_side(src.chain, mirror)
-    hits = [k for k, t in enumerate(mirrored.targets) if t.key == src.key and t.chain == chain]
-    detail = (f"{mirrored.name} has no target at key {src.key} on chain {chain!r} "
-              f"(the mirror of {src.chain!r})")
-
-    return Entry(item, bool(hits), detail, TARGET)
+    chain, tools = other_side(src.chain, mirror), _tools(source, mirrored, src.tool, mirror, item)
+    there = [t for t in mirrored.targets if t.key == src.key and t.chain == chain]
+    if not there:
+        return Entry(item, False, f"{mirrored.name} has no target at key {src.key} on chain {chain!r} "
+                                  f"(the mirror of {src.chain!r})", TARGET)
+    if not (there := [t for t in there if t.tool in tools]):
+        want = ("no tool" if src.tool is None else
+                " or ".join(map(repr, tools)) or "a prop on the mirrored bone, and the clip has none")
+        return Entry(item, False, f"{mirrored.name}'s target at key {src.key} on chain {chain!r} has "
+                                  f"not the mirror of the tool {src.tool!r} ({want})", TARGET)
+    if src.ref.is_bone:
+        bone = other_side(src.ref.id, mirror)
+        return Entry(item, any(t.ref.is_bone and t.ref.id == bone for t in there),
+                     f"{mirrored.name}'s target at key {src.key} on chain {chain!r} is on "
+                     f"{there[0].ref}, not on bone {bone!r}", AIM)
+    there = [t for t in there if (t.ref.pack, t.ref.piece) == (src.ref.pack, src.ref.piece)]
+    if not there:
+        return Entry(item, False, f"{mirrored.name}'s target at key {src.key} on chain {chain!r} is not "
+                                  f"on {src.ref.pack}:{src.ref.piece}", AIM)
+    plane = _plane(ctx, source, src, item)
+    if not isinstance(plane, _Plane):
+        return Entry(item, True, "", AIM)  # the coverage says why its aim is not judged
+    wanted = _aims(plane, src.offset, item)
+    off = min(float(np.linalg.norm(np.add(
+        anchor(ctx.packs, t.ref, clip=mirrored).item.point, t.offset) - want))
+              for t in there for want in wanted)
+    return Entry(item, off <= plane.reach, (
+        f"{mirrored.name}'s target at key {src.key} on chain {chain!r} aims {off:.4g} from "
+        f"{src.ref}'s aim reflected through station {plane.use.id!r} (limit {plane.reach:.4g})"), AIM)
 
 
 def _mirrored(ctx: SceneCtx) -> Iterator[tuple[Clip, Clip, MirrorSpec, str]]:
@@ -203,6 +324,15 @@ def _target_units(ctx: SceneCtx, source: Clip, mirrored: Clip, head: str
         yield unit(f"{head} targets[{j}]", [
             ("unswapped chain", edit(lambda t, src=src: {"chain": src.chain})),
             ("moved key", edit(lambda t: {"key": t.key + by}))], rule=TARGET)
+        plane = _plane(ctx, source, src, f"{head} targets[{j}]")
+        if not isinstance(plane, _Plane):
+            continue
+        aside = CALIBRATION_FAIL * plane.reach * right_of(plane.use, head)
+        yield unit(f"{head} targets[{j}]", [
+            ("unmirrored aim", edit(lambda t, src=src: {"ref": src.ref, "offset": src.offset})),
+            *((f"aim moved to the {side}", edit(lambda t, to=to: {
+                "offset": tuple((np.asarray(t.offset, dtype=float) + to).tolist())}))
+              for side, to in (("right", aside), ("left", -aside)))], rule=AIM)
 
 
 def _units(ctx: SceneCtx) -> Iterator[PlantUnit]:
@@ -214,8 +344,11 @@ def _units(ctx: SceneCtx) -> Iterator[PlantUnit]:
             yield PlantUnit(f"{head} holds", (), rules=(HOLD,), not_applicable=(
                 "no hold of the source can be judged" if source.holds else "the source has no hold"))
         if not targets:
-            yield PlantUnit(f"{head} targets", (), rules=(TARGET,),
+            yield PlantUnit(f"{head} targets", (), rules=(TARGET, AIM),
                             not_applicable="the source has no key target")
+        elif not any(u.rule == AIM for u in targets):
+            yield PlantUnit(f"{head} targets", (), rules=(AIM,), not_applicable=(
+                "no target of the source has an aim that a mirror can be read for"))
 
 
 def _findings(ctx: SceneCtx, only: Collection[str] | None) -> list[Finding]:
@@ -236,7 +369,7 @@ class MirrorPair:
     name = NAME
     kinds: frozenset[str] = frozenset()  # a clip check: it measures no piece's recipe
     reads = "clips"
-    rules = (HOLD, TARGET)
+    rules = (HOLD, TARGET, AIM)
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
         return list(_units(ctx))
@@ -258,4 +391,9 @@ class MirrorPair:
                   for i in range(len(source.holds))
                   if isinstance(why := _hold_entry(ctx, source, mirrored, i, mirror,
                                                    f"{head} holds[{i}]"), str)]
+        unread += [Unmeasured(f"{NAME}: skipped (where the target aims: {why}): {head} targets[{j}]")
+                   for mirrored, source, mirror, head in _mirrored(ctx)
+                   for j, src in enumerate(source.targets)
+                   if (why := _aim_unread(ctx, source, mirrored, src, mirror,
+                                          f"{head} targets[{j}]")) is not None]
         return [*no_map, *none, *unread]

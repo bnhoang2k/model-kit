@@ -31,17 +31,21 @@ from typing import Any, ClassVar
 import numpy as np
 
 from model_kit.blender import runner
+from model_kit.core.bake_data import BAKE_DIR
 from model_kit.core.bake_record import MANIFEST, read_record
 from model_kit.core.errors import ManifestError
 from model_kit.core.manifest import Stage, check_stage, load_stage
 from model_kit.core.png import read_png
 from model_kit.core.scene import load_scene
-from model_kit.core.stage_lights import lights_spec, resolve_lights
+from model_kit.core.stage_lights import lights_spec, record_differences, resolve_lights
 
 JS_DIR = Path(__file__).resolve().parent / "js"
 SCRIPT = Path(__file__).resolve().parent / "blender" / "compare_render.py"
-BAKE_DIR = "bake"
-COMPARE_TIMEOUT = 1800
+COMPARE_TIMEOUT = 1800  # seconds, for each side: the Blender renders, then the page's pictures
+# How near and how far the compare cameras draw, in metres. Both sides take the same two, so a
+# part cut off by them is missing from both pictures and the number does not show it.
+NEAR_M, FAR_M = 0.01, 1000.0
+PAGE_DONE = "model-kit compare: done"  # what the page writes on its console when it has drawn
 # Software GL, so the page draws on a machine with no graphics card and draws the same on every one.
 CHROMIUM_ARGS = ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
                  "--ignore-gpu-blocklist"]
@@ -221,13 +225,13 @@ def check_gpu() -> None:
 
 
 @functools.cache
-def chromium_available() -> bool:
-    """Whether Playwright is installed and its Chromium starts here."""
+def chromium_problem() -> str | None:
+    """Why Playwright's Chromium does not start here, with what to run; None when it starts."""
     try:
         with browser_page():
-            return True
-    except ManifestError:
-        return False
+            return None
+    except ManifestError as exc:
+        return str(exc)
 
 
 def _sizes(cameras: dict[str, Any], long_side: int) -> list[dict[str, Any]]:
@@ -242,13 +246,34 @@ def _sizes(cameras: dict[str, Any], long_side: int) -> list[dict[str, Any]]:
     return out
 
 
+def page_pictures(page: Any, config: dict[str, Any], timeout: float) -> dict[str, Any]:
+    """What `window.renderCompare(config)` gives on the compare page. A page that is not done
+    after `timeout` seconds raises: `page.evaluate` alone waits for ever."""
+    # The page says on its console that it is done. A script that holds the page would hold a
+    # question to it too, whatever its time limit, and the drawing is such a script: so it starts
+    # after this call has returned, and nothing is asked until it has ended.
+    with page.expect_console_message(lambda message: message.text == PAGE_DONE,
+                                     timeout=timeout * 1000):
+        page.evaluate("""([config, done]) => {
+          const end = (result) => { window.compareShot = result; console.log(done); };
+          setTimeout(() => window.renderCompare(config).then(
+            (shot) => end({ shot }), (error) => end({ error: String(error) })));
+        }""", [config, PAGE_DONE])
+    done = page.evaluate("window.compareShot")
+    if "error" in done:
+        raise ManifestError(done["error"])
+    return done["shot"]
+
+
 def compare(scene: Path, stage_path: Path, out: Path, lights: Path | None = None, *,
             look: str | None = None, long_side: int = 320, samples: int = 64,
             gpu: bool = False) -> list[tuple[str, Difference]]:
     """Render each camera of the stage in Blender and in Chromium into `out`
     (`blender-<camera>.png`, `three-<camera>.png`) and return `(camera, Difference)` for each
     (`masked_difference`). `lights` is a file of layer values (`read_values`); `look` names a
-    look of the stage instead (`look_values`), and both together raise. A glow part (an object a
+    look of the stage instead (`look_values`), and both together raise. A stage whose lights,
+    layers, mode or live pieces are not the ones the bake was made with raises too
+    (`stage_lights.record_differences`); its cameras may differ. A glow part (an object a
     light lists in its `glow`) shows its layers' colour times `glow` times its own base colour in
     both pictures and lights nothing. `gpu` draws the page on the machine's graphics card and
     raises, before the Blender render, where Chromium finds none; the default is a software
@@ -272,11 +297,17 @@ def compare(scene: Path, stage_path: Path, out: Path, lights: Path | None = None
     stage_lights = lights_spec(resolve_lights(
         stage, ctx.layouts[stage.layout], ctx.packs,
         units_per_metre=ctx.style.units_per_metre))
+    changed = record_differences(info, stage, stage_lights)
+    if changed:
+        raise ManifestError(f"{info_path} was not baked from {stage_path} as it is now: "
+                            f"{'; '.join(changed)}. The two pictures would show different light: "
+                            "bake again with --replace")
     values = (look_values(stage, look) if look is not None
               else read_values(lights, tuple(info["layers"])))
     cameras = _sizes(stage.cameras, long_side)
     spec = {"glb": str(bake_dir / f"{info['layout']}.glb"), "cameras": cameras,
-            "lights": stage_lights, "values": values, "out": str(out), "samples": samples}
+            "lights": stage_lights, "values": values, "out": str(out), "samples": samples,
+            "near": NEAR_M * ctx.style.units_per_metre, "far": FAR_M * ctx.style.units_per_metre}
     with browser_page(gpu=gpu) as page:  # fail before the long Blender render, not after it
         renderer_name(page, gpu=gpu)
     out.mkdir(parents=True, exist_ok=True)
@@ -284,7 +315,7 @@ def compare(scene: Path, stage_path: Path, out: Path, lights: Path | None = None
     if not result.ok:
         raise ManifestError(f"the Blender render failed:\n{result.log[-3000:]}")
     config = {"bake": "/bake/bake.json", "values": values, "lights": spec["lights"],
-              "cameras": cameras, "gpu": gpu}
+              "cameras": cameras, "gpu": gpu, "near": spec["near"], "far": spec["far"]}
     with serve({"/js/": JS_DIR, "/bake/": bake_dir}) as base, browser_page(gpu=gpu) as page:
         errors: list[str] = []
         page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -292,14 +323,15 @@ def compare(scene: Path, stage_path: Path, out: Path, lights: Path | None = None
         page.goto(f"{base}/js/compare.html")
         page.wait_for_function("window.compareReady === true")
         try:
-            shot = page.evaluate("config => window.renderCompare(config)", config)
+            shot = page_pictures(page, config, COMPARE_TIMEOUT)
         except Exception as exc:
             raise ManifestError(f"the page failed: {str(exc).splitlines()[0]}; "
                                 f"{'; '.join(errors)}") from exc
         renderer = renderer_name(page, gpu=gpu)
     print(f"COMPARE renderer: {renderer}", flush=True)
+    kinds = {light["id"]: light["kind"] for light in spec["lights"]}
     for light in shot["skipped"]:
-        print(f"COMPARE note: light {light!r} (area) has no live stand-in in the browser; "
+        print(f"COMPARE note: light {light!r} ({kinds[light]}) has no live stand-in in the browser; "
               "live pieces get no light from it", flush=True)
     for name, parts in ({} if gpu else shot["edge_on"]).items():  # a card draws these right
         print(f"COMPARE note: camera {name!r} stands in the plane of a vertex of "

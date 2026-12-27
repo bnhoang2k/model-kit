@@ -167,7 +167,7 @@ def turns(bm, path, start):
 
 
 out = {}
-for name, case in json.loads(cases).items():
+for name, case in json.loads(Path(cases).read_text()).items():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     body = made("body", *box(*case["body"]), smooth=False)
     tube = made("tube", case["points"], case["faces"], smooth=True)
@@ -252,7 +252,10 @@ def cuts(tmp_path_factory) -> dict:
     """Each case's cut, for the real cost and each planted one, run once in Blender."""
     script = tmp_path_factory.mktemp("shows") / "shows.py"
     script.write_text(SCRIPT)
-    result = runner.run_blender(script, [str(bake.SCRIPT), json.dumps(CASES)], timeout=HANG)
+    # in a file: Linux refuses a single argument over 128 KiB (MAX_ARG_STRLEN)
+    cases = script.with_name("cases.json")
+    cases.write_text(json.dumps(CASES))
+    result = runner.run_blender(script, [str(bake.SCRIPT), str(cases)], timeout=HANG)
     assert result.ok, result.log[-2000:]
     line = next(ln for ln in result.log.splitlines() if ln.startswith("SHOWS "))
     return json.loads(line[len("SHOWS "):])

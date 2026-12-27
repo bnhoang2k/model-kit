@@ -96,11 +96,6 @@ def _reach(part: np.ndarray, host: _Host) -> _Reach:
     return _Reach(points, inverse.reshape(-1), near.point, signed)
 
 
-def standoff(part: np.ndarray, host: _Host) -> float:
-    """The largest outward distance of the part's vertices from the host's surface."""
-    return float(_reach(part, host).signed.max())
-
-
 def _is_flush(reach: float, limit: float) -> bool:
     """Whether the outermost vertex is within the limit of the surface. Deeper inside than that
     is a part the eye never sees, and too far out is a part."""

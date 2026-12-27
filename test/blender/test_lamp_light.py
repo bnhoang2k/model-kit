@@ -48,7 +48,7 @@ LIGHTS = {}
 for name, tilt in (("flat", 0.0), ("tilt", TILT)):
     LIGHTS[f"sun_{name}"] = {"kind": "sun", "position": _at(tilt),
                              "direction": _toward_middle(tilt)}
-    LIGHTS[f"point_{name}"] = {"kind": "point", "position": _at(tilt), "radius_m": 0.3}
+    LIGHTS[f"point_{name}"] = {"kind": "point", "position": _at(tilt), "radius": 0.3}
     LIGHTS[f"spot_{name}"] = {"kind": "spot", "position": _at(tilt),
                               "direction": _toward_middle(tilt), "cone_deg": 30.0, "blend": 0.5}
     LIGHTS[f"area_{name}"] = {"kind": "area", "position": _at(tilt),
@@ -63,7 +63,7 @@ LIGHTS["area_skim"] = {"kind": "area", "position": _at(SKIM), "direction": _towa
                        "size": [3.0, 0.3]}
 LIGHTS["area_under"] = {"kind": "area", "position": _at(UNDER),
                         "direction": _toward_middle(UNDER), "size": [3.0, 1.0]}
-LIGHTS["point_under"] = {"kind": "point", "position": _at(UNDER), "radius_m": 0.3}
+LIGHTS["point_under"] = {"kind": "point", "position": _at(UNDER), "radius": 0.3}
 for lid, light in LIGHTS.items():
     light["layer"] = lid
 
@@ -146,7 +146,10 @@ def test_the_lamps_blender_makes_are_the_ones_the_model_takes(tmp_path):
     soft falloff, an area lamp spreads 180 degrees, nothing sets an exposure, and an area lamp's
     axes are `blender_frame`'s for directions level, straight down, straight up, one a millionth
     off straight down, and in between: to 1e-5, as Blender turns the lamp in float32 (the
-    millionth is lost there by about 1e-6)."""
+    millionth is lost there by about 1e-6). Straight up, level x is any direction, and Blender's
+    turn about the lamp's own axis is the arctangent of two rounding errors: on one processor it
+    lays x along +x, on another along -x. Both are the same rectangle, corner for corner, so there
+    alone the frame half a turn round is right too."""
     script = tmp_path / "lamps.py"
     script.write_text(
         "import json, sys\nfrom model_kit.blender import runner\n"
@@ -176,7 +179,10 @@ def test_the_lamps_blender_makes_are_the_ones_the_model_takes(tmp_path):
         assert got[kind]["exposure"] == 0.0 and got[kind]["normalize"] is True
     for i, d in enumerate(FRAME_DIRECTIONS):
         assert got[f"a{i}_spread"] == pytest.approx(math.pi, rel=1e-6)
-        assert np.allclose(lamp_light.blender_frame(d), got[f"a{i}"], atol=1e-5), (d, got[f"a{i}"])
+        frame = lamp_light.blender_frame(d)
+        half_turn = frame * [[-1.0], [-1.0], [1.0]]  # local x and y the other way, z kept
+        right = (frame, half_turn) if d == [0.0, 1.0, 0.0] else (frame,)
+        assert any(np.allclose(f, got[f"a{i}"], atol=1e-5) for f in right), (d, got[f"a{i}"])
 
 
 @pytest.mark.parametrize("lid", list(LIGHTS))

@@ -45,8 +45,8 @@ finding, only that line. A group pair whose parts' thickness cannot be read wher
 whose every way is cut or unreadable and has an unreadable one gets no finding, only an
 `Unmeasured` line, and the run goes on.
 
-A pair of parts is judged against its depth at rest (0 for a clean pair): it cuts when the
-sweep's depth is more than that depth plus the limit. A seated pair (a pin in its socket) that
+A pair of parts cuts when the sweep's depth is over the limit and, for a pair that shares space at
+rest, deeper than at rest by more than the finer sample spacing (`Cross.beyond`). A seated pair (a pin in its socket) that
 the sweep drives deeper cuts along that way, while one that comes straight out does not; the seat
 at rest is `crossings`' to judge and to allow, and take-apart has no allowlist line for it. The
 item is `<pack>:<piece> <a> x <b>`, the two group names sorted. A part with no group in the
@@ -72,7 +72,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from model_kit.core import memo
-from model_kit.core.checks import pieces
+from model_kit.core.checks import _contact, pieces
 from model_kit.core.checks._contact import Solid, made_of, measurable, measure, solid_of
 from model_kit.core.checks._piece_key import view_identity
 from model_kit.core.checks.pieces import NO_GROUP, PartMesh, PieceView, item_of
@@ -141,7 +141,7 @@ def _layout(view: PieceView, crease: float | None) -> _Layout | None:
 
 
 def _lay_out(view: PieceView, crease: float | None) -> _Layout | None:
-    made = made_of(_rigid(view), crease, False)
+    made = made_of(_rigid(view), crease)
     parts = [p for p in made.parts if p.group != NO_GROUP]
     order = [g for g in reversed(group_order(view.piece)) if any(p.group == g for p in parts)]
     if len(order) < 2:
@@ -224,6 +224,9 @@ def _along(view: PieceView, lay: _Layout, stage: int, way: np.ndarray, at_rest
             where = "at rest"
             try:
                 rest = at_rest(i, j)  # 0 for a pair that is clean at rest
+                if not share:  # nothing has moved: this reading is `rest`, never deeper than it
+                    yield max((depth for depth, _, _ in cuts.values()), default=0.0)
+                    continue
                 where = f"at share {share:.2f} of the piece size along {_vector(way)}"
                 cross = measure(moved[i], lay.solids[j])
             except TooManySamples as err:  # this part pair there, not the group pair
@@ -311,12 +314,20 @@ def _swept(view: PieceView, only: Collection[str] | None, crease: float | None
         return [], []
     rest_depth: dict[tuple[int, int], float | Unmeasurable] = {}
 
+    def read(i: int, j: int) -> float | Unmeasurable:
+        """The depth the pair shares where it stands, in the piece's part order, as `crossings`
+        reads it. An answer that could not be read says which part is the first, so that one is
+        read again in the order of the sweep."""
+        for a, b in dict.fromkeys(((min(i, j), max(i, j)), (i, j))):
+            try:
+                return _contact.at_rest(measure, lay.solids[a], lay.solids[b]).depth
+            except Unmeasurable as err:
+                why = err
+        return why
+
     def at_rest(i: int, j: int) -> float:
         if (i, j) not in rest_depth:
-            try:
-                rest_depth[i, j] = measure(lay.solids[i], lay.solids[j]).depth
-            except Unmeasurable as err:
-                rest_depth[i, j] = err
+            rest_depth[i, j] = read(i, j)
         got = rest_depth[i, j]
         if isinstance(got, Unmeasurable):
             raise got
@@ -353,10 +364,6 @@ def _cage(lay: _Layout, mover: str) -> list[tuple[np.ndarray, np.ndarray]]:
     return slabs
 
 
-def _group_centre(lay: _Layout, group: str) -> np.ndarray:
-    return pieces.centroid(np.concatenate([p.tris for p in lay.parts if p.group == group]))
-
-
 def _caged(lay: _Layout, mover: str) -> bool:
     """True when every part of the group is sure to be measured against every slab of its cage
     without passing the kit's sample cap (`_contact.measurable`, a sufficient test), at every
@@ -365,7 +372,7 @@ def _caged(lay: _Layout, mover: str) -> bool:
     differ from the one tried here. A part and slabs whose whole surfaces are under the cap always
     are measured."""
     cage = _cage(lay, mover)
-    slabs = [solid_of(pieces.box_mesh(lo, hi), capped=False) for lo, hi in cage]
+    slabs = [solid_of(pieces.box_mesh(lo, hi)) for lo, hi in cage]
     corners = np.vstack([lay.lo, lay.hi, *(np.stack(box) for box in cage)])
     size = float(np.linalg.norm(corners.max(axis=0) - corners.min(axis=0)))
     pull = lay.toward[mover]
@@ -472,8 +479,7 @@ class TakeApart:
                   f"{v.key} {p.name}" for v in views for p in v.parts if p.solid and p.bends]
         unmeasurable = [Unmeasured(f"{NAME}: skipped ({why}): {v.key} {name}")
                         for v in views if not _one_group(v)
-                        for name, why in made_of(_rigid(v), ctx.style.crease_deg,
-                                                 False).skipped.items()]
+                        for name, why in made_of(_rigid(v), ctx.style.crease_deg).skipped.items()]
         lost = [Unmeasured(f"{NAME}: skipped ({why}): {item}")
                 for v in views for item, why in sorted(self._all(ctx)[v.key][1])]
         lays = {v.key: _layout(v, ctx.style.crease_deg) for v in views}

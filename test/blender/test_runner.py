@@ -1,10 +1,13 @@
 import os
 import signal
 import stat
+import sys
+import time
 from pathlib import Path
 
 import pytest
 
+from model_kit.blender import runner
 from model_kit.blender.runner import (
     DONE_LINE,
     _ok,
@@ -61,6 +64,26 @@ def test_kit_importable_inside_blender(tmp_path):
     result = run_blender(script, ["a b", "c"], timeout=120)
     assert result.ok, result.log
     assert "ARGS ['a b', 'c']" in result.log
+
+
+@pytest.mark.blender
+def test_blender_keeps_its_own_numpy_where_the_kits_folder_holds_another(tmp_path, monkeypatch):
+    """An installed kit sits in site-packages beside a numpy built for the user's Python."""
+    site = tmp_path / "site-packages"
+    (site / "numpy").mkdir(parents=True)
+    (site / "numpy" / "__init__.py").write_text("raise ImportError('the numpy beside the kit')\n")
+    (site / "model_kit").symlink_to(runner.KIT_SRC / "model_kit", target_is_directory=True)
+    monkeypatch.setattr(runner, "KIT_SRC", site)
+    script = _script(tmp_path, (
+        "import numpy\n"
+        "import model_kit.core.rig\n"
+        "from model_kit.blender import runner\n"
+        "print('KIT', model_kit.__path__[0])\n"
+        "runner.done()\n"
+    ))
+    result = run_blender(script, [], timeout=120)
+    assert result.ok, result.log
+    assert f"KIT {site}" in result.log
 
 
 @pytest.mark.blender
@@ -170,3 +193,61 @@ def test_frozen_copy_refuses_a_missing_source_or_an_existing_copy(tmp_path):
         frozen_copy(src, tmp_path / "frozen")
     with pytest.raises(ManifestError, match="itself"):
         frozen_copy(src, tmp_path)
+
+
+@pytest.fixture
+def stand_in(tmp_path, monkeypatch):
+    """`make(body)` puts a small Python program in Blender's place: it gets Blender's arguments."""
+    def make(body: str) -> None:
+        program = tmp_path / "stand-in"
+        program.write_text(f"#!{sys.executable}\nimport sys, time\n{body}")
+        program.chmod(0o755)
+        monkeypatch.setenv(runner.BLENDER_ENV, str(program))
+    return make
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in starts by its #! line")
+def test_on_line_sees_a_line_before_the_program_ends(stand_in, tmp_path):
+    """The program writes a line, then waits for the file that `on_line` makes when it sees it."""
+    seen = tmp_path / "seen"
+    stand_in(f"""
+import pathlib
+print("first", flush=True)
+end = time.monotonic() + 20
+while not pathlib.Path({str(seen)!r}).exists():
+    if time.monotonic() > end:
+        sys.exit("nobody saw the line")
+    time.sleep(0.01)
+print({DONE_LINE!r})
+""")
+    lines = []
+
+    def on_line(line):
+        lines.append(line)
+        seen.touch()
+
+    result = run_blender(tmp_path / "script.py", [], timeout=30, on_line=on_line)
+    assert result.ok, result.log
+    assert lines == ["first\n", f"{DONE_LINE}\n"] and result.log == "".join(lines)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in starts by its #! line")
+def test_on_line_keeps_the_time_limit(stand_in, tmp_path):
+    """A program that says one line and then nothing stops at the limit, and its line is kept."""
+    stand_in('print("first", flush=True)\ntime.sleep(60)\n')
+    began = time.monotonic()
+    result = run_blender(tmp_path / "script.py", [], timeout=1, on_line=lambda line: None)
+    assert time.monotonic() - began < 30
+    assert not result.ok and result.code == -1
+    assert result.log.startswith("first\n") and "timed out after 1 s" in result.log
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in starts by its #! line")
+def test_an_error_in_on_line_is_raised(stand_in, tmp_path):
+    stand_in('print("first")\nprint("x" * 1000000)\n')
+
+    def on_line(line):
+        raise ValueError(line.strip()[:5])
+
+    with pytest.raises(ValueError, match="first"):
+        run_blender(tmp_path / "script.py", [], timeout=30, on_line=on_line)

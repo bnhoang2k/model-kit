@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from model_kit.core.checks.entries import Gap, unit
+from model_kit.core.checks.entries import Gap, first_middle_last, unit
 from model_kit.core.checks.overlap import (
     Placed,
     PreparedClip,
@@ -155,14 +155,6 @@ class SunkPiece:
     shown: bool = False
 
 
-def _samples_shown(shown: np.ndarray) -> list[int]:
-    """The first, middle and last sample at which the piece is shown."""
-    ids = np.flatnonzero(shown)
-    if not len(ids):
-        return []
-    return [int(i) for i in dict.fromkeys((ids[0], ids[len(ids) // 2], ids[-1]))]
-
-
 def sunk_pieces(ctx: SceneCtx, clip: Clip) -> list[SunkPiece]:
     """The pieces of the clip with a closed part, one entry per `<pack>:<piece>` label, each with
     its plants. Built from the geometry alone, never from `unheld_contacts`, which judges them:
@@ -191,7 +183,7 @@ def sunk_pieces(ctx: SceneCtx, clip: Clip) -> list[SunkPiece]:
         if not len(body.vgroup):
             sunk.why_none = "the body has no vertex"
             continue
-        samples = _samples_shown(inst.shown)
+        samples = first_middle_last(np.flatnonzero(inst.shown).tolist())
         if not samples:
             if not sunk.shown:
                 sunk.why_none = "the piece is never shown in the clip"

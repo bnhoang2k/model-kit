@@ -1,4 +1,4 @@
-"""Slices through a joint: the planes, the outlines they cut and the one they keep."""
+"""Rings round a joint: the outlines at one blend level and the one that is kept."""
 
 import math
 
@@ -7,20 +7,14 @@ import pytest
 
 from model_kit.core.errors import Unmeasurable
 from model_kit.core.slices import (
-    Slice,
-    band_offsets,
     crossing_triangles,
-    cut_slices,
-    joint_slices,
-    ring_loop,
-    ring_slices,
+    find_ring,
+    find_rings,
 )
 
 from .bodies.build import sweep
 
 SEGMENTS = 16
-BAND = (0.0, 1.0)
-UP = np.array([0.0, 1.0, 0.0])
 
 
 def polygon_area(radius: float) -> float:
@@ -40,94 +34,27 @@ def tube(radius: float, x: float = 0.0, y0: float = 0.0, y1: float = 1.0, rings:
     return tris, tris[:, :, 1]
 
 
+def soup(tris):
+    """(vertices, faces) of a triangle soup: every corner a vertex of its own."""
+    return tris.reshape(-1, 3), np.arange(3 * len(tris)).reshape(-1, 3)
+
+
+def ring_loop(tris, weights, head, level):
+    """The points of the ring at `level`."""
+    verts, faces = soup(tris)
+    return find_ring(verts, faces, weights.reshape(-1), head, level).on(verts)
+
+
+def ring_slices(tris, weights, head, n, posed=None):
+    """The sizes of the `n` rings found on `tris`, with the triangles at `posed`."""
+    verts, faces = soup(tris)
+    now = verts if posed is None else soup(posed)[0]
+    return [ring.measure(now) for ring in find_rings(verts, faces, weights.reshape(-1), head, n)]
+
+
 def ramp(y, lo=0.25, hi=0.75):
     """A weight that is 0 under `lo`, 1 over `hi` and rises evenly between."""
     return np.clip((y - lo) / (hi - lo), 0.0, 1.0)
-
-
-def test_cylinder_slice_area():
-    tris, y = tube(0.05)
-    found = joint_slices(tris, ramp(y), (0, 0.5, 0), UP, BAND, 5)
-    assert len(found) == 5 and all(isinstance(s, Slice) for s in found)
-    for s in found:
-        assert s.area == pytest.approx(polygon_area(0.05), rel=1e-9)
-        assert s.perimeter == pytest.approx(polygon_perimeter(0.05), rel=1e-9)
-    # the planes lie between the last wholly parent-side ring and the first wholly child-side one
-    offsets = [s.offset for s in found]
-    assert offsets == pytest.approx(list(np.linspace(-0.3, 0.3, 7)[1:-1]))
-
-
-def test_band_offsets_need_both_sides():
-    tris, y = tube(0.05)
-    with pytest.raises(Unmeasurable, match="wholly on one side"):
-        band_offsets(tris, np.ones_like(y), (0, 0.5, 0), UP, BAND, 3)
-    with pytest.raises(Unmeasurable, match="ahead"):
-        band_offsets(tris, ramp(y), (0, 0.5, 0), -UP, BAND, 3)
-
-
-def test_a_nan_corner_takes_no_part_in_the_band():
-    tris, y = tube(0.05)
-    weights = ramp(y)
-    weights[y < 0.1] = np.nan  # a corner of another bone tree
-    a = band_offsets(tris, ramp(y), (0, 0.5, 0), UP, BAND, 3)
-    b = band_offsets(tris, weights, (0, 0.5, 0), UP, BAND, 3)
-    assert a == pytest.approx(b)
-
-
-def test_slice_keeps_outline_nearest_the_joint():
-    """A fold cuts two segments: the plane meets the limb at the joint and a bent-back stub far
-    from it. The slice is the limb's outline, not the stub's."""
-    limb, y = tube(0.05)
-    stub, _ = tube(0.08, x=0.4, y0=0.3, y1=0.7)
-    tris = np.concatenate([limb, stub])
-    weights = np.concatenate([ramp(y), np.full(stub.shape[:2], 0.5)])
-    found = joint_slices(tris, weights, (0, 0.5, 0), UP, BAND, 3)
-    assert [s.area for s in found] == pytest.approx([polygon_area(0.05)] * 3)
-    far = joint_slices(tris, weights, (0.4, 0.5, 0), UP, BAND, 3)
-    assert [s.area for s in far] == pytest.approx([polygon_area(0.08)] * 3)
-
-
-def test_a_cut_with_no_closed_outline_raises():
-    tris, _ = tube(0.05)
-    with pytest.raises(Unmeasurable, match="no closed outline"):
-        cut_slices(tris, (0, 0.5, 0), UP, [5.0])  # the plane misses the part
-    one = np.array([[[0, 0, 0], [1, 0, 0], [0, 1, 0]]], dtype=float)  # an open sheet
-    with pytest.raises(Unmeasurable, match="no closed outline"):
-        cut_slices(one, (0, 0.5, 0), UP, [0.0])
-
-
-def test_an_oblique_cut_is_longer_and_a_fan_squares_it():
-    """A plane tilted 30 degrees off the tube's axis cuts an ellipse 1 / cos(30) larger. With the
-    limb running the same way before and after the joint, the fan turns the plane back square."""
-    tris, _ = tube(0.05)
-    tilt = np.array([math.sin(math.radians(30)), math.cos(math.radians(30)), 0.0])
-    oblique = cut_slices(tris, (0, 0.5, 0), tilt, [0.0])[0]
-    assert oblique.area == pytest.approx(polygon_area(0.05) / math.cos(math.radians(30)),
-                                         rel=0.02)
-    square = cut_slices(tris, (0, 0.5, 0), tilt, [0.0], fan=(UP, UP))[0]
-    assert square.area == pytest.approx(polygon_area(0.05), rel=1e-9)
-
-
-def test_a_fan_turns_the_planes_from_one_side_to_the_other():
-    """The middle plane of an odd count is the bisecting plane itself."""
-    tris, _ = tube(0.05)
-    a, b = UP, np.array([math.sin(math.radians(40)), math.cos(math.radians(40)), 0.0])
-    bisector = (a + b) / np.linalg.norm(a + b)
-    mid = cut_slices(tris, (0, 0.5, 0), bisector, [0.0, 0.0, 0.0], fan=(a, b))[1]
-    plain = cut_slices(tris, (0, 0.5, 0), bisector, [0.0])[0]
-    assert mid.area == pytest.approx(plain.area, rel=1e-9)
-    with pytest.raises(Unmeasurable, match="opposite"):
-        cut_slices(tris, (0, 0.5, 0), bisector, [0.0], fan=(UP, -UP))
-
-
-def test_the_same_edge_gives_the_same_point_whichever_triangle_cuts_it():
-    """A plane through a vertex of the mesh still gives one closed outline (no gap or double)."""
-    tris, _ = tube(0.05, rings=11)
-    found = cut_slices(tris, (0, 0.0, 0), UP, [0.5])[0]  # y = 0.5 is a ring of the tube
-    assert found.area == pytest.approx(polygon_area(0.05), rel=1e-9)
-
-
-# --- rings: the line of equal child-side weight --------------------------------------------------
 
 
 def test_ring_slices_of_a_cylinder():
@@ -137,6 +64,19 @@ def test_ring_slices_of_a_cylinder():
     for s in found:
         assert s.area == pytest.approx(polygon_area(0.05), rel=1e-9)
         assert s.perimeter == pytest.approx(polygon_perimeter(0.05), rel=1e-9)
+
+
+def test_a_ring_through_the_corners_of_the_mesh_is_one_closed_outline():
+    """Two triangles that share an edge get the same point on it, to the bit, or the outline would
+    have a gap or a double there."""
+    tris, y = tube(0.05, rings=11)
+    loop = ring_loop(tris, y, (0, 0.5, 0), 0.5)  # y = 0.5 is a ring of corners of the tube
+    assert len(np.unique(loop, axis=0)) == SEGMENTS
+    turned = np.random.default_rng(0).permuted(np.tile(np.arange(3), (len(tris), 1)), axis=1)
+    mixed = np.take_along_axis(tris, turned[..., None], axis=1)
+    weights = np.take_along_axis(ramp(y), turned, axis=1)
+    found = ring_slices(mixed, weights, (0, 0.5, 0), 7)
+    assert [s.area for s in found] == pytest.approx([polygon_area(0.05)] * 7, rel=1e-9)
 
 
 def test_a_ring_keeps_the_outline_nearest_the_joint():
@@ -170,7 +110,7 @@ def test_a_pinched_ring_is_smaller():
     middle = np.isclose(y, 0.5)
     pinched[..., [0, 2]] = np.where(middle[..., None], tris[..., [0, 2]] * 0.5,
                                     tris[..., [0, 2]])
-    now = ring_slices(pinched, ramp(y), (0, 0.5, 0), 7)
+    now = ring_slices(tris, ramp(y), (0, 0.5, 0), 7, posed=pinched)
     then = ring_slices(tris, ramp(y), (0, 0.5, 0), 7)
     assert now[3].perimeter == pytest.approx(0.5 * then[3].perimeter)
     assert now[3].area == pytest.approx(0.25 * then[3].area)
@@ -194,3 +134,14 @@ def test_a_nan_triangle_has_no_ring():
     assert len(ring_loop(tris, weights, (0, 0.5, 0), 0.3)) >= SEGMENTS  # the lower half has rings
     with pytest.raises(Unmeasurable, match="no closed outline"):
         ring_loop(tris, weights, (0, 0.5, 0), 0.9)
+
+
+def test_a_ring_is_followed_and_not_chosen_again_in_each_pose():
+    """A tube with two walls: moved so that the inner wall's outline is nearer the joint, the ring
+    stays on the outer wall it was found on."""
+    outer, y = tube(0.05)
+    inner, y2 = tube(0.03, x=0.01)
+    tris, weights = np.concatenate([outer, inner]), np.concatenate([ramp(y), ramp(y2)])
+    for by in ([0.0, 0.0, 0.0], [-0.01, 0.0, 0.0]):  # the joint stays at x = 0
+        found = ring_slices(tris, weights, (0, 0.5, 0), 3, posed=tris + by)
+        assert [s.area for s in found] == pytest.approx([polygon_area(0.05)] * 3)

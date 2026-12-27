@@ -24,7 +24,7 @@ def _lowest_tie(tris, pts):
     arithmetic the index itself uses), and that face's nearest point."""
     faces, points = [], []
     for p in pts:
-        q = geom._closest_on_triangles(np.tile(p, (len(tris), 1)), tris[:, 0], tris[:, 1],
+        q = geom.closest_on_triangles(np.tile(p, (len(tris), 1)), tris[:, 0], tris[:, 1],
                                        tris[:, 2])
         d2 = geom._dot(p - q, p - q)
         faces.append(int(np.flatnonzero(d2 == d2.min())[0]))
@@ -381,7 +381,7 @@ def _old_bounds2(lo, hi, p):
 
 
 def _old_closest_on_triangles(p, a, b, c):
-    """`geom._closest_on_triangles` before `_cross` and the `np.where` chain."""
+    """`geom.closest_on_triangles` before `_cross` and the `np.where` chain."""
     dot = geom._dot
     ab, ac = b - a, c - a
     ap, bp, cp = p - a, p - b, p - c
@@ -480,7 +480,7 @@ def test_the_faster_kernels_equal_the_old_ones_bit_for_bit():
     tris = np.concatenate([blob(8, 12), np.array([[[0.5] * 3, [0.5] * 3, [0.6, 0.5, 0.5]]])])
     pts = _around(tris, 300, 2)
     a = np.tile(tris, (len(pts), 1, 1))[: len(pts)]
-    new = geom._closest_on_triangles(pts, a[:, 0], a[:, 1], a[:, 2])
+    new = geom.closest_on_triangles(pts, a[:, 0], a[:, 1], a[:, 2])
     assert np.array_equal(new, _old_closest_on_triangles(pts, a[:, 0], a[:, 1], a[:, 2]))
 
 
@@ -522,7 +522,7 @@ def test_the_region_split_equals_the_old_kernel_on_awkward_triangles_and_points(
         # Every point against every triangle, rows paired directly (strided corner views).
         rows_p = np.repeat(pts, len(tris), axis=0)
         rows_t = np.tile(tris, (len(pts), 1, 1))
-        new = geom._closest_on_triangles(rows_p, rows_t[:, 0], rows_t[:, 1], rows_t[:, 2])
+        new = geom.closest_on_triangles(rows_p, rows_t[:, 0], rows_t[:, 1], rows_t[:, 2])
         old = _old_closest_on_triangles(rows_p, rows_t[:, 0], rows_t[:, 1], rows_t[:, 2])
         assert new.dtype == old.dtype and np.array_equal(new, old)
         assert np.array_equal(np.signbit(new), np.signbit(old))

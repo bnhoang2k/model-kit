@@ -381,8 +381,8 @@ def _use_items(ctx: SceneCtx, only: Collection[str] | None) -> Iterator[_Item | 
                     yield Unmeasured(f"{NAME}: skipped (no samples): {item}")
                     continue
                 yield _Item(item,
-                            lambda c=clip, k=key, pl=placement, pc=piece, u=use, hs=holds,
-                            sm=samples, it=item: _use_entry(ctx, c, k, pl, pc, u, hs, sm, it),
+                            lambda c=clip, pl=placement, u=use, hs=holds,
+                            sm=samples, it=item: _use_entry(ctx, c, pl, u, hs, sm, it),
                             lambda c=clip, k=key, pl=placement, pc=piece, u=use:
                             _use_candidates(ctx, c, k, pl, pc, u), USE,
                             lambda c=clip, k=key, pl=placement, pc=piece, u=use, hs=holds,
@@ -434,8 +434,8 @@ def _use_candidates(ctx: SceneCtx, clip: Clip, key: str, placement: Placement, p
     yield "faced away", _with_use(ctx, placement.pack, piece, reversed_use)
 
 
-def _use_entry(ctx: SceneCtx, clip: Clip, key: str, placement: Placement, piece: Piece,
-               use: Use, holds: list[Hold], samples: ClipSamples, item: str) -> Entry:
+def _use_entry(ctx: SceneCtx, clip: Clip, placement: Placement, use: Use,
+               holds: list[Hold], samples: ClipSamples, item: str) -> Entry:
     centre = placement.to_world(np.mean([h.point for h in holds], axis=0))
     toward = _flat(centre - _root(ctx, clip, samples, 0))
     facing = _flat(placement.matrix()[:3, :3] @ np.asarray(use.facing, dtype=float))

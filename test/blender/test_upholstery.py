@@ -8,8 +8,8 @@ still passes, when the bake's picture or a placement's noise record is missing, 
 runs `bake-files`, which fails on either; and the test first asserts that `bake/bake.json` was
 written, without which all three are silent. The stage is baked as committed, its samples and
 density unchanged, so the checks judge the light at the noise the scene ships with. On the CPU
-(the tests' default device) the whole test takes about 166 s, the bake most of it; on the GPU
-about 22 s.
+(the tests' default device) the bake takes 406 s of processor time, about 55 s by the clock on 12
+free cores.
 """
 
 import importlib.util

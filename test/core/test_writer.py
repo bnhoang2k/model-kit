@@ -32,7 +32,7 @@ from model_kit.core.manifest import (
 from model_kit.core.units import load_style
 from model_kit.core.writer import (
     _body_json,
-    _first_difference,
+    _pack_difference,
     clips_json,
     write_layout,
     write_pack,
@@ -324,6 +324,35 @@ def test_layout_the_loader_refuses_is_not_written(tmp_path):
     assert str(target) in str(err.value) and "model-kit-layout-" not in str(err.value)
     assert target.read_text() == "old"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["shop.json"]
+
+
+def test_a_layout_that_reads_back_different_names_the_field(tmp_path):
+    layout = _layout()
+    lamp = layout.placements["Lamp_1"]
+    listed = dataclasses.replace(layout, placements={
+        **layout.placements, "Lamp_1": dataclasses.replace(lamp, position=list(lamp.position))})
+    with pytest.raises(ManifestError, match=r"placements\.Lamp_1\.position: wrote \["):
+        write_layout(listed, tmp_path / "shop.json")
+    bench = layout.stands["bench"]
+    listed = dataclasses.replace(layout, stands={
+        **layout.stands, "bench": dataclasses.replace(bench, facing=list(bench.facing))})
+    with pytest.raises(ManifestError, match=r"stands\.bench\.facing: wrote \["):
+        write_layout(listed, tmp_path / "shop.json")
+    assert not (tmp_path / "shop.json").exists()
+
+
+def test_a_listed_row_needs_no_owner(tmp_path):
+    """The loader and the writer agree on a row built without the note."""
+    style = STYLE
+    pack = load_pack(FIX / "shop.pack.json", style)
+    name, piece = next(iter(pack.pieces.items()))
+    row = piece.listed[0]
+    bare = Listed(row.id, row.text, row.source, row.min_thickness, finish=row.finish, held=row.held)
+    assert bare.owner is None
+    listed = dataclasses.replace(piece, listed=(bare, *piece.listed[1:]))
+    changed = dataclasses.replace(pack, pieces={**pack.pieces, name: listed})
+    back = load_pack(write_pack(changed, tmp_path / "shop.pack.json"), style)
+    assert back.pieces[name].listed[0] == bare
 
 
 def test_layout_dict_keys_must_match_their_records(tmp_path):
@@ -623,16 +652,16 @@ def test_a_pack_with_materials_reads_back_as_the_same_records(tmp_path):
 
 
 @pytest.mark.parametrize("field", [f.name for f in dataclasses.fields(Pack) if f.name != "pieces"])
-def test_the_first_difference_names_every_pack_field(field):
+def test_the_pack_difference_names_every_pack_field(field):
     pack = _shop()
-    said = _first_difference(dataclasses.replace(pack, **{field: "other"}), pack)
+    said = _pack_difference(dataclasses.replace(pack, **{field: "other"}), pack)
     assert said == f"{field}: wrote 'other', read back {getattr(pack, field)!r}"
 
 
-def test_the_first_difference_names_the_piece_and_its_field():
+def test_the_pack_difference_names_the_piece_and_its_field():
     pack = _shop()
     lamp = dataclasses.replace(pack.pieces["Lamp"], done="other")
-    said = _first_difference(dataclasses.replace(pack, pieces={**pack.pieces, "Lamp": lamp}), pack)
+    said = _pack_difference(dataclasses.replace(pack, pieces={**pack.pieces, "Lamp": lamp}), pack)
     assert said.startswith("pieces.Lamp.done: wrote 'other', read back ")
     fewer = dataclasses.replace(pack, pieces={"Lamp": pack.pieces["Lamp"]})
-    assert _first_difference(fewer, pack).startswith("pieces: wrote ['Lamp'], read back [")
+    assert _pack_difference(fewer, pack).startswith("pieces: wrote ['Lamp'], read back [")

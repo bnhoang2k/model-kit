@@ -1,7 +1,9 @@
 """Allowlists: each line names a finding to let through, with a reason.
 
 Format: one `check | item | reason` per line. Blank lines and lines that start with `#` are
-skipped. `check` and `item` are `fnmatch` patterns, matched case-sensitively. The first line
+skipped. `check` and `item` are `fnmatch` patterns, matched case-sensitively. An item copied from a
+failure line matches itself, square brackets and all (`dj holds[0]: ...`), and brackets still work
+as a character class where a line means one. The first line
 that matches a finding wins. A line with no reason allows nothing and is itself a failure.
 A line that matched nothing in this run is a failure too, so dead lines cannot pile up. Only
 lines whose `check` pattern matches a check that ran are judged stale: a run of some checks
@@ -28,6 +30,13 @@ class _Line:
     @property
     def text(self) -> str:
         return f"{self.check} | {self.item}"
+
+
+def _names(pattern: str, item: str) -> bool:
+    """Whether a line's item names this one: as a pattern, or with its square brackets read as they
+    stand, since the checks write items such as `holds[0]`."""
+    return (fnmatch.fnmatchcase(item, pattern)
+            or fnmatch.fnmatchcase(item, pattern.replace("[", "[[]")))
 
 
 class Allowlist:
@@ -57,7 +66,7 @@ class Allowlist:
         for f in findings:
             line = next((ln for ln in self._lines if ln.reason
                          and fnmatch.fnmatchcase(f.check, ln.check)
-                         and fnmatch.fnmatchcase(f.item, ln.item)), None)
+                         and _names(ln.item, f.item)), None)
             if line is None:
                 kept.append(f)
             else:

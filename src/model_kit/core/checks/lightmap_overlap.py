@@ -5,14 +5,14 @@ both cover, of two parts or of one, holds one value for two points, so one of th
 
 Each seen part of the bake (`BakeData.uv`) has a lightmap UV, `(u, v)` in 0..1 with v from the top,
 as the picture's rows run. Every triangle is rasterised into the picture at the bake's own size
-(`BakeData.size`), into one owner image that holds the first part to claim each texel. A texel
+(`BakeData.size`), and every two parts that claim one texel are a pair, however many claim it. A texel
 belongs to a triangle when its **centre** lies strictly inside it, so two islands a margin apart
 never collide, and a triangle that covers no texel centre claims none. A triangle with zero area
 claims nothing: a face no camera sees has its UV collapsed to one point, and the point owns no
 texel.
 
 Two islands of one part conflict in the same way. A part's islands are the ones `seam-jump` reads
-(`seam_jump._seams`: triangles joined through a shared edge whose UV agree on both sides). They
+(`islands.part_seams`: triangles joined through a shared edge whose UV agree on both sides). They
 are worked out only for a part with a texel strictly inside two of its triangles, as two islands
 that share a texel must have. An island that folds over itself is not reported.
 
@@ -37,15 +37,18 @@ the bake over the same texels. A bake with no two parts to compare says so in a 
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import re
+from collections import Counter
 from collections.abc import Collection
+from typing import NamedTuple
 
 import numpy as np
 
-from model_kit.core.bake_data import BakeData, area2, texel_claims, texels
+from model_kit.core.bake_data import BakeData, area2, placement_of, texel_claims, texels
 from model_kit.core.checks.entries import unit
 from model_kit.core.checks.pieces import free_name
-from model_kit.core.checks.seam_jump import _seams
+from model_kit.core.islands import part_seams
 from model_kit.core.metagate import Finding, Plant, PlantUnit
 from model_kit.core.scene import SceneCtx
 
@@ -75,33 +78,55 @@ def _wanted(only: Collection[str] | None) -> set[str] | None:
     return names
 
 
-def _overlaps(bake: BakeData, only: Collection[str] | None = None) -> dict[tuple[str, str], int]:
-    """The texels shared by each pair of parts (parts sorted), over the parts `only` names."""
+class _Drawn(NamedTuple):
+    """One part drawn into the picture's grid."""
+
+    ids: np.ndarray  # the texels it covers, as `texels` gives them
+    twice: bool  # whether two of its triangles cover one texel
+
+
+def _drawn(bake: BakeData, name: str, drawn: dict[str, _Drawn]) -> _Drawn:
+    """`name` drawn, kept in `drawn` for the next rule that asks. The grid itself is not kept: it
+    is as large as the picture."""
+    if name not in drawn:
+        claims = texel_claims(bake.uv[name], bake.size)
+        drawn[name] = _Drawn(np.flatnonzero(claims), bool(claims.max() > 1))
+    return drawn[name]
+
+
+def _overlaps(bake: BakeData, only: Collection[str] | None = None,
+              drawn: dict[str, _Drawn] | None = None) -> dict[tuple[str, str], int]:
+    """The texels shared by each pair of parts (parts sorted), over the parts `only` names. `drawn`
+    holds the parts drawn already, and takes the ones drawn here."""
     wanted = _wanted(only)
+    drawn = {} if drawn is None else drawn
     names = sorted(n for n in bake.uv if wanted is None or n in wanted)
-    owner = np.full(bake.size * bake.size, -1, dtype=np.int32)
-    shared: dict[tuple[str, str], int] = {}
-    for index, name in enumerate(names):
-        ids = _texels(bake.uv[name], bake.size)
-        prior = owner[ids]
-        for other in np.unique(prior[(prior >= 0) & (prior != index)]):
-            pair = (names[int(other)], name)
-            shared[pair] = shared.get(pair, 0) + int((prior == other).sum())
-        owner[ids[prior < 0]] = index
-    return shared
+    claims = np.zeros(bake.size * bake.size, dtype=np.int32)
+    for name in names:
+        claims[_drawn(bake, name, drawn).ids] += 1  # a part holds each texel once
+    met = [(name, ids[claims[ids] > 1]) for name in names
+           for ids in (_drawn(bake, name, drawn).ids,)]
+    by_texel: dict[int, list[str]] = {}
+    for name, ids in met:
+        for texel in ids.tolist():
+            by_texel.setdefault(texel, []).append(name)
+    return dict(Counter(pair for holders in by_texel.values()
+                        for pair in itertools.combinations(holders, 2)))
 
 
-def _own_overlaps(bake: BakeData, only: Collection[str] | None = None) -> dict[str, int]:
+def _own_overlaps(bake: BakeData, only: Collection[str] | None = None,
+                  drawn: dict[str, _Drawn] | None = None) -> dict[str, int]:
     """The texels two or more islands of one part cover, for each part with any, over the parts
-    `only` names."""
+    `only` names. `drawn` as in `_overlaps`."""
+    drawn = {} if drawn is None else drawn
     out: dict[str, int] = {}
     for name in sorted(bake.uv):
         if only is not None and _own_item(name) not in only:
             continue
-        uv = bake.uv[name]
-        if texel_claims(uv, bake.size).max() < 2:
+        if not _drawn(bake, name, drawn).twice:
             continue
-        island = _seams(bake, name)[1]
+        uv = bake.uv[name]
+        island = part_seams(bake, name)[1]
         claims = np.zeros(bake.size * bake.size, dtype=np.int32)
         for one in np.unique(island[island >= 0]):
             claims[_texels(uv[island == one], bake.size)] += 1
@@ -112,13 +137,14 @@ def _own_overlaps(bake: BakeData, only: Collection[str] | None = None) -> dict[s
 
 def overlap_findings(bake: BakeData, only: Collection[str] | None = None) -> list[Finding]:
     """Every overlap in `bake`, as findings. The bake runs this too, before it bakes any light."""
-    out = []
-    for (a, b), count in sorted(_overlaps(bake, only).items()):
+    out: list[Finding] = []
+    drawn: dict[str, _Drawn] = {}  # both rules read the same parts: each is drawn once
+    for (a, b), count in sorted(_overlaps(bake, only, drawn).items()):
         item = _item(a, b)
         if only is None or item in only:
             out.append(Finding(NAME, item, f"{count} texels of the {bake.size} px picture are "
                                            "covered by both parts", TWO_PARTS))
-    for name, count in _own_overlaps(bake, only).items():
+    for name, count in _own_overlaps(bake, only, drawn).items():
         out.append(Finding(NAME, _own_item(name), f"{count} texels of the {bake.size} px picture "
                                                   "are covered by two of its islands", OWN_ISLANDS))
     return out
@@ -133,10 +159,6 @@ def _largest(uv: np.ndarray) -> int | None:
 def _reach(uv: np.ndarray) -> float:
     """The area of the part's largest triangle (0 when every triangle is collapsed)."""
     return float(np.abs(area2(uv)).max()) if len(uv) else 0.0
-
-
-def _placement(node: str) -> str:
-    return node.rsplit("/", 1)[0]
 
 
 def _item(a: str, b: str) -> str:
@@ -168,7 +190,7 @@ def _unit(ctx: SceneCtx, a: str, b: str) -> PlantUnit:
 def _dummy(ctx: SceneCtx) -> Plant:
     """Two parts added to the bake whose one triangle is the same, `DUMMY_TEXELS` px on its two
     square sides, so both hold the centre of the picture's first texel on a picture of any size."""
-    taken = {_placement(n) for n in ctx.bake.uv}
+    taken = {placement_of(n) for n in ctx.bake.uv}
     a, b = (f"{free_name(taken, stem)}/body" for stem in ("dummy_a", "dummy_b"))
     corner = np.array([[(0.0, 0.0), (DUMMY_TEXELS, 0.0), (0.0, DUMMY_TEXELS)]]) / ctx.bake.size
     item = _item(a, b)
@@ -199,7 +221,7 @@ def _own_unit(ctx: SceneCtx, name: str) -> PlantUnit:
 def _own_dummy(ctx: SceneCtx) -> Plant:
     """One part added to the bake whose two triangles, apart in the world, lie on the same texels."""
     bake = ctx.bake
-    name = f"{free_name({_placement(n) for n in bake.uv}, 'dummy')}/body"
+    name = f"{free_name({placement_of(n) for n in bake.uv}, 'dummy')}/body"
     corner = np.array([(0.0, 0.0), (DUMMY_TEXELS, 0.0), (0.0, DUMMY_TEXELS)]) / bake.size
     flat = np.array([(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0)])
     up = np.tile((0.0, 1.0, 0.0), (2, 3, 1))
@@ -227,7 +249,7 @@ class LightmapOverlap:
         drawn = sorted((n for n in reach if reach[n] > 0.0), key=lambda n: (-reach[n], n))
         by_placement: dict[str, list[str]] = {}  # the largest triangle first
         for node in drawn:
-            by_placement.setdefault(_placement(node), []).append(node)
+            by_placement.setdefault(placement_of(node), []).append(node)
         units = []
         firsts = [nodes[0] for nodes in by_placement.values()]
         if len(firsts) >= 2:

@@ -63,7 +63,9 @@ the nose's arc, most where the nose meets the front. There the nose takes the le
 the arc's up, at which every joint between two of its rings stands off its curve by no more than
 the eye limit, as `detail` reads it (`edges.chord_sagitta`). The joint where the nose meets the
 front is a corner of the taper itself, not of the count: more steps narrow its faces, not its
-turn.
+turn. The finished arm is then measured as `detail` reads it (`_facet_shows`), and cut again with
+finer steps while a facet inside a region shows. A fold between two regions that turns just under
+the crease angle would show at any count, so an arm with one is refused.
 
 Paint. Every face corner carries a UV in real metres. The panels, the back end and the foot are
 flat and are laid as they lie. The roll is laid along its run (u) and across its section (v, the
@@ -113,6 +115,7 @@ import numpy as np
 from model_kit.core import cloth, edges, geom
 from model_kit.core.cloth import Sewn
 from model_kit.core.errors import ManifestError
+from model_kit.core.geom import face_areas
 from model_kit.core.sight import Sight
 from model_kit.core.tolerances import ZERO_AREA_OF_LONGEST_EDGE_SQUARED
 
@@ -350,11 +353,46 @@ def _front_pad(centre, radius: float, crease, notch, foot_in, foot_out, *, inset
     return np.array(points), np.array(normals), slice(ends[1], ends[3])
 
 
+def _lies_in_notch(clear: float, piping: float, foot: float, thick: float, overhang: float) -> None:
+    """Refuse an arm's cord `clear` off the panel whose far side the roll does not reach past, for an
+    arm `foot` thick at its foot."""
+    stand = 2.0 * piping + clear  # the cord's far side
+    past = foot / thick * overhang
+    if not past >= stand:
+        least = math.ceil(stand / overhang * thick * 1e4) / 1e4   # up, so that it builds
+        raise ManifestError(f"rolled_arm: thick_foot {foot:g} is too thin for the cord: at the foot "
+                            f"the roll passes the outside panel by {past:.4f}, and the cord stands "
+                            f"{stand:.4f} out from it, so it would stand out past the roll instead "
+                            f"of lying in the notch under it. The least thick_foot for this cord is "
+                            f"{least:.4f}.")
+
+
+def _roll_angles(alpha: float, beta: float, roll: float, sight: Sight) -> list[float]:
+    """The angles of the points along an arm's roll, from its notch on the outside panel (`alpha`
+    under its middle) over the crown to its crease on the inside panel (`beta` over its middle)."""
+    return (_section_angles(-alpha, 0.0, roll, sight)
+            + _section_angles(0.0, math.pi / 2.0, roll, sight)
+            + _section_angles(math.pi / 2.0, math.pi - beta, roll, sight) + [math.pi - beta])
+
+
+def _check_folds(folds: dict[str, tuple[np.ndarray, np.ndarray]], sight: Sight) -> None:
+    """Refuse an arm whose roll does not fold away from a panel by more than the crease angle all
+    along. `folds` gives, by name, the roll's faces beside the panel and the panel's normal."""
+    for what, (faces, normal) in folds.items():
+        turns = np.degrees(np.arccos(np.clip(_normals(faces) @ normal, -1.0, 1.0)))
+        cloth._check_seam(f"rolled_arm, {what}", turns, sight)
+        if turns.max() < sight.crease_deg:
+            raise ManifestError(f"rolled_arm: {what} turns only {turns.max():.1f} degrees, under "
+                                f"the crease angle {sight.crease_deg}: it would draw no line. "
+                                "Give the roll more overhang, or make the arm thinner against it.")
+
+
 def _padded_arm(*, length: float, height_back: float, height_front: float, thick: float,
-                foot: float, roll: float, overhang: float, lean: float, front_pad: float,
+                foot: float, narrowed: bool, roll: float, overhang: float, lean: float, front_pad: float,
                 piping: float, sight: Sight, units_per_metre: float,
                 piece_size: float | None, cord_ends: str) -> Sewn:
-    """`rolled_arm` with a flat padded front (the module docstring's "The padded front")."""
+    """`rolled_arm` with a flat padded front (the module docstring's "The padded front"). `narrowed`
+    says that the caller gave the foot its thickness."""
     k_foot = foot / thick
     alpha = math.acos(1.0 - overhang / roll)
     beta = math.acos((thick - roll) / roll)
@@ -362,6 +400,8 @@ def _padded_arm(*, length: float, height_back: float, height_front: float, thick
     c, gap = roll - overhang, thick - overhang
     piece = cloth.piece_of(math.hypot(length, height_front, thick), piece_size)
     clear = cloth.clearance(sight, piece)
+    if narrowed:
+        _lies_in_notch(clear, piping, foot, thick, overhang)
     off = piping + clear
     if not front_pad > 2.0 * off:
         raise ManifestError(f"rolled_arm: front_pad {front_pad:g} stands out no farther than the "
@@ -381,10 +421,7 @@ def _padded_arm(*, length: float, height_back: float, height_front: float, thick
                             "too low for its roll")
     slope = (1.0 - k_foot) / (q_front - reach - q_star)     # K's growth per unit of height
     tilt = math.atan(gap * slope)
-    phis = np.array(_section_angles(-alpha, 0.0, roll, sight)
-                    + _section_angles(0.0, math.pi / 2.0, roll, sight)
-                    + _section_angles(math.pi / 2.0, math.pi - beta, roll, sight)
-                    + [math.pi - beta])
+    phis = np.array(_roll_angles(alpha, beta, roll, sight))
     crown = int(np.argmin(np.abs(phis - math.pi / 2.0)))
     turn = np.array([[math.cos(lean), math.sin(lean)], [-math.sin(lean), math.cos(lean)]])
 
@@ -445,18 +482,12 @@ def _padded_arm(*, length: float, height_back: float, height_front: float, thick
         flat([rim[i], rim[n], border[n], border[i]], x, y)
     flat(border, x, y, hubs[1])
     body = bld.done()
-    seams = {"the notch under the roll": (0, np.array([-math.cos(lean + tilt),
-                                                       -math.sin(lean + tilt), 0.0])),
-             "the crease on the inside": (span - 1, np.array([math.cos(lean), math.sin(lean),
-                                                              0.0]))}
     strips = np.stack([back[:-1], front[:-1], front[1:], back[1:]], axis=1)
-    for what, (j, normal) in seams.items():
-        turns = np.degrees(np.arccos(np.clip(_normals(strips[j:j + 1]) @ normal, -1.0, 1.0)))
-        cloth._check_seam(f"rolled_arm, {what}", turns, sight)
-        if turns.max() < sight.crease_deg:
-            raise ManifestError(f"rolled_arm: {what} turns only {turns.max():.1f} degrees, under "
-                                f"the crease angle {sight.crease_deg}: it would draw no line. "
-                                "Give the roll more overhang, or make the arm thinner against it.")
+    panel = np.array([-math.cos(lean + tilt), -math.sin(lean + tilt), 0.0])
+    _check_folds({"the notch under the roll": (strips[:1], panel),
+                  "the crease on the inside": (strips[span - 1:span],
+                                               np.array([math.cos(lean), math.sin(lean), 0.0]))},
+                 sight)
 
     # the pad: a shell of its own that stands on the arm's front inside the cord
     _, centre, k = ends[1]
@@ -474,7 +505,6 @@ def _padded_arm(*, length: float, height_back: float, height_front: float, thick
     pad = _pad_shell(line, normals, front_z + clear, min(edge, high), high, sight, units_per_metre)
 
     cord = cloth._Builder()
-    panel = seams["the notch under the roll"][1]
     path = _cord_path(np.stack([back[0], front[0]]), strips[:1], panel, off)
     path = _trim(path, piping, 2, 0, sight, piece)
     way = (path[1] - path[0]) / np.linalg.norm(path[1] - path[0])
@@ -608,35 +638,107 @@ def rolled_arm(*, length: float, height_back: float, height_front: float, thick:
     if not foot <= thick:
         raise ManifestError(f"rolled_arm: thick_foot {foot:g} is wider than thick {thick:g}: the "
                             "arm narrows from its roll toward its foot and never widens")
-    k_foot = foot / thick                       # the foot's section, as a share of the roll's
     lean = math.radians(lean_deg)
     alpha = math.acos(1.0 - overhang / roll)    # where the roll leaves the outside panel
-    beta = math.acos((thick - roll) / roll)     # where it meets the inside panel, over its middle
     reach = roll * (1.0 + math.sin(alpha))      # how far the notch lies under the crown
     if nose is not None and not nose > reach:
         raise ManifestError(f"rolled_arm: nose {nose} is tighter than the roll reaches below its "
                             f"crown, {reach:.4f}: the roll would cross itself round the front")
-    def lies_in_notch(clear: float) -> None:
-        """Refuse a cord `clear` off the panel whose far side the roll does not reach past."""
-        if thick_foot is None or piping is None:
-            return
-        stand = 2.0 * piping + clear  # the cord's far side
-        if not k_foot * overhang >= stand:
-            least = math.ceil(stand / overhang * thick * 1e4) / 1e4   # up, so that it builds
-            raise ManifestError(f"rolled_arm: thick_foot {foot:g} is too thin for the cord: at "
-                                f"the foot the roll passes the outside panel by "
-                                f"{k_foot * overhang:.4f}, and the cord stands {stand:.4f} out "
-                                f"from it, so it would stand out past the roll instead of lying "
-                                f"in the notch under it. The least thick_foot for this cord is "
-                                f"{least:.4f}.")
-
-    lies_in_notch(cloth.PIPING_CLEAR_OF_EYE * sight.gap)  # the least it can be, before the cut
+    if thick_foot is not None and piping is not None:
+        # the least it can stand off, before the cut says how large the piece is
+        _lies_in_notch(cloth.PIPING_CLEAR_OF_EYE * sight.gap, piping, foot, thick, overhang)
     if front_pad is not None:
         return _padded_arm(length=length, height_back=height_back, height_front=height_front,
-                           thick=thick, foot=foot, roll=roll, overhang=overhang, lean=lean,
+                           thick=thick, foot=foot, narrowed=thick_foot is not None, roll=roll,
+                           overhang=overhang, lean=lean,
                            front_pad=front_pad, piping=piping, sight=sight,
                            units_per_metre=units_per_metre, piece_size=piece_size,
                            cord_ends=cord_ends)
+    return _nosed_arm(length=length, height_back=height_back, height_front=height_front,
+                      thick=thick, foot=foot, narrowed=thick_foot is not None, roll=roll,
+                      overhang=overhang, lean=lean, nose=nose, piping=piping, sight=sight,
+                      units_per_metre=units_per_metre, piece_size=piece_size,
+                      cord_ends=cord_ends)
+
+
+def _nosed_arm(*, piping: float | None, sight: Sight, units_per_metre: float,
+               piece_size: float | None, cord_ends: str, **sizes) -> Sewn:
+    """`rolled_arm` with a front the roll turns down over. The rules that space the section's
+    points and the steps round the nose read one arc each, and a narrowing arm bends both ways at
+    once: so the body is measured as the `detail` check will measure it, and cut finer where a
+    facet shows."""
+    fine = 1.0
+    for _ in range(cloth.FIT_ROUNDS):
+        body, seam, under, panel = _nose_body(sight=sight, fine=fine,
+                                              units_per_metre=units_per_metre, **sizes)
+        if not _facet_shows(body, sight):
+            break
+        fine *= cloth.FIT_STEP
+    else:
+        raise ManifestError(f"rolled_arm: {cloth.FIT_ROUNDS} fitting rounds still leave a facet "
+                            f"the eye sees at {sight.gap}: give the nose or the roll more radius")
+    foot, thick, overhang, nose = (sizes[k] for k in ("foot", "thick", "overhang", "nose"))
+    if piping is None:
+        return Sewn(body, None)
+    piece = cloth.piece_of(cloth._extent(body.verts), piece_size)
+    clear = cloth.clearance(sight, piece)
+    if sizes["narrowed"]:
+        _lies_in_notch(clear, piping, foot, thick, overhang)
+    path = _cord_path(seam, under, panel, piping + clear)
+    path = _trim(_trim(path, piping, 2, 0, sight, piece), piping, 1, -1, sight, piece)
+    bend = _bend_radius(path)
+    if not bend > piping:
+        raise ManifestError(f"rolled_arm: the cord's centre line bends at a radius of {bend:.6f} "
+                            f"round the nose, not above the cord's radius {piping}: the cord would "
+                            f"pass through itself. Give the nose more radius than {nose}.")
+    path = cloth._spaced(path, piping, sight, closed=False, piece=piece)
+    if cloth._rings_meet(path, piping, sight, closed=False, piece=piece).any():
+        raise ManifestError(f"rolled_arm: two of the cord's sections cross, or stand closer "
+                            f"than its clearance {clear:.3g}, on "
+                            f"the inside of a turn of its centre line (its tightest bend radius is {_bend_radius(path):.6f}, "
+                            f"the cord's radius {piping}): the cord would fold there. Give the "
+                            f"nose more radius than {nose}, or the cord less than {piping}.")
+    cord = cloth._Builder()
+    cloth._tube(cord, path, piping, sight, units_per_metre, "piping", closed=False, piece=piece,
+                round_ends=cord_ends == "round")
+    return Sewn(body, cord.done())
+
+
+def _facet_shows(body: cloth.ClothMesh, sight: Sight) -> bool:
+    """Whether a smooth edge inside a region of an arm's `body` is blockier than the eye sees, as
+    the `detail` check reads it, with each quad cut by either diagonal. At an edge between two
+    regions the arm is meant to fold, and no finer cut changes the fold's angle: one that turns
+    just under the crease angle there is refused."""
+    regions = np.repeat(body.regions, [len(f) - 2 for f in body.faces])
+    shows = False
+    for turn in (0, 1):
+        tris = body.tris(turn)
+        es = edges.interior_edges(tris, cloth.EDGE_WELD)
+        over = edges.smooth_edges(es, sight.crease_deg) & (edges.sagittas(tris, es) > sight.gap)
+        fold = over & (regions[es.faces[:, 0]] != regions[es.faces[:, 1]])
+        if fold.any():
+            i = int(np.nonzero(fold)[0][0])
+            raise ManifestError(
+                f"rolled_arm: the fold at {np.round(es.points[es.v[i]].mean(axis=0), 4).tolist()} "
+                f"turns {es.turn_deg[i]:.1f} degrees, just under the crease angle "
+                f"{sight.crease_deg}: it would shade as a curve and show as a facet. Change the "
+                "overhang, the thick or the lean_deg so that it turns past the crease angle")
+        shows |= bool(over.any())
+    return shows
+
+
+def _nose_body(*, length: float, height_back: float, height_front: float, thick: float,
+               foot: float, narrowed: bool, roll: float, overhang: float, lean: float,
+               nose: float, sight: Sight, fine: float, units_per_metre: float
+               ) -> tuple[cloth.ClothMesh, np.ndarray, np.ndarray, np.ndarray]:
+    """The body of `_nosed_arm`, its section and nose spaced for the eye at `fine` times
+    `sight.gap`: the mesh, its notch's corners along the run, the roll's faces beside the notch,
+    and the outside panel's normal."""
+    cut = Sight(sight.gap * fine, sight.crease_deg, sight.round)
+    k_foot = foot / thick                       # the foot's section, as a share of the roll's
+    alpha = math.acos(1.0 - overhang / roll)    # where the roll leaves the outside panel
+    beta = math.acos((thick - roll) / roll)     # where it meets the inside panel, over its middle
+    reach = roll * (1.0 + math.sin(alpha))      # how far the notch lies under the crown
     # The arm upright, in the panels' own frame: p across (0 on the outside panel, + inward), q up
     # the panels, z along. The section's centre is at p = c, the inside panel at p = gap.
     c, gap = roll - overhang, thick - overhang
@@ -658,9 +760,7 @@ def rolled_arm(*, length: float, height_back: float, height_front: float, thick:
                             f"{height_front} high at the front")
     turn_from = math.atan2(up[0], up[1])        # the outline's normal as (q, z) = (sin, cos)
     to_nose = float(np.linalg.norm(start - [q_back, 0.0]))
-    phis = (_section_angles(-alpha, 0.0, roll, sight)
-            + _section_angles(0.0, math.pi / 2.0, roll, sight)
-            + _section_angles(math.pi / 2.0, math.pi - beta, roll, sight) + [math.pi - beta])
+    phis = _roll_angles(alpha, beta, roll, cut)
     v_run = np.concatenate([[0.0], np.cumsum(2.0 * roll * np.sin(np.diff(phis) / 2.0))])
     v_crown = v_run[phis.index(math.pi / 2.0)]
 
@@ -733,9 +833,9 @@ def rolled_arm(*, length: float, height_back: float, height_front: float, thick:
     # they turn, so the curve its sections make round the nose is not the nose's arc; there the
     # count is the least, from that one up, at which every joint between two rings reads within
     # the eye limit, as `detail` reads it.
-    bends = cloth.facets(nose, math.degrees(turn_from), sight)
+    bends = cloth.facets(nose, math.degrees(turn_from), cut)
     rings, ks = lay(bends)
-    while thick_foot is not None and joint_gaps(rings, ks).max() > sight.gap:
+    while narrowed and joint_gaps(rings, ks).max() > cut.gap:
         bends += 1
         rings, ks = lay(bends)
 
@@ -758,7 +858,7 @@ def rolled_arm(*, length: float, height_back: float, height_front: float, thick:
             row_uv.append((u, v + (k - 1.0) * (v - v_crown)))
         grid.append(row)
         uv.append(row_uv)
-    if thick_foot is not None:
+    if narrowed:
         # Lay each straight run flat, its crown's end at the nose where it was; then move the rings
         # round the nose (1 to last - 1) by a share of what that moved ring 1 and ring last - 1.
         uv, crown = np.array(uv), phis.index(math.pi / 2.0)
@@ -819,39 +919,11 @@ def rolled_arm(*, length: float, height_back: float, height_front: float, thick:
         return body.verts[[[grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]]
                            for i in range(last)]]
 
-    for what, normal, j in (("the notch under the roll", out_normal, 0),
-                            ("the crease on the inside", in_normal, span - 1)):
-        turns = np.degrees(np.arccos(np.clip(_normals(quads(j)) @ normal, -1.0, 1.0)))
-        cloth._check_seam(f"rolled_arm, {what}", turns, sight)
-        if turns.max() < sight.crease_deg:
-            raise ManifestError(f"rolled_arm: {what} turns only {turns.max():.1f} degrees, under "
-                                f"the crease angle {sight.crease_deg}: it would draw no line. "
-                                "Give the roll more overhang, or make the arm thinner against it.")
-    if thick_foot is not None:
+    _check_folds({"the notch under the roll": (quads(0), out_normal),
+                  "the crease on the inside": (quads(span - 1), in_normal)}, sight)
+    if narrowed:
         _check_smooth_in_float32(body, sight, "rolled_arm", ("band",))  # the faces meet square
-    if piping is None:
-        return Sewn(body, None)
-    piece = cloth.piece_of(cloth._extent(body.verts), piece_size)
-    clear = cloth.clearance(sight, piece)
-    lies_in_notch(clear)
-    path = _cord_path(body.verts[notch], quads(0), out_normal, piping + clear)
-    path = _trim(_trim(path, piping, 2, 0, sight, piece), piping, 1, -1, sight, piece)
-    bend = _bend_radius(path)
-    if not bend > piping:
-        raise ManifestError(f"rolled_arm: the cord's centre line bends at a radius of {bend:.6f} "
-                            f"round the nose, not above the cord's radius {piping}: the cord would "
-                            f"pass through itself. Give the nose more radius than {nose}.")
-    path = cloth._spaced(path, piping, sight, closed=False, piece=piece)
-    if cloth._rings_meet(path, piping, sight, closed=False, piece=piece).any():
-        raise ManifestError(f"rolled_arm: two of the cord's sections cross, or stand closer "
-                            f"than its clearance {clear:.3g}, on "
-                            f"the inside of a turn of its centre line (its tightest bend radius is {_bend_radius(path):.6f}, "
-                            f"the cord's radius {piping}): the cord would fold there. Give the "
-                            f"nose more radius than {nose}, or the cord less than {piping}.")
-    cord = cloth._Builder()
-    cloth._tube(cord, path, piping, sight, units_per_metre, "piping", closed=False, piece=piece,
-                round_ends=cord_ends == "round")
-    return Sewn(body, cord.done())
+    return body, body.verts[notch], quads(0), out_normal
 
 
 # --- the wing back -------------------------------------------------------------------------------
@@ -1535,8 +1607,7 @@ def wing_back(*, width_top: float, width_foot: float, height: float, thick: floa
         for diagonal in (0, 1):
             tris = body.tris(diagonal)
             edge = np.linalg.norm(tris - np.roll(tris, 1, axis=1), axis=2).max(axis=1)
-            area = 0.5 * np.linalg.norm(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]),
-                                        axis=1)
+            area = face_areas(tris)
             flat = np.flatnonzero(area < ZERO_AREA_OF_LONGEST_EDGE_SQUARED * edge ** 2)
             if len(flat):
                 at = tris[flat[0]].mean(axis=0)
@@ -1589,13 +1660,15 @@ def wing_back(*, width_top: float, width_foot: float, height: float, thick: floa
                           f"clearance {clear:.3g}, on the inside of a turn, so a cord of radius "
                           f"{piping} would fold there. Or give piping less than {piping}")
         cord = cloth._Builder()
-        cloth._tube(cord, path, piping, sight, units_per_metre, "piping", closed=False,
-                    piece=piece, sides=sides, round_ends=cord_ends == "round")
+        path, wide = cloth._tube(cord, path, piping, sight, units_per_metre, "piping",
+                                 closed=False, piece=piece, sides=sides,
+                                 round_ends=cord_ends == "round")
         # how far the cover comes inside the cord, by either diagonal of its quads: at each
         # section and halfway between two
         centres = np.vstack([path, (path[1:] + path[:-1]) / 2.0])
         tris = np.concatenate([body.tris(0), body.tris(1)])
-        press = piping - float(geom.closest_points(tris, centres).dist.min())
+        wide = np.concatenate([wide, (wide[1:] + wide[:-1]) / 2.0])
+        press = float((wide - geom.closest_points(tris, centres).dist).max())
         return Sewn(body, cord.done()), press
 
     # The 1-D rules that space the cut read one curve at a time; where a corner runs over a bend

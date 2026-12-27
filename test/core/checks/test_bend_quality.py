@@ -19,14 +19,15 @@ import pytest
 from model_kit.core.checks import bend_quality as bq
 from model_kit.core.checks.bend_quality import NAME, PRINCIPLE, SOURCE, BendQuality
 from model_kit.core.metagate import Unmeasured, run_gate
-from model_kit.core.slices import ring_slices
+from model_kit.core.rig import pose_world
+from model_kit.core.slices import find_rings
 from model_kit.core.tolerances import BEND_AREA_FLOOR, BEND_GIRTH_CHANGE
 
 from ..bodies.build import sweep
 from ..bodies.humanoid import humanoid_scene
 from ..bodies.quadruped import quadruped_scene
 from ..bodies.worm import worm_scene
-from .piece_scenes import chosen, tried_and_caught
+from .piece_scenes import caught, chosen, tried_and_caught
 
 BODIES = {"humanoid": humanoid_scene, "quadruped": quadruped_scene, "worm": worm_scene}
 ITEM = re.compile(r"^\S+:\S+ \S+ \S+ slice [1-7] (girth|collapse) at .+$")
@@ -57,11 +58,6 @@ def with_rig(ctx, **fields):
     pieces = {**ctx.packs[pack].pieces, name: bare}
     return dataclasses.replace(ctx, packs={**ctx.packs, pack: dataclasses.replace(
         ctx.packs[pack], pieces=pieces)})
-
-
-def caught(check, plant) -> bool:
-    found = check.run(plant.ctx, only=plant.scope, samples=plant.samples)
-    return any(f.item == plant.item for f in found)
 
 
 def kind_of(item: str) -> str:
@@ -133,7 +129,8 @@ def test_a_90_degree_twist_cannot_take_a_ring_under_the_area_floor():
         weight = turned[:, 1].copy()
         weight[far] = 1.0
         weight[~far] = 0.0
-        area = np.array([r.area for r in ring_slices(turned[faces], weight[faces], (0, 0.5, 0), 19)])
+        area = np.array([r.measure(turned).area for r in find_rings(
+            verts, faces, weight, (0, 0.5, 0), 19)])
         assert bool((area / rest).min() < BEND_AREA_FLOOR) is floor_reached, (angle, area.min())
 
 
@@ -223,8 +220,8 @@ def tube_girth(scale: float):
     verts = verts.astype(float)
     weight = verts[:, 1].copy()  # the child-side weight rises from 0 to 1 along the tube
     head = np.array([0.0, 0.5, 0.0])
-    rest = ring_slices(verts[faces], weight[faces], head, bq.SLICES)
-    joint = bq._Joint("tube", "hinge", faces, weight, rest)
+    rings = find_rings(verts, faces, weight, head, bq.SLICES)
+    joint = bq._Joint("tube", "hinge", faces, weight, rings, [r.measure(verts) for r in rings])
     posed = verts.copy()
     posed[:, [0, 2]] *= scale
     matrix = np.eye(4)
@@ -321,19 +318,77 @@ def test_a_missing_joint_range_is_no_concern_of_this_check():
     assert bare and [f.line() for f in bare] == [f.line() for f in whole]
 
 
-def test_unmeasurable_never_escapes_a_run():
-    """A ring that closes nowhere is a coverage line."""
+def test_a_ring_that_closes_nowhere_at_rest_is_a_coverage_line():
     ctx = scene("worm")
     key, _ = rig_of(ctx)
+    rest = ctx.rests[key]
+    torn = dataclasses.replace(ctx, rests={key: dataclasses.replace(
+        rest, faces={p: f[::2] for p, f in rest.faces.items()})})
+    check = BendQuality()
+    assert check.run(torn) == []
+    lines = check.coverage(torn)
+    assert any(isinstance(x, Unmeasured) and "no closed outline" in x for x in lines), lines
+    assert run_gate([check], torn, None).status == "partial"
+
+
+def test_a_pose_that_takes_the_skin_to_one_point_is_found():
+    ctx = scene("worm")
     shells = {p: np.full_like(v, 1e6) for p, v in ctx.samples["stand"].shells.items()}
     far = dataclasses.replace(ctx, samples={"stand": dataclasses.replace(
         ctx.samples["stand"], shells=shells)})
-    check = BendQuality()
-    check.run(far)
-    lines = check.coverage(far)
-    assert any(isinstance(x, Unmeasured) and "no closed outline" in x for x in lines), lines
-    assert run_gate([check], far, None).status == "partial"
-    assert key in " ".join(lines)
+    assert {f.rule for f in BendQuality().run(far)} == set(bq.KINDS)
+
+
+# --- a limb with two walls ---------------------------------------------------------------------
+
+
+def sleeved(ctx, part="arm_L", deep=0.008, off=(0.0, 0.0, 0.003)):
+    """The scene with an inner wall in one part, `deep` under its skin and moved `off` at rest, with
+    the skin's own weights, skinned as the skin is."""
+    key, _ = rig_of(ctx)
+    rest = ctx.rests[key]
+    verts, faces = rest.shells[part][0].astype(float), rest.faces[part].astype(int)
+    a, b, c = (verts[faces[:, k]] for k in range(3))
+    normal = np.zeros_like(verts)
+    for k in range(3):
+        np.add.at(normal, faces[:, k], np.cross(b - a, c - a))
+    inner = verts - deep * normal / np.linalg.norm(normal, axis=1)[:, None] + off
+    home = {bone: np.linalg.inv(m) for bone, m in pose_world(ctx.rigs[key], {}).items()}
+    share = np.asarray(rest.weights[part], dtype=float)
+    share = share / share.sum(axis=1, keepdims=True)
+    names = np.array(rest.vertex_groups[part])[rest.weight_groups[part]]
+    flat = np.column_stack([inner, np.ones(len(inner))])
+
+    def skinned(data, s):
+        out = np.zeros_like(inner)
+        for bone in rest.vertex_groups[part]:
+            by = (share * (names == bone)).sum(axis=1)
+            out += by[:, None] * (flat @ (data.bones[bone][s] @ home[bone]).T)[:, :3]
+        return out
+
+    samples = {}
+    for clip, data in ctx.samples.items():
+        walls = np.stack([skinned(data, s) for s in range(len(data.times))])
+        samples[clip] = dataclasses.replace(data, shells={**data.shells, part: np.concatenate(
+            [data.shells[part], walls.astype(np.float32)], axis=1)})
+
+    def twice(field):
+        old = getattr(rest, field)
+        return {**old, part: np.concatenate([old[part], old[part]])}
+
+    two = dataclasses.replace(
+        rest, weights=twice("weights"), weight_groups=twice("weight_groups"), labels=twice("labels"),
+        shells={**rest.shells, part: np.concatenate([rest.shells[part], inner[None].astype(np.float32)], axis=1)},
+        faces={**rest.faces, part: np.concatenate([faces, faces[:, ::-1] + len(verts)])})
+    return dataclasses.replace(ctx, rests={**ctx.rests, key: two}, samples=samples)
+
+
+def test_an_arm_with_an_inner_wall_reads_as_the_same_arm_without():
+    ctx = scene("humanoid")
+    hollow = sleeved(ctx)
+    here = [f.item for f in checker("humanoid").run(ctx) if " arm_L " in f.item]
+    assert here and [f.item for f in BendQuality().run(hollow) if " arm_L " in f.item] == here
+
 
 
 def test_a_scene_with_no_rig_has_nothing_to_say():
@@ -445,3 +500,37 @@ def test_a_vertex_with_no_skin_weight_is_unmeasured_not_a_nan_shared_across_the_
     assert len(lines) == 1 and isinstance(lines[0], Unmeasured) and "no skin weight" in lines[0]
     assert not any(" arm_L " in f.item for f in check.run(bare))
     assert run_gate([BendQuality()], bare, None).status == "partial"
+
+
+# --- clips with nothing to read ----------------------------------------------------------------------
+
+
+def unsampled(ctx):
+    return dataclasses.replace(ctx, samples={})
+
+
+def test_a_clip_with_no_samples_leaves_the_run_partial_and_is_named():
+    ctx = scene("humanoid")
+    verdict = run_gate([BendQuality()], unsampled(ctx), None)
+    assert verdict.status == "partial"
+    for clip in ctx.rig_of_clip:
+        assert f"{NAME}: skipped (no samples): {clip}" in verdict.coverage
+
+
+def test_a_rig_that_no_clip_poses_is_said():
+    ctx = dataclasses.replace(unsampled(scene("humanoid")), rig_of_clip={})
+    assert any("not applicable (no clip poses the rig)" in x for x in BendQuality().coverage(ctx))
+
+
+def test_a_joint_whose_rings_close_at_one_sample_only_is_planted_there():
+    ctx = scene("humanoid")
+    clip, samples = next(iter(ctx.samples.items()))
+    n = len(samples.times)
+    assert n > 3
+    keep = next(s for s in range(n) if s not in (0, n // 2, n - 1))
+    shells = {p: np.where(np.arange(n)[:, None, None] == keep, v, np.float32(0.0))
+              for p, v in samples.shells.items()}
+    ctx = dataclasses.replace(ctx, samples={clip: dataclasses.replace(samples, shells=shells)},
+                              rig_of_clip={clip: ctx.rig_of_clip[clip]})
+    units = [u for u in BendQuality().plants(ctx) if u.candidates]
+    assert units and all(c.samples == {keep} for u in units for c in u.candidates)

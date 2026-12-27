@@ -17,7 +17,11 @@ from typing import Any
 import numpy as np
 
 from model_kit.core.errors import ManifestError
-from model_kit.core.manifest import Layout, Pack, Placement, Stage, StageLight, WorkArea
+from model_kit.core.manifest import Layout, Pack, Stage, StageLight, WorkArea
+
+# CHOICE: 1e-9, relative and in layout units. Float64 arithmetic on a few numbers of a light's
+# size rounds near 1e-16 of them, and nobody moves a light by a millionth of a millimetre.
+STAGE_ROUNDING = 1e-9
 
 
 def resolve_lights(stage: Stage, layout: Layout, packs: Mapping[str, Pack], *,
@@ -37,9 +41,9 @@ def resolve_lights(stage: Stage, layout: Layout, packs: Mapping[str, Pack], *,
     derived: dict[str, StageLight] = {}
     for p, light in carried:
         lid = f"{p.id}.{light.id}"
-        placed = Placement(p.id, p.piece, p.pack, p.position, p.quaternion)
+        placed = p.placement()
         spot = light.kind == "spot"
-        axis = tuple(float(v) for v in placed._turn() @ np.asarray(light.axis)) if spot else None
+        axis = tuple(float(v) for v in placed.turn() @ np.asarray(light.axis)) if spot else None
         derived[lid] = StageLight(
             id=lid, kind=light.kind,
             position=tuple(float(v) for v in placed.to_world(light.point)),
@@ -72,15 +76,23 @@ def resolve_lights(stage: Stage, layout: Layout, packs: Mapping[str, Pack], *,
             for lid, light in out.items()}
 
 
+# How a light of each kind grows with the scene's scale: the power of units_per_metre.
+_SCALE_POWER = {"sun": 0, "point": 2, "spot": 2, "area": 2, "hemisphere": 0}
+
+
 def _scale(kind: str, units_per_metre: float) -> float:
     """units_per_metre ** 2 for a point, spot or area light; 1 for a sun or a hemisphere.
     Called only for a version 2 stage. A look's strength is per real metre, and the light's
     falloff is measured in layout units."""
-    return units_per_metre ** 2 if kind in ("point", "spot", "area") else 1.0
+    if kind not in _SCALE_POWER:
+        raise ManifestError(f"a light of kind {kind!r} has no known scale; known: "
+                            f"{tuple(_SCALE_POWER)}")
+    return units_per_metre ** _SCALE_POWER[kind]
 
 
 def _work_light(area: WorkArea, layout: Layout) -> StageLight:
-    """A spot above the area's subjects and points, aimed along the area's direction."""
+    """A spot above the area's subjects and points, aimed along the area's direction. Its cone
+    holds a level circle of radius `margin` round each of them."""
     pts = []
     for sid in area.subjects:
         if sid not in layout.placements:
@@ -97,12 +109,105 @@ def _work_light(area: WorkArea, layout: Layout) -> StageLight:
                             "one spot and margin is 0")
     d = np.asarray(area.direction, dtype=float)
     d = d / np.linalg.norm(d)
-    distance = area.height / -d[1]
+    light = centre - d * (area.height / -d[1])
+    names = [*area.subjects, *(f"point {i}" for i in range(len(area.points)))]
+    above = [name for name, p in zip(names, pts, strict=True) if p[1] >= light[1]]
+    if above:
+        raise ManifestError(f"stage: work area {area.id!r} hangs its light at {light[1]:g}, not "
+                            f"above {', '.join(above)}: raise its height")
+    cone = max(_half_angle(p - light, d, area.margin) for p in pts)
+    if cone >= 90:
+        raise ManifestError(f"stage: work area {area.id!r} needs a cone of {cone:.1f} degrees to "
+                            "each side to reach every subject, and a spot opens less than 90: "
+                            "raise its height, or aim it nearer to straight down")
     return StageLight(
-        id=area.id, kind="spot", position=tuple(float(v) for v in centre - d * distance),
+        id=area.id, kind="spot", position=tuple(float(v) for v in light),
         direction=tuple(float(v) for v in d), size=None,
-        cone_deg=math.degrees(math.atan(reach / distance)), blend=area.blend,
+        cone_deg=cone, blend=area.blend,
         radius_m=area.radius_m, sky_ground=None, layer=area.layer)
+
+
+def _half_angle(to: np.ndarray, aim: np.ndarray, margin: float) -> float:
+    """The largest angle, in degrees, between the unit vector `aim` and a line from the light to a
+    point of the level circle of radius `margin` round the place `to` (from the light).
+
+    A point of the circle is `to + margin (cos t, 0, sin t)`. Its angle to `aim` is largest or
+    smallest where the derivative of the cosine by `t` is 0. Written in `z = cos t + i sin t`,
+    that is a polynomial of degree 4, so every such `t` is one of its roots."""
+    aim_xz, to_xz = complex(aim[0], aim[2]), complex(to[0], to[2])
+    along, square = float(to @ aim), float(to @ to) + margin ** 2
+    half = margin / 2
+    turning = np.polysub(
+        np.polymul([aim_xz.conjugate(), 0, -aim_xz],
+                   [margin * to_xz.conjugate(), square, margin * to_xz]),
+        np.polymul([half * aim_xz.conjugate(), along, half * aim_xz],
+                   [to_xz.conjugate(), 0, -to_xz]))
+    turns = [1 + 0j, *(z / abs(z) for z in np.roots(turning) if z != 0)]
+    lines = [to + margin * np.array([z.real, 0.0, z.imag]) for z in turns]
+    return max(math.degrees(math.atan2(float(np.linalg.norm(np.cross(line, aim))),
+                                       float(line @ aim))) for line in lines)
+
+
+def record_differences(record: Mapping[str, Any], stage: Stage,
+                       lights: list[dict[str, Any]]) -> list[str]:
+    """How the bake that `record` (`bake.json`) describes differs from what `stage` asks for now,
+    one line each; empty when it is the bake of this stage. `lights` is the stage's
+    `lights_spec`. It compares the lights, the layers, the mode, the layers with baked direct
+    light and the live placements. The cameras are left out: a bake may be looked at from
+    anywhere. So are the density, the samples and the seed: they change how fine the picture is,
+    not what light it holds. So is what lights nothing: the place of a sun or a sky, which shine
+    from everywhere, the order of a glow list, and the name of a light that is otherwise the same."""
+    if "lights" not in record:
+        return ["it does not say which lights it holds"]
+    out = []
+    baked = {light["id"]: light for light in record["lights"]}
+    now = {light["id"]: light for light in lights}
+    for name in sorted(now.keys() - baked.keys()):  # the same light under another name
+        old = next((b for b in sorted(baked.keys() - now.keys())
+                    if not _changes(now[name], baked[b])), None)
+        if old is not None:
+            del now[name], baked[old]
+    for name in sorted(baked.keys() | now.keys()):
+        if name not in now:
+            out.append(f"the bake holds light {name!r}, which the stage lacks")
+        elif name not in baked:
+            out.append(f"the stage has light {name!r}, which the bake lacks")
+        else:
+            keys = _changes(now[name], baked[name])
+            if keys:
+                out.append(f"light {name!r} has another {', '.join(keys)}")
+    for what, was, asked in (
+            ("layers", record["layers"], stage.layers),
+            ("full_layers", record.get("full_layers", ()), stage.full_layers),
+            ("live placements", record.get("live", ()), stage.live)):
+        if set(was) != set(asked):
+            out.append(f"the bake's {what} are {sorted(was)}, the stage's {sorted(asked)}")
+    if record["mode"] != stage.mode:
+        out.append(f"the bake's mode is {record['mode']!r}, the stage's {stage.mode!r}")
+    return out
+
+
+def _changes(now: Mapping[str, Any], baked: Mapping[str, Any]) -> list[str]:
+    """The keys of light `now` that change its light and differ from `baked`'s."""
+    placeless = now["kind"] in ("sun", "hemisphere")
+
+    def held(light: Mapping[str, Any], key: str) -> Any:
+        value = light.get(key)
+        return sorted(value) if key == "glow" and value is not None else value
+
+    return [k for k in now if k != "id" and not (k == "position" and placeless)
+            and not _same(held(now, k), held(baked, k))]
+
+
+def _same(a: Any, b: Any) -> bool:
+    """Equal, with numbers compared to `STAGE_ROUNDING`: a light a piece carries is turned and
+    placed by arithmetic, whose last bits differ between machines."""
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(map(_same, a, b))
+    numbers = [isinstance(v, (int, float)) and not isinstance(v, bool) for v in (a, b)]
+    if all(numbers):
+        return math.isclose(a, b, rel_tol=STAGE_ROUNDING, abs_tol=STAGE_ROUNDING)
+    return a == b
 
 
 def lights_spec(lights: Mapping[str, StageLight]) -> list[dict[str, Any]]:

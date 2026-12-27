@@ -26,14 +26,14 @@ from test_bake_unwrap import corner_uv, normals, uv_areas, world_tris
 
 from model_kit import bake
 from model_kit.core.bake_data import texels
-from model_kit.core.checks.seam_jump import SAME_UV
+from model_kit.core.islands import SAME_UV
 
 pytestmark = pytest.mark.blender
 
 U = 0.747
 TEXELS_PER_M = 16  # the stage's, below
 SCALE_LIGHTS = {
-    "point": {"kind": "point", "position": [-0.5, 1.2, 0.3], "radius_m": 0.05, "layer": "point"},
+    "point": {"kind": "point", "position": [-0.5, 1.2, 0.3], "radius": 0.05, "layer": "point"},
     "spot": {"kind": "spot", "position": [0, 1.8, 0.5], "direction": [0, -1, 0],
              "cone_deg": 40, "blend": 0.3, "layer": "spot"},
     "area": {"kind": "area", "position": [0, 1.0, 1.0], "direction": [0, -0.3, -1],
@@ -50,8 +50,8 @@ def stage_at(u: float) -> dict:
     lights = {}
     for lid, spec in SCALE_LIGHTS.items():
         one = dict(spec, position=[c * u for c in spec["position"]])
-        if "radius_m" in one:
-            one["radius_m"] *= u
+        if "radius" in one:
+            one["radius"] *= u
         if "size" in one:
             one["size"] = [c * u for c in one["size"]]
         lights[lid] = one

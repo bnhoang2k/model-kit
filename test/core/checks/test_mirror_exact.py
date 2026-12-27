@@ -23,7 +23,7 @@ from model_kit.core.tolerances import WELD_OF_PIECE_SIZE
 from ..bodies.bar03 import bar03_scene
 from ..bodies.quadruped import quadruped_scene
 from ..shapes import box
-from .piece_scenes import accepted, make_ctx, refuses_the_core, tried_and_caught
+from .piece_scenes import accepted, make_ctx, refuses_the_core, tried_and_caught, with_part_record
 
 SHIN_SPECK = Path(__file__).resolve().parents[1] / "fixtures" / "regressions" / "shin_speck.npz"
 BAR03 = piece_key("chibi", "chibi")
@@ -220,7 +220,7 @@ def test_a_part_with_two_possible_twins_is_unmeasured_not_guessed():
     view = view_of(ctx, ANIMAL)
     left = next(p for p in view.piece.parts if p.name == "leg_hind_L")
     twin = dataclasses.replace(left, name="leg_hind_L2")
-    ctx = pieces.with_part_record(ctx, view, twin)
+    ctx = with_part_record(ctx, view, twin)
     pairs, unpaired = pairs_of(view_of(ctx, ANIMAL))
     assert [p.target for p in pairs] == ["leg_fore_R"]
     assert unpaired and all("no one twin" in why for why in unpaired)
@@ -237,7 +237,7 @@ def with_sleeves(ctx, sides="LR", swap_right=False):
     view = view_of(ctx, ANIMAL)
     for side in sides:
         leg = next(p for p in view.piece.parts if p.name == f"leg_hind_{side}")
-        ctx = pieces.with_part_record(ctx, view_of(ctx, ANIMAL),
+        ctx = with_part_record(ctx, view_of(ctx, ANIMAL),
                                       dataclasses.replace(leg, name=f"sleeve_{side}"))
     parts = ctx.pieces[ANIMAL].parts
     grown = {side: parts[f"leg_hind_{side}"] * 1.1 for side in sides}

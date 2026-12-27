@@ -3,9 +3,10 @@ import dataclasses
 import pytest
 
 from model_kit.core import gate
+from model_kit.core.checks import mirror_pair
 from model_kit.core.checks.mirror_pair import MirrorPair
 from model_kit.core.errors import BlindCheck, ManifestError
-from model_kit.core.manifest import FloorGear, Placement
+from model_kit.core.manifest import FloorGear, Placement, Prop, Ref
 from model_kit.core.metagate import Unmeasured, run_gate
 from model_kit.core.tolerances import CALIBRATION_FAIL, CALIBRATION_PASS
 
@@ -25,6 +26,7 @@ from .piece_scenes import accepted, refuses_the_core, tried_and_caught
 from .sight_scenes import unviewed, viewed
 
 HEAD = "play_L mirror-of play"
+EVERY = [f"{HEAD} {kind}[{i}]" for kind in ("holds", "targets") for i in (0, 1)]  # of a side
 
 
 def findings(ctx, only=None):
@@ -94,9 +96,8 @@ def moved_left_hold(ctx, gap):
 def test_calibration_half_the_limit_passes_and_double_fails():
     ctx = make_ctx()
     assert findings(moved_left_hold(ctx, CALIBRATION_PASS * LIMIT)) == []
-    # the left hold is the partner of the right one, and the right one of the left
-    assert items(moved_left_hold(ctx, CALIBRATION_FAIL * LIMIT)) == [f"{HEAD} holds[0]",
-                                                                      f"{HEAD} holds[1]"]
+    # the left hold is the partner of the right one, and the right one of the left; the arms aim there
+    assert items(moved_left_hold(ctx, CALIBRATION_FAIL * LIMIT)) == EVERY
 
 
 def test_a_source_hold_with_no_partner_on_the_other_side_fails():
@@ -136,6 +137,103 @@ def test_a_target_at_another_key_fails():
     clip = make_ctx().clips["play_L"]
     targets = (dataclasses.replace(clip.targets[0], key=6), clip.targets[1])
     assert items(with_clip(make_ctx(), "play_L", targets=targets)) == [f"{HEAD} targets[0]"]
+
+
+def with_target(ctx, clip, j, **fields):
+    targets = list(ctx.clips[clip].targets)
+    targets[j] = dataclasses.replace(targets[j], **fields)
+    return with_clip(ctx, clip, targets=tuple(targets))
+
+
+def ref(text):
+    return Ref.parse(text)
+
+
+@pytest.mark.parametrize("fields", [
+    {"ref": ref("kit:Deck.hold_R")}, {"offset": (0.0, 5.0, 0.0)}, {"offset": (2 * LIMIT, 0.0, 0.0)},
+    {"ref": ref("rig:head")}], ids=["crossed arm", "metres away", "just off", "on a bone"])
+def test_a_target_that_aims_at_another_place_fails(fields):
+    """The mirrored left arm aims at the left hold."""
+    ctx = with_target(make_ctx(), "play_L", 0, **fields)
+    (found,) = findings(ctx)
+    assert (found.item, found.rule) == (f"{HEAD} targets[0]", mirror_pair.AIM)
+
+
+def test_an_offset_is_mirrored_across_the_station_and_not_copied():
+    ctx = with_target(make_ctx(), "play", 0, offset=(0.05, 0.02, 0.01))
+    assert items(with_target(ctx, "play_L", 0, offset=(-0.05, 0.02, 0.01))) == []
+    assert items(with_target(ctx, "play_L", 0, offset=(0.05, 0.02, 0.01))) == [f"{HEAD} targets[0]"]
+
+
+def test_the_place_counts_and_not_the_name_of_the_hold():
+    """The hold on the centre plane, with an offset out to the left hold."""
+    ctx = with_target(make_ctx(), "play_L", 0, ref=ref("kit:Deck.hold_B"), offset=(-0.1, 0.0, 0.0))
+    assert items(ctx) == []
+
+
+@pytest.mark.parametrize("name", ["seat_1", "jack", "front"])
+def test_a_seat_a_mount_and_a_use_are_mirrored_too(name):
+    point = {"seat_1": 0.0, "jack": 0.15, "front": 0.0}[name]
+    ctx = with_target(make_ctx(), "play", 0, ref=ref(f"kit:Deck.{name}"), offset=(0.02, 0.0, 0.0))
+    aim = {"ref": ref(f"kit:Deck.{name}"), "offset": (-2 * point - 0.02, 0.0, 0.0)}
+    assert items(with_target(ctx, "play_L", 0, **aim)) == []
+    assert items(with_target(ctx, "play_L", 0, ref=aim["ref"], offset=(0.02, 0.0, 0.0))) == [
+        f"{HEAD} targets[0]"]
+
+
+@pytest.mark.parametrize("off", [0.0, 0.1], ids=["in the middle", "to one side"])
+def test_a_both_sides_hold_is_its_own_mirror_for_a_target_too(off):
+    """A lever that stands to one side: each hand holds it, and each arm aims at it."""
+    ctx = with_hold(make_ctx(), "hold_B", point=(off, TOP, HOLD_Z))
+    lever = ref("kit:Deck.hold_B")
+    ctx = with_target(ctx, "play", 0, ref=lever, offset=(0.02, 0.0, 0.0))
+    ctx = with_target(ctx, "play_L", 0, ref=lever, offset=(-0.02, 0.0, 0.0))
+    assert findings(ctx) == []
+    assert items(with_target(ctx, "play_L", 0, offset=(0.02 + 2 * LIMIT, 0.0, 0.0))) == [
+        f"{HEAD} targets[0]"]
+    assert plants_caught(MirrorPair(), ctx)
+
+
+def carried(clip, **bones):
+    """A prop per name, a piece of its own, each on its bone."""
+    return {name: Prop(name, name.capitalize(), "kit", bone, (0.0, 0.0, 0.0),
+                       (0.0, 0.0, 0.0, 1.0), (clip.frames,)) for name, bone in bones.items()}
+
+
+@pytest.mark.parametrize(("mirrored", "tool", "ok"), [
+    ({"stick_R": "hand.R", "stick_L": "hand.L"}, "stick_L", True),
+    ({"stick_R": "hand.R", "stick_L": "hand.L"}, "stick_R", False),
+    ({"stick_R": "hand.L"}, "stick_R", True),  # one stick, now in the other hand
+    ({"stick_R": "hand.L", "spoon": "hand.L"}, "spoon", False),
+    ({"spoon": "hand.L"}, "spoon", True),  # a tool made for the other hand is another piece
+    ({"stick_R": "hand.R"}, "stick_R", False), ({}, None, False)])
+def test_a_mirrored_tool_is_the_one_in_the_other_hand(mirrored, tool, ok):
+    ctx = make_ctx()
+    ctx = with_clip(ctx, "play", props=carried(ctx.clips["play"], stick_R="hand.R", stick_L="hand.L"))
+    ctx = with_clip(ctx, "play_L", props=carried(ctx.clips["play_L"], **mirrored))
+    ctx = with_target(with_target(ctx, "play", 0, tool="stick_R"), "play_L", 0, tool=tool)
+    found = findings(ctx)
+    if ok:
+        assert found == []
+    else:
+        assert [(f.item, f.rule) for f in found] == [(f"{HEAD} targets[0]", mirror_pair.TARGET)]
+
+
+def test_a_tool_on_the_mirrored_clip_alone_fails():
+    ctx = make_ctx()
+    ctx = with_clip(ctx, "play_L", props=carried(ctx.clips["play_L"], stick="hand.L"))
+    (found,) = findings(with_target(ctx, "play_L", 0, tool="stick"))
+    assert "(no tool)" in found.detail and found.rule == mirror_pair.TARGET
+
+
+def test_a_target_on_a_bone_maps_to_the_mirrored_bone():
+    ctx = with_target(make_ctx(), "play", 0, ref=ref("rig:body"))
+    assert items(ctx) == [f"{HEAD} targets[0]"]
+    same = with_target(ctx, "play_L", 0, ref=ref("rig:body"))  # in no pair: its own mirror
+    assert items(same) == [] and not [x for x in MirrorPair().coverage(same) if "aims" in x]
+    moved = with_target(same, "play_L", 0, offset=(0.1, 0.0, 0.0))
+    (line,) = [x for x in MirrorPair().coverage(moved) if "aims" in x]
+    assert items(moved) == [] and isinstance(line, Unmeasured) and line.endswith("targets[0]")
 
 
 # --- the rest ---------------------------------------------------------------------------------
@@ -196,14 +294,12 @@ def test_mirror_pair_without_mirror_is_not_applicable():
 
 
 def test_mirror_pair_plants_never_call_the_core(monkeypatch):
-    from model_kit.core.checks import mirror_pair
-
     ctx = make_ctx()
     want = sorted(u.item for u in MirrorPair().plants(ctx))
     refuses_the_core(monkeypatch, mirror_pair, "_findings", "_entries", "_hold_entry",
                      "_target_entry")
     monkeypatch.setattr(MirrorPair, "run", lambda *a, **k: 1 / 0)
-    assert sorted(u.item for u in MirrorPair().plants(ctx)) == want and len(want) == 5
+    assert sorted(u.item for u in MirrorPair().plants(ctx)) == want and len(want) == 7
 
 
 def test_mirror_pair_plants_caught_on_two_stations():
@@ -211,9 +307,11 @@ def test_mirror_pair_plants_caught_on_two_stations():
     ctx = with_bench()
     assert findings(ctx) == []
     got = tried_and_caught(MirrorPair(), ctx)
+    # a target has two units: its key and chain, and its aim
     assert sorted(got) == sorted(f"{clip}_L mirror-of {clip} {kind}[{i}]"
                                  for clip in ("play", "rest")
-                                 for kind, n in (("holds", 3), ("targets", 2)) for i in range(n))
+                                 for kind, n in (("holds", 3), ("targets", 2), ("targets", 2))
+                                 for i in range(n))
     assert run_gate([MirrorPair()], ctx, None).status == "passed"
 
 
@@ -234,7 +332,7 @@ def test_a_piece_with_no_view_leaves_a_side_hold_unmeasured_and_a_both_hold_judg
     assert findings(ctx) == []  # no contact length: nothing to compare the reflected point with
     lines = [x for x in MirrorPair().coverage(ctx) if "no view" in x]
     assert {str(x).rsplit(": ", 1)[1] for x in lines} == {f"{HEAD} holds[0]",
-                                                          f"{HEAD} holds[1]"}
+                                                          f"{HEAD} holds[1]", *EVERY[2:]}
     assert all(isinstance(x, Unmeasured) for x in lines)
     assert run_gate([MirrorPair()], ctx, None).status == "partial"
     # source hold 2 is the both-sides hold: it needs no length and is still judged
@@ -245,5 +343,5 @@ def test_a_piece_with_no_view_leaves_a_side_hold_unmeasured_and_a_both_hold_judg
 
 def test_the_reach_follows_the_pieces_view():
     ctx = moved_left_hold(make_ctx(), 3 * LIMIT)
-    assert items(ctx) == [f"{HEAD} holds[0]", f"{HEAD} holds[1]"]
+    assert items(ctx) == EVERY
     assert items(viewed(ctx, 5 * LIMIT)) == []

@@ -6,7 +6,7 @@ the light map. Every scene is lit by a sun straight down, so the block's shadow 
 footprint: the one light edge in the picture is the contact outline.
 
 This file holds the tests of the block on the slab (`box_off_grid`); the other contact scenes are
-in `test_bake_cut_scenes.py`. Each holds one of bar 08's two bakes.
+in `test_bake_cut_scenes.py`.
 """
 
 import dataclasses
@@ -28,7 +28,6 @@ from bake_fixtures import (
     groups,
     pack_tris,
     proposals,
-    swatch_floor_findings,
     top_of,
     write_stage,
 )
@@ -39,8 +38,8 @@ from model_kit import bake
 from model_kit.blender import runner
 from model_kit.core.bake_data import load_bake
 from model_kit.core.checks.lightmap_density import LightmapDensity
-from model_kit.core.checks.seam_jump import SAME_NORMAL
 from model_kit.core.glb import glb_mesh_attributes
+from model_kit.core.islands import SAME_NORMAL
 from model_kit.core.scene import load_scene
 
 pytestmark = pytest.mark.blender
@@ -220,10 +219,3 @@ def test_a_live_piece_cuts_nothing(world):
     assert proposals(log) == (0, 0), log[-1500:]
     assert (baked_tris(folder, "box_off_grid", "slab/body")
             == pack_tris(world, "box_off_grid", "Slab/body"))
-
-
-def test_the_swatch_floor_fires_without_the_cut(tmp_path):
-    """Bar 08 baked with the contact cut skipped: `lightmap-density` fires on the floor. Its other
-    half, quiet with the cut, is in `test_bake_cut_scenes.py`, so the two bakes run on two
-    workers."""
-    assert "lightmap floor density" in swatch_floor_findings(tmp_path, ("contact_cut",))

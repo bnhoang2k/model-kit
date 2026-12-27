@@ -17,6 +17,7 @@ import tempfile
 from pathlib import Path
 
 from model_kit.bars_build import BuildFailed, install_bar
+from model_kit.core.errors import ManifestError
 
 HERE = Path(__file__).resolve().parent
 PACK = "sorter_toy"
@@ -37,5 +38,5 @@ def build() -> None:
 if __name__ == "__main__":
     try:
         build()
-    except BuildFailed as exc:
+    except (BuildFailed, ManifestError) as exc:
         sys.exit(str(exc))

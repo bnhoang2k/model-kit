@@ -2,17 +2,24 @@
 
 import dataclasses
 import json
+import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 from run_limits import HANG
 
 from model_kit.blender.runner import frozen_copy, run_blender
-from model_kit.core.glb import read_glb_json
+from model_kit.core.glb import glb_mesh_attributes, glb_nodes, node_name, read_glb_json
 from model_kit.core.manifest import load_clips, load_pack
+from model_kit.core.scene import load_scene
 from model_kit.core.units import load_style
 
 BAR = Path(__file__).resolve().parents[2] / "bars" / "03-chibi"
+SRC = BAR.parents[1] / "src"
 
 pytestmark = pytest.mark.blender
 
@@ -126,6 +133,26 @@ def test_second_build_is_byte_identical(built):
     assert (built["two"] / "chibi.pack.json").read_bytes() == first
 
 
+def test_the_build_writes_the_committed_model(built):
+    """A maker that gives a part other points by a hair changes a shipped file. The bar is built on
+    macOS. Elsewhere the last bit of a float differs, which gives the shins' metaballs polygons in
+    another order, so there the shins are left out and the others are compared to that bit."""
+    new, old = built["one"] / "chibi.glb", BAR / "chibi.glb"
+    if sys.platform == "darwin":
+        assert new.read_bytes() == old.read_bytes()
+    nodes = [n.name for n in glb_nodes(old)]
+    assert [n.name for n in glb_nodes(new)] == nodes
+    solid = [p.name for p in _pack(BAR / "chibi.pack.json").pieces["chibi"].parts
+             if not p.name.startswith("shin")]
+    assert len(solid) == 8
+    for name in solid:
+        got, want = (glb_mesh_attributes(glb, node_name("chibi", name)) for glb in (new, old))
+        assert sorted(got) == sorted(want)
+        for key, values in want.items():
+            assert np.array_equal(got[key].shape, values.shape), (name, key)
+            assert np.allclose(got[key], values, rtol=0.0, atol=1e-6), (name, key)
+
+
 def test_eight_closed_outward_parts_and_two_printed_eyes(built):
     parts = built["check"]["parts"]
     authored = _pack(BAR / "chibi.pack.json").pieces["chibi"]
@@ -212,3 +239,15 @@ def test_idle_keeps_the_feet_planted():
     lift = next(c for c in keys["curves"]
                 if c["bone"] == "body" and c["path"] == "location" and c["index"] == 1)
     assert max(k[1] for k in lift["keys"]) > 0.0
+
+
+def test_a_copy_outside_the_repository_rebuilds(tmp_path):
+    """The guide sends a user's copy of the bar to `rebuild.py`. Blender has no kit of its own."""
+    copy = tmp_path / "chibi"
+    shutil.copytree(BAR, copy, ignore=shutil.ignore_patterns("scene", "*.glb", "*.png"))
+    done = subprocess.run([sys.executable, "-m", "model_kit.cli", "build", "rebuild.py"], cwd=copy,
+                          env={**os.environ, "PYTHONPATH": str(SRC)}, capture_output=True,
+                          text=True, timeout=HANG, check=False)
+    assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
+    assert (copy / "scene" / "sources" / "build.py").read_bytes() == (BAR / "build.py").read_bytes()
+    assert load_scene(copy / "scene").packs.keys() == {"chibi"}

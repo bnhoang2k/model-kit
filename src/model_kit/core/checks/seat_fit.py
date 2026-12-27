@@ -9,7 +9,7 @@ seat's front edge by more than `SKIN_OF_EFFECTOR` times `r`. `r` is the rig's sm
 support radius (`core.supports.body_radius`).
 
 - **The front edge** is the furthest point of the seat's `surface` parts along the seat's facing,
-  measured from the seat point, at the placed transform (`front_edge`). The facing is flattened to
+  measured from the seat point, at the placed transform (`_seats`). The facing is flattened to
   the ground plane and made unit length, as `targets.seat_root` does for the sitter's root. The
   edge is a line across the facing, so how far a knee lies to the side does not matter.
 - **The margin** is a design call. A knee joint's centre sits forward of the knee crease, so a
@@ -96,27 +96,6 @@ def _reach(points: np.ndarray, seat: Seat, full: np.ndarray, facing, ref: Ref) -
     facing, after the map `full` to the world."""
     forward = _forward(facing, f"seat {ref}")
     return float(((points - np.asarray(seat.point, dtype=float)) @ full.T @ forward).max())
-
-
-def front_edge(ctx: SceneCtx, seat_ref: Ref, clip: Clip | None = None, s: int = 0) -> float:
-    """How far the seat's surface parts reach along the seat's facing, from the seat point: the
-    largest distance along the flattened facing, in world units.
-
-    With a `clip`, the seat is read as the clip places it at sample `s` (the placement of a floor
-    piece, the sampled pose of a carried prop). With none, it is read in the piece's own frame."""
-    found = anchor(ctx.packs, seat_ref, clip=clip)
-    if found.kind != "seat":
-        raise Unmeasurable(f"{seat_ref} names a {found.kind}, not a seat")
-    seat = found.item
-    points = _surface(ctx, seat_ref, clip)
-    if clip is None:
-        return _reach(points, seat, np.eye(3), seat.facing, seat_ref)
-    samples = ctx.samples.get(clip.name)
-    if samples is None:
-        raise Unmeasurable(f"clip {clip.name!r} has no samples to place the seat by")
-    res = resolve_ref(ctx, clip.name, seat_ref, float(samples.times[s]))
-    return _reach(points, seat, res.full, res.frame @ np.asarray(seat.facing, dtype=float),
-                  seat_ref)
 
 
 # --- one prepared clip ---------------------------------------------------------------------------

@@ -12,7 +12,7 @@ from functools import cache
 import numpy as np
 import pytest
 
-from model_kit.core.checks.seat_fit import NAME, PRINCIPLE, SOURCE, SeatFit, front_edge
+from model_kit.core.checks.seat_fit import NAME, PRINCIPLE, SOURCE, SeatFit, _seats
 from model_kit.core.errors import ManifestError, Unmeasurable
 from model_kit.core.manifest import FloorGear, Prop, Ref
 from model_kit.core.metagate import Finding, Unmeasured, run_gate
@@ -24,7 +24,7 @@ from ..bodies.humanoid import humanoid_scene
 from ..bodies.quadruped import quadruped_scene
 from ..bodies.worm import worm_scene
 from ..test_scene import shop_ctx
-from .piece_scenes import chosen, tried_and_caught
+from .piece_scenes import caught, chosen, tried_and_caught
 
 SEATS = {"sit_chair": 0.39, "sit_bench": 0.33}  # the front edge from the seat point, in metres
 SEAT_POINT_Z = -0.03  # both seats: the seat point is 0.03 behind the floor point under the seat
@@ -39,11 +39,6 @@ def scene(body: str = "humanoid") -> SceneCtx:
 def tolerance(ctx: SceneCtx, clip: str) -> float:
     key = ctx.rig_of_clip[clip]
     return SKIN_OF_EFFECTOR * body_radius(rig_spec(ctx, clip), ctx.rests[key])
-
-
-def caught(check, plant) -> bool:
-    found = check.run(plant.ctx, only=plant.scope, samples=plant.samples)
-    return any(f.item == plant.item for f in found)
 
 
 def item(clip: str, bone: str = "knee.L") -> str:
@@ -122,37 +117,39 @@ def turned(ctx: SceneCtx, clip: str, degrees: float, shift) -> SceneCtx:
 # --- the front edge ---------------------------------------------------------------------------------
 
 
+def front_edge(ctx: SceneCtx, clip: str) -> float:
+    """How far the clip's seat reaches along its facing from the seat point, as the check reads it
+    at the clip's first sample."""
+    return _seats(ctx, ctx.clips[clip], ctx.samples[clip], [0])[0].edge
+
+
 @pytest.mark.parametrize("clip", list(SEATS))
 def test_front_edge_of_a_box_seat(clip):
     """The seat's surface is one box: the edge is its front face, from the seat point."""
-    ctx = scene()
-    ref = ctx.clips[clip].seat
-    assert front_edge(ctx, ref) == pytest.approx(SEATS[clip])  # in the piece's own frame
-    assert front_edge(ctx, ref, ctx.clips[clip]) == pytest.approx(SEATS[clip])  # as placed
+    assert front_edge(scene(), clip) == pytest.approx(SEATS[clip])
 
 
 def test_the_front_edge_follows_the_placement():
     """A seat turned a quarter round and moved still reaches the same distance along its facing."""
     ctx = turned(scene(), "sit_chair", 90.0, (3.0, 0.0, -2.0))
-    clip = ctx.clips["sit_chair"]
-    assert front_edge(ctx, clip.seat, clip) == pytest.approx(SEATS["sit_chair"])
+    assert front_edge(ctx, "sit_chair") == pytest.approx(SEATS["sit_chair"])
 
 
 def test_the_edge_is_taken_from_the_surface_parts_alone():
     """The chair's back rises behind the seat, the legs stand under it: neither is the surface."""
     ctx = scene()
-    ref = ctx.clips["sit_chair"].seat
     piece = ctx.pieces["humanoid:Chair"]
     assert set(piece.parts) > {"seat"}
     deeper = dataclasses.replace(piece, parts={**piece.parts, "back": piece.parts["back"] + [0, 0, 1.0]})
     ctx = dataclasses.replace(ctx, pieces={**ctx.pieces, "humanoid:Chair": deeper})
-    assert front_edge(ctx, ref) == pytest.approx(SEATS["sit_chair"])
+    assert front_edge(ctx, "sit_chair") == pytest.approx(SEATS["sit_chair"])
 
 
 def test_front_edge_of_something_that_is_no_seat_raises():
     ctx = scene()
+    clip = dataclasses.replace(ctx.clips["sit_chair"], seat=Ref.parse("humanoid:Chair.sit"))
     with pytest.raises(Unmeasurable, match="not a seat"):
-        front_edge(ctx, Ref.parse("humanoid:Chair.sit"))
+        front_edge(dataclasses.replace(ctx, clips={**ctx.clips, "sit_chair": clip}), "sit_chair")
 
 
 # --- knees past the edge pass --------------------------------------------------------------------------

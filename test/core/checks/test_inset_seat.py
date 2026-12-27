@@ -36,8 +36,15 @@ from ..bodies.bar03 import bar03_scene
 from ..bodies.build import SEEN_FLOOR
 from ..bodies.humanoid import humanoid_scene
 from ..bodies.test_regressions import _chibi, _mesh
-from ..shapes import block, open_plate
-from .piece_scenes import caught, make_ctx, plants_caught, refuses_the_core
+from ..shapes import block, box, open_plate, turned
+from .piece_scenes import (
+    caught,
+    make_ctx,
+    plants_caught,
+    refuses_the_core,
+    with_part_record,
+    with_parts,
+)
 from .sight_scenes import viewed
 
 CHECK = InsetSeat()
@@ -248,7 +255,7 @@ def test_a_rim_that_sits_wholly_outside_or_on_the_host_does_not_weave():
     assert findings(on) == []  # rim on the surface within the reach
     # a thick lens whose back is deep (an inset part) and whose rim stands 1 cm outside
     out = scene({"lens": lens(h=0.04, centre=(0.0, HOST_TOP + 0.01, 0.0))}, LENS_SPEC)
-    reading = inset_seat._read(out, next(iter(pieces.measured_pieces(out, {"assembly"}))),
+    reading = inset_seat._read(next(iter(pieces.measured_pieces(out, {"assembly"}))),
                                next(p for p in pieces.measured_pieces(out, {"assembly"})
                                     .__next__().parts if p.name == "lens"))
     assert reading.kind == "inset"  # so the weave rule really ran
@@ -489,7 +496,7 @@ def chibi_scene():
     geometry["lens"] = aligned(shape, at.normal[0], at.point[0] - at.normal[0] * 0.005)
     record = Part(name="lens", listed="eye", shape="blob", on="head", group="eyes", role="eyes",
                   bones=(), bind=None)
-    ctx = pieces.with_part_record(pieces.with_geometry(ctx, view, geometry), view, record)
+    ctx = with_part_record(pieces.with_geometry(ctx, view, geometry), view, record)
     return with_view(ctx, sight.seen_distance(0.002, 0.747), piece="chibi:chibi")
 
 
@@ -513,7 +520,7 @@ def test_the_seated_fixtures_are_quiet_and_their_parts_are_inset():
         assert findings(ctx) == [], piece
         (view,) = [v for v in pieces.measured_pieces(ctx, {"assembly"}) if v.key == piece]
         lens_part = next(p for p in view.parts if p.name == "lens")
-        assert inset_seat._read(ctx, view, lens_part).kind == "inset", piece
+        assert inset_seat._read(view, lens_part).kind == "inset", piece
         assert not [x for x in CHECK.coverage(ctx) if isinstance(x, Unmeasured)], piece
 
 
@@ -675,3 +682,38 @@ def test_d7_eye_without_a_view_is_unmeasured_not_quiet():
     ctx = with_view(d7_scene(), None, piece="chibi:chibi")
     assert findings(ctx) == []
     assert any("view" in x for x in CHECK.coverage(ctx) if isinstance(x, Unmeasured))
+
+
+# --- a printed patch too coarse for its host's curve ------------------------------------------
+
+
+def on_a_ball(cells, off=0.0, ball_faces=48, radius=0.4, half=0.25):
+    """A ball and an open square patch of `cells` by `cells`, its corners `off` off the ball's top."""
+    turn = np.linspace(0.0, np.pi, ball_faces // 2 + 1)[1:-1].tolist()
+    side = [(radius * math.sin(a), radius * (1.0 - math.cos(a))) for a in turn]
+    ball = turned([(0.0, 0.0), *side, (0.0, 2.0 * radius)], sides=ball_faces)
+    flat = patch(half=half, n=cells, y=0.0)
+    index = geom.SurfaceIndex(ball)
+    centre = np.array([0.0, radius, 0.0])
+    ways = flat + [0.0, np.sqrt(radius**2 - half**2), 0.0]
+    ways = ways / np.linalg.norm(ways, axis=2, keepdims=True)
+    points = index.closest((centre + radius * ways).reshape(-1, 3)).point + off * ways.reshape(-1, 3)
+    ctx = make_ctx({"base": ball, "mark": points.reshape(-1, 3, 3)},
+                   {**HOST_SPEC, "mark": {"on": "base", "role": "decal", "shape": "decal"}})
+    return with_view(dataclasses.replace(ctx, style=style()))
+
+
+def test_a_patch_whose_middle_is_buried_in_a_curved_host_is_found():
+    (found,) = findings(on_a_ball(1))
+    assert (found.item, found.rule) == ("kit:Thing mark lifts off base", inset_seat.PRINTED)
+    assert "too coarse" in found.detail
+    assert findings(on_a_ball(40, half=0.05)) == []  # small faces: the ball is flat under each
+
+
+def test_a_middle_that_stands_off_a_hollow_host_is_not_judged():
+    """Only the buried side is: a decal stands the contact length off its host, so any sag of a sound
+    one on a hollow host puts its middle past it."""
+    ctx = on_a_ball(1)
+    ball = ctx.pieces["kit:Thing"].parts["base"]
+    room = np.concatenate([box((-1.0, -0.5, -1.0), (1.0, 1.5, 1.0)), ball[:, ::-1]])
+    assert findings(with_parts(ctx, base=room)) == []

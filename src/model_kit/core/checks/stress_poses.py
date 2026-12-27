@@ -65,7 +65,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from model_kit.core.checks.entries import unit
+from model_kit.core.checks.entries import first_middle_last, unit
 from model_kit.core.checks.overlap import (
     body_contact_plants,
     body_contacts,
@@ -75,7 +75,7 @@ from model_kit.core.checks.overlap import (
     room_ladder,
 )
 from model_kit.core.errors import Unmeasurable
-from model_kit.core.geom import SurfaceIndex, self_cuts, weld
+from model_kit.core.geom import SurfaceIndex, face_normals, self_cuts, weld
 from model_kit.core.manifest import RigSpec
 from model_kit.core.manifest.rig import bending_joints
 from model_kit.core.metagate import Finding, PlantUnit, Unmeasured
@@ -157,7 +157,7 @@ def _unit(v: np.ndarray) -> np.ndarray:
 
 
 def _normals(tris: np.ndarray) -> np.ndarray:
-    return _unit(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]))
+    return _unit(face_normals(tris))
 
 
 def _main_bones(rest: RigRest, part: str) -> np.ndarray:
@@ -391,12 +391,12 @@ def _wanted(fixed: _Fixed, only: Collection[str] | None, samples: frozenset[int]
 
 
 def _measure(fixed: _Fixed, scene: SceneCtx, rig: RigData, only: Collection[str] | None,
-             samples: frozenset[int], pristine: bool = True, skipped: list[str] | None = None
-             ) -> list[Finding]:
+             samples: frozenset[int], pristine: bool = True) -> list[Finding]:
     """The findings of one rig over the stress scene `scene`. `pristine` says the samples are the
     poses as `stress_scene` made them; a scene with edited samples (a plant) is not, and then
     every vertex that is not where its pose puts it is measured alone. When overlap cannot read
-    the body test C (`Unmeasurable`), C gives no finding and the reason goes to `skipped`."""
+    the body test C (`Unmeasurable`), C gives no finding: `coverage` names the reason, which
+    `body_unreadable` reads from the same test."""
     wanted = _wanted(fixed, only, samples)
     if not wanted:
         return []
@@ -413,10 +413,8 @@ def _measure(fixed: _Fixed, scene: SceneCtx, rig: RigData, only: Collection[str]
             together[s] = np.concatenate([bodies[s][part] for part in fixed.parts])
         try:
             contacts = body_contacts(scene, clip, frozenset() if every else ids, together)
-        except Unmeasurable as err:
+        except Unmeasurable:  # coverage says why
             contacts = []
-            if skipped is not None:
-                skipped.append(str(err))
         for c in contacts:
             if "C" in wanted.get(c.sample, ()):
                 found.append(Finding(NAME, f"{head[c.sample]} C {c.a} x {c.b}",
@@ -572,11 +570,6 @@ def _inverted_candidates(fixed: _Fixed, scene: SceneCtx, s: int
             yield f"{fixed.key} {fixed.poses[s].name} inverted {part}", moved
 
 
-def _plant_samples(n: int) -> list[int]:
-    """The poses a plant may go at: the first, the middle and the last."""
-    return list(dict.fromkeys([0, n // 2, n - 1]))
-
-
 # What a kind says when it judges no item at all.
 _NO_ITEM = {
     "C": "no pair of closed body shells is judged",
@@ -620,7 +613,7 @@ def _units(rig: _Rig) -> list[PlantUnit]:
     reason, which the gate stops on. A kind that judges no item says so."""
     fixed, scene = rig.fixed, rig.scene
     clip = scene.clips[STRESS_CLIP]
-    poses = _plant_samples(len(fixed.poses))
+    poses = first_middle_last(range(len(fixed.poses)))
     out: list[PlantUnit] = []
 
     def first(s: int, kind: str) -> tuple[str | None, list[SceneCtx]]:

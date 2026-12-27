@@ -47,8 +47,9 @@ If that cuts, it is tried along each of 26 fixed ways (the 13 directions crossin
 signs), the ways nearest its pull first, and it comes away when any one is clear. A group at the
 piece's centre has no pull and is tried along the 26. Along a way the group moves out in 21 equal
 shares of the piece size from 0 to 1. Each pair is measured as `crossings` does, with the same
-limit (half the thinner part's thickness), and cuts when the space it shares is deeper than it was
-at rest by more than that limit (a seat at rest is `crossings`' to allow). So the check is never
+limit (half the thinner part's thickness), and cuts when the space it shares is deeper than that
+limit and, for a pair that shares space at rest, deeper than at rest by more than the finer sample
+spacing of the two (a seat at rest is `crossings`' to allow). So the check is never
 stricter than the pull alone, for a group that has one. When every way cuts, the finding names the
 way that cuts least deep as a unit vector. Only that way is read to its end: the
 others are left once they cut as deep, so a pair that could not be read later on one of them has no
@@ -67,7 +68,9 @@ sweep (and its pull); with none there is no plant, an `Unmeasured` line says so,
 ## floaters
 
 Each part reaches something that stands. A part with `on` must touch its `on` part, and a part
-with no `on` must rest on the piece's lowest point or be named an anchor in `measured.hosts`;
+with no `on` must rest on the piece's floor or be named an anchor in `measured.hosts`. The floor is
+the lowest point of the parts that can carry the piece: a cable may hang below it, past the edge of
+what the piece stands on, and a printed part sets none (a cloth sets it, as any solid does);
 touching means within the piece's contact length: one arcminute (`EYE_RESOLUTION_ARCMIN`) at the
 piece's `view.nearest_m`, in project units through `units_per_metre` (`sight.contact_length`).
 A gap a viewer can tell apart is a float, and a smaller one touches. A side the view lists as
@@ -83,17 +86,20 @@ no other loses its triangles.
 
 ## topology
 
-Each part is one closed surface the runtime outline can follow. Corners within a small share of
-the piece size (the diagonal of the box of all its parts) are welded. Then a part must have no
-zero-area face (a face with a repeated corner, or with an area under a small share of its own
-longest edge squared), no open edge, no edge on 3 or more faces, a consistent winding and a
-positive volume. Only a face with a repeated corner is dropped before the edges are counted, so
-a thin sliver never opens an edge. Parts of shape `leaf`, `cable` or `decal`, and of role
+Each part is one closed surface the runtime outline can follow. Corners within a small share of the
+piece size (the diagonal of the box of all its parts) are welded. Where that weld closes a part, the
+scene is loaded with its corners joined, so every other check reads it as closed too. Then a part must have no zero-area
+face (a face with a repeated corner, or with an area under a small share of its own longest edge
+squared), no open edge, no edge on 3 or more faces, a consistent winding and a positive volume, each
+closed shell of it on its own. A shell that lies wholly in the part's outward shells is a hollow,
+and faces in by design. Only a face with a repeated corner is dropped before the edges are counted,
+so a thin sliver never opens an edge. Parts of shape `leaf`, `cable` or `decal`, and of role
 `skip_outline`, are left out. Each fault is a rule of its own with its own finding, and a part with
 nothing to measure (no triangles, no extent, no face left) breaks the `empty` rule. Plants, each
 counted only when its own rule reports it: one face of every part flipped, and on the part with the
 fewest triangles a zero-area face added, a face taken out, a face given twice, every face turned
-over, and every face taken out. A box with the same fault stands in where a broken part hides it.
+over, every face taken out, and a second, smaller shell added that is inside out. A box with the
+same fault stands in where a broken part hides it.
 
 ## frames
 
@@ -196,11 +202,13 @@ part resting `on` it, such as its blades) in the part of the host the mount name
 and every other part of the two pieces, still are. A cable piece with more than one placement in
 the layout seats nothing, as in `connectors`; so does an end with no `plug` or a mount with no
 `part`, and a plain coverage line says so (the parts are never guessed from the geometry). A
-coverage line names each pair it excuses. An excused pair that shares more space, the thinnest extent
-of the space the two share, than the shorter of the two pieces' contact lengths (a plug sunk into, or
-driven through, the host part) is still a finding; contact is excused, penetration is not. It is reported beside a gap that is too
-small, not in its place. A part
-of the pair that is open leaves its depth unmeasured. A round plug that fits its socket exactly can be
+coverage line names each pair it excuses. An excused pair is still a finding when the shortest
+move that takes the two apart is longer than the shorter of the two pieces' contact lengths (a plug
+sunk into, or driven through, the host part); contact is excused, penetration is not. A plug that only
+touches two faces of the host, a step's floor and its wall, needs no move. A plug a hair too big for
+its hole all round is held by the walls, so its move is the whole way out: cut the hole to clear it.
+That holds as well when the layout names the two placements in `rests_on` or `against`. It is reported
+beside a gap that is too small, not in its place. A part of the pair that is open leaves its depth unmeasured. A round plug that fits its socket exactly can be
 a finding too: see "Facets of a round" below.
 
 ### What a layout says of a held piece
@@ -249,7 +257,7 @@ side of the piece that only runs past such a face is not held up by it: a table 
 into the edge of a low platform is not carried. A steep side that ends there is, as at the point of a
 foot. This reading of a sunk contact is the kit's own, not the source's.
 
-How deep a piece is sunk is said, not judged: a coverage line gives the depth of a resting piece when
+How deep a piece is sunk is said, not judged, but for a plug seated in a socket: a coverage line gives the depth of a resting piece when
 it is over the contact length, and says of each `against` pair that its depth is not measured. Read
 those lines: a chair pushed half into the floor passes. The depth is the longest way up at a place that
 holds the piece. So a piece flush beside a step, a skirting or an arm of its host is not sunk by the
@@ -356,7 +364,7 @@ views (Ford, Engineering Graphics and Design; SolidWorks help) as supporting evi
 
 Items: `<pack>:<piece> <part> edge <i> near`, `... edge <i> bends across`, `... sliver` and
 `... line end <v>`. A style that draws no outline prints a not-applicable line; a style with no
-`crease_deg` is `Unmeasured`. An edge in its band, a sliver and a line end at rest, and an edge that
+`crease_deg`, or with one and no `outline`, is `Unmeasured`. An edge in its band, a sliver and a line end at rest, and an edge that
 crosses the angle, one that comes within its band and a line end at a clip sample, are six rules, and
 each plant counts only when its own rule reports it. Plants, one per rule per piece: an edge folded to
 half its band over the crease angle; a face split into a sliver along the longest edge of a part; a
@@ -373,7 +381,10 @@ outline).
 
 - **Printed.** An open patch, or a closed part with no corner or face centre deeper inside its
   host than the piece's contact length (`sight.contact_length`), is printed. Every corner must
-  lie within that distance of the host's surface, else `lifts off`.
+  lie within that distance of the host's surface, else `lifts off`. In a host with an inside, no
+  face centre or edge middle may lie deeper than that either: a flat face spans a curve as a chord,
+  and a patch too coarse for its host is buried in the middle. A middle that stands off a hollow host
+  is not judged.
 - **Inset.** A closed part deeper inside a closed host than that is set into it. It must cut the
   host in exactly one closed loop (`geom.cut_loops`), else `meets <host> in <n> loops`. Its rim
   is its outline seen from outside the host: the edges between a face that looks out (a positive
@@ -454,7 +465,8 @@ inside to 0.8 mm past, the gate failed every one.
 
 A `fastener` part must sit inside its `on` host along its own axis
 for at least its shank diameter (1 x, Nord-Lock's rule of thumb for steel; NASA RP-1228 gives the
-pull-out physics).
+pull-out physics). A host that is an open mesh has no inside, so a part that its wall alone does not
+ring for that length is `Unmeasured`.
 
 The contact of a part and its host follows Baraff's contact model: points of the part, each with
 the normal of the face it meets (the host's, or the part's own where the host meets it with an
@@ -620,8 +632,8 @@ into another part of the piece (its dummy: two equal boxes in one place); one pl
 
 `crossings`, `take-apart` and `bearing` read a part's surface at sample points a quarter of its
 thickness apart, and never make more than 10 million points for one surface. `bearing` refuses a seat
-that would need more: an `Unmeasured` line names the part and where it reads thin (a thin spot, or a
-shell sunk inside another shell of the same part), and the run is `partial`.
+that would need more: an `Unmeasured` line names the part and where it reads thin (a thin spot, or the
+thin wall of a hollow), and the run is `partial`.
 
 `crossings` and `take-apart` sample a part whose whole surface would pass the cap (a hung cloth) for
 each pair alone, only on its triangles whose box meets the other part's box (`take-apart`: at each

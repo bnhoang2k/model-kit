@@ -18,7 +18,7 @@ from run_limits import HANG
 
 from model_kit import bake
 from model_kit.core.bake_data import area2, load_bake
-from model_kit.core.checks.seam_jump import _seams
+from model_kit.core.islands import part_seams
 
 pytestmark = pytest.mark.blender
 PARTS = {"sliver_cap": "cap/body", "plaque": "plaque/body"}
@@ -50,7 +50,7 @@ def world(tmp_path_factory):
         data = load_bake(bar / "scene")
         n = plane_frame(SLIVER_NORMALS[name])[0]
         front = (data.normals[part] @ n > 0.99).all(axis=1)
-        out[name] = (bar, _seams(data, part)[0], front, lines)
+        out[name] = (bar, part_seams(data, part)[0], front, lines)
     return out
 
 

@@ -24,7 +24,7 @@ from model_kit.core.scene import PieceGeom, load_scene
 from model_kit.core.units import Style, depth_step
 
 from ..shapes import box
-from .piece_scenes import STYLE, make_ctx, refuses_the_core, tried_and_caught
+from .piece_scenes import STYLE, make_ctx, refuses_the_core, tried_and_caught, with_parts
 from .test_clearance import at, kit_geometry, yard
 
 CHECK = Coplanar()
@@ -542,3 +542,14 @@ def test_lamp_bar_is_quiet():
 
 def test_the_stock_style_in_these_tests_declares_no_camera():
     assert STYLE.depth_camera is None
+
+
+def test_two_feet_at_the_plates_edge_are_hidden_whatever_the_order_of_its_triangles():
+    """Both bottoms end on the block's -x edge, where its top and its side meet: the top hides them."""
+    foot_a = box((-0.1, HOST_TOP, -0.03), (0.0, HOST_TOP + 0.05, 0.03))
+    foot_b = box((-0.1, HOST_TOP, -0.02), (0.02, HOST_TOP + 0.07, 0.04))
+    foot_b[..., 0] -= (foot_b[..., 1] > HOST_TOP + 0.01) * 0.02  # it leans out, clear of the block's side
+    ctx = two_parts({"a": foot_a, "b": foot_b})
+    base = ctx.pieces["kit:Thing"].parts["base"]
+    got = [items(with_parts(ctx, base=np.roll(base, turn, axis=0))) for turn in range(len(base))]
+    assert got == [got[0]] * len(base) and "kit:Thing a x b flicker" not in got[0]

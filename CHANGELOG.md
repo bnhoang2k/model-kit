@@ -2,6 +2,91 @@
 
 Each version starts with a short list in plain words, then the details.
 
+## 0.4.0
+
+### In plain words
+
+- The kit now works with every Python version it allows. Before, a project with another version than the one inside Blender (3.12, for example) could not start any command that uses Blender.
+- The checks find more and give fewer false alarms. A part that was hidden where two shapes overlap is now found. So is a plug pushed too deep into its socket when the layout says that the two pieces touch. A foot that rocks or turns in place is no longer called sliding. So a model that passed with 0.3.0 can fail with this version, and the other way round.
+- Baked light is safer, and a piece with a glowing screen or sign can be baked. If a baked piece glows, bake it again: its glow was counted too often, and no check finds that. The kit may ask you to bake other older scenes again too.
+- A request that cannot be made now stops with the reason. Before, the kit sometimes made something else without a word, such as a narrower bevel. Some older files are refused too. In a stage file, write `radius` in place of `radius_m`. For a tree with the older `buds-v1` branches, take the tube-side settings out of its rules file and grow it again. A build script of your own can stop as well, because some Python names are gone, and the cloth's `Hold` is now in metres.
+- Growing a tree takes less than half the time: the full redbud takes about 46 seconds of work for the processor instead of 113. An arm now keeps the distance you ask for from a small round shape, such as a knee or a microphone, so some poses can move by centimetres.
+
+### Details
+
+- Stage file: `radius` in place of `radius_m` for a point or spot light and for a work area. The number stays the same, in the layout's units. `bake.json` keeps its key `radius_m`, so a finished bake is read as before.
+- `avoid` shapes of kind `ellipsoid`: the clearance is a real length for every size of shape. A point 1 cm outside a ball of 1 cm was read as 28 cm away on an arm of 20 cm. It is the distance to the nearest point of the surface, on an oblong shape too. `tolerances.AVOID_HEAD_SCALE_OF_REACH` is gone.
+- `clearance` judges how deep a seated plug sinks when the layout names the two placements in `rests_on` or `against` too. Before, a coverage line said that it was not judged. A host with no `view` in such a pair stopped the gate with an error; its plug's depth now reads as not measured. The depth is now the shortest move that takes the two parts apart, with or without such a name. A plug that only touches a floor and a wall no longer reads as sunk by its own thickness. A plug that fills a block of its own section, and a thin pin driven in deeper than the limit, are now found; the pin read as deep as it is thick. `geom.overlap_depth` is gone.
+- `tubes.sides` and `lite.tube_sides` in a tree's rules file, and a skeleton whose mesh is `buds-v1`, are refused by name. A tube's sides come from the `Sight` (the eye's distance), so `grown_parts` on a grown skeleton needs one. `buds.MESH_V1`, `RuleReader.int_choices`, `buds.V1_LITE_SWAPS` and the shape constants only the old mesh read are gone.
+- `bake` switches off the glow of a still material (`emissiveFactor`, `emissiveTexture`) for the layers and the reflection pictures, keeps it in the exported .glb, and prints `GLOW <placement>: <parts>: ...`. This changes nothing for a scene with no such material. `--compare` shows the glow to the camera, through glass too, and lights nothing with it, as the browser does; the glow of a light's `glow` parts now shows through glass as well; a part a light lists in its `glow` shows the look's glow in place of its own.
+- The grower measures a new limb only against the pieces near it. The gate takes about a tenth less time on the sorter bar.
+- `model-kit build <build.py>` builds a copied piece, however the kit was installed.
+- Two bakes of one scene at the same time keep their pictures apart, and a bake that cannot write its web pictures leaves the old bake in place. Each run works in a folder of its own, `bake.partial-<process>-<run>/`, and only a folder that a bake marked as its own is cleared. A finished bake that cannot take its place is kept, and no later run removes it. A `bake.partial` or `bake.old` that an older kit left is named, not touched. Where `bake` is a link, the link goes and a real folder takes its place. A closed pipe (`model-kit bake ... | head`) no longer stops a bake.
+- `bake --compare` refuses a stage whose lights, layers, mode or live pieces are not the ones the bake was made with (the place of a sun or a sky, and a light's name, change nothing). Before, it compared two different scenes and printed a number. Another camera is still fine.
+- `bake-files` has a new rule, `stale`: a piece that moved, or changed its parts, after the bake is found. It compares boxes, so a half turn of a piece where it stands is not. `bake.json` has a new field, `box_off`: how far the baked parts stood off when it was made. With an older bake that lacks it, a part that stands off is not compared and the run is `partial`: bake again.
+- A work area's light cone reaches every subject and the margin round it, also when they stand at different heights or the light is tilted. Such a cone can be wider or narrower than before, so a stage with one bakes differently. A subject level with the light, or a cone of 90 degrees or more, is refused.
+- A stage with two sky lights, or two ground lights, on one layer is refused: the bake used one of them.
+- A bake record with an unknown `mode`, or with `live`, `full_layers` or `lights` out of shape, is refused.
+- The page's light mixer clears a live light's highlight from a clear coat and a sheen in a `full` bake, names a file that the server does not send, and refuses a bake with more layers than the graphics card can read or a picture of another size.
+- The compare cameras' near and far follow the style's units, so a scene in millimetres is drawn whole. A page that never finishes is stopped.
+- `bake --timeout SECONDS` sets how long a bake may take (3600 seconds when left out), and a bake prints its lines as they come.
+- A bake is refused when a pack's .glb does not hold the shape the scene folder holds: no check has measured that shape. Of a .glb with compressed or rounded corners only the parts and their numbers of triangles are compared, and the bake says so.
+- A rigged piece that stands still in a bake is lit at rest, as the scene folder holds it. It was lit in the first pose of its clip.
+- A bake starts and finishes its preparation sooner, and gives the same light maps. A reflection picture file no longer holds the date it was written, so the same bake gives the same file.
+- `rolled_arm` with a `nose` cuts the arm finer where a facet would show, and refuses an arm whose panels fold just under the crease angle. Before, some narrowing arms came out blocky and the gate's `detail` check said so. Other arms keep their points, but for a few narrowing ones (25 of 1,129 random arms), which are cut finer too.
+- Every check gives one answer to whether a part is closed. Copies of a corner that lie a rounding apart are joined when a scene is loaded, where that closes the part. So a part some checks read as open is read as closed, and can show a fault that was hidden. The files are not changed, and `save_scene` writes the corners as the scene's own file held them. A reflection point inside such a part now stops a bake.
+- The Python names `bars.BarClass`, `lamp_light.KINDS` and `floaters.Y` are gone.
+- Blender uses its own numpy, never the one installed beside the kit.
+- `model-kit init --dir X` adds the kit to the project in X. Before, it changed the project of the current folder and said that X was done.
+- A copy of the chibi bar (`03-chibi`) is built with `model-kit build rebuild.py`, in any project. Its README's commands worked in this repository only.
+- `model-kit guide --where` also prints the folder of the browser files, and the guide says how a page uses the light mixer.
+- The guide's sheet command names the bar to compare with. Without a name, the sheet draws the class's default bar.
+- `init`, `guide` and `gate` no longer need a module that Windows lacks. The kit has not been tested on Windows.
+- `from model_kit.core.grow import *` works.
+- Gone, because nothing in the kit used them: the modules `core.export_compare`, `core.compare` and `blender.shells`; `build.add_face`; the plane cuts of `core.slices` (its ring cuts stay); `solve.AvoidShape`; `Stage.bakes_direct`; and `metres`, `metres_range` and `int_range` of `RuleReader`.
+- Gone too, from inside the checks and the tree grower: `bearing.areas`, `seat_fit.front_edge`, `markings_flush.standoff`, `pieces.with_part_record`, `_pairs.place_pair` and `_pairs.related`; `reference_range.SCALE_MATCH` and `SCALE_STEPS`; `REACH_MIN_M`, `REACH_CAP_M`, `REACH_FAR_F`, `REACH_STEP_M` and `WOBBLE_BOX` of `grow.shape`; and `EMPTY` of `grow.mesh`.
+- Parameters that changed nothing are gone: `style` of `edges.position_step`, `seg_a` and `seg_b` of `grow.segments.left_out`, `capped` of `_contact.solid_of` and `_contact.made_of`, `two` of `bake_strips.ring_cut`, and `thick` of `bake_strips.stretch_island`.
+- `Placement.turn()` gives a placement's rotation, and `LayoutPlacement.placement()` the placement a layout row makes.
+- `Listed` needs no `owner`: it is a note that no check reads.
+- A layout that would not read back as written now names the field that differs, as a pack does.
+- `build.lathe_into` refuses fewer than 3 segments by name. Before, it left an empty mesh.
+- `bars_build.install_bar` stops by name when it is called inside Blender, and says so when the scene it replaces held a bake.
+- `compare.chromium_problem()` says why the browser cannot start; it replaces `compare.chromium_available`.
+- `metagate.catches(check, plant)` is public: it says whether a check reports a planted fault, for a test of a new check.
+- The guides name every field of a pack's records, the allow file's line format, and what `profile` expects.
+- `clip-hygiene` measures a slide by the place of the planted foot that moves least across the floor, not by its lowest point. A clip that fails today because a foot rocks, rolls or pivots now passes. So does one whose planted foot spins about its own middle, or slides a little in the same step as it turns: the check no longer finds these. Two planted samples with no point of the foot down at both leave the slide unmeasured, and the run is `partial`: sample the clip finer. A seat on a carried prop counts as using the prop.
+- `near-crease` reads a style with a `crease_deg` and no `outline` key as unmeasured, so the run is `partial`; it used to pass with the check off. Write `"outline": "runtime"`, `"none"` or null in `dials.edges`. Any other value is refused.
+- An allow line matches an item with square brackets (`dj holds[0]: ...`) as it is printed.
+- `export-hygiene` has two new rules, `root-turn` and `root-scale`, and `PackBuilder.finish` refuses such a root.
+- `no-fallback` has two new rules, `conditional-set` and `caught-miss`, and its old rules read a table that comes from another table, a call or an `or`. A build script of yours that sets a point when a lookup misses can fail now.
+- `bend-quality` names a clip that has no samples, and the run is `partial`.
+- `load_scene` refuses samples that do not reach from a clip's first frame to its last or have a hole in between (a gap of more than four of the clip's own steps), and a rig file whose bones rest elsewhere than the pack's. `export_rig` refuses such an armature. `save_scene` refuses a scene with a bake; it used to leave the bake out without a word.
+- A part made of closed shells that overlap (a lap joint, a post through a rail) is solid where they do. Before, a part sunk there passed `crossings`, and every check that asks what lies inside a part read a hole.
+- `topology` reads the volume of each shell of a part, so one shell that faces in is found. A hollow still passes.
+- `floaters` takes the floor from the parts that can carry the piece, so not from a cable. A lamp whose cord hangs below its base passes. `floaters` no longer finds a lamp whose base stands clear above the table its cord lies on. `clearance` finds it when the lamp `rests_on` the table in a layout; a lamp with no layout around it is not checked for this.
+- `inset-seat` finds a printed patch whose middle is buried in a curved host.
+- `bearing` leaves a fastener in an open mesh unmeasured, not failed.
+- `clearance` finds a piece wholly inside another however near its walls are.
+- `lightmap-overlap` names every pair of three or more parts on one texel, and `coplanar` no longer depends on the order of a part's triangles.
+- `bend-quality` finds each ring once, at rest, and follows it. A sleeve with an inner and an outer wall no longer reads one wall against the other. `core.slices` has `find_ring` and `find_rings` in place of `ring_loop` and `ring_slices`.
+- `mirror-pair` reads where a mirrored target aims, and with which tool, not its key and chain alone. A mirrored clip whose arms aim at the unmirrored places now fails. The mirrored tool is the one on the mirrored bone, so each hand may have its own. An aim it cannot mirror (on a carried prop, or with no `view`) is unmeasured, and the run is `partial`.
+- `material-export` has a new rule, `extra`: a primitive in the .glb with a material its part does not name.
+- `bake-files` has a new rule, `placement`: a placement of the baked layout that does not move and is not in the baked .glb. `material-export` and `pattern-blank` read the layout that was baked, not every layout.
+- `clearance` says so when two placements name each other, because it judges only one of the two contacts.
+- The solver reads a whole clip: what a solid passes through between two keys, and a key whose depth a later key changes. A clip it called clear can now report a depth. The keys it adds between two of yours stay when they leave the chain less deep at the whole frames a player shows, and go when they leave it deeper. It does not read a body that moves between two keys of an arm, nor the way from the last key of a loop back to its first. A solid whose `offset` is scaled is refused. A tool tip that misses its aim keeps the nearest of its tries that is no deeper in a solid than the last, not always the last.
+- `sheet` draws a part painted with a picture, or on its corners, in the mean colour of its surface, not white, and draws a piece that hangs under its origin whole. A sheet of a piece that reaches a little under its origin, such as the desk of `05-lamp`, is framed a little differently. A pack that stands in its stage frame can be drawn too.
+- `soft.build_piece` writes every field and record of the authored piece. It used to leave out `outlined`, the uses, holds, seats, mounts and lights, and a part's flags. A part given another material than the one it names is refused.
+- `cloth.drape` falls the same in any unit, to about half a millimetre: the fall is simulated in metres, and `Hold` is in metres. The sheet meets its `colliders` only. At 1 unit a metre it also met any other object with a Collision modifier. A build with other than 1 unit a metre that gave its `Hold` in units must give it in metres. `cloth.fringe` refuses other units than its drape's.
+- A metaball element is its written size at every threshold, not only at 0.6, and at every size: Blender used to cut an ellipsoid longer than about a metre. A threshold of 2 or more is refused, for no element reaches it.
+- `keys` refuses a key with ELASTIC or BACK interpolation (but for a curve's last, which moves nothing) and a frame rate that is no whole number: a key file cannot hold them.
+- Copies of a part whose custom normals are equal can share one mesh in the .glb. They used to get one each.
+- A tree rules file whose fit `seeds` have a fraction is refused. The fraction used to be cut off.
+- `build.slab` keeps the bevel it is asked for, and refuses one that does not fit under half the thinnest side. It used to narrow it without a word.
+- `build.rounded_profile` gives no point twice. `measured.fill` counts the piece's own parts only, whatever stands beside it. A material on the object's slot, not its mesh's, is the one recorded.
+- `bind.effector_radius` gives a vertex with equal weights to the group the export gives it.
+- A cord with round ends keeps its line where it bends near an end, and crosses itself nowhere there. An arm with a padded front refuses a foot too thin for its cord. A `lite` tree that thins no leaves keeps its full leaf area. A flatten whose end is under its start, or that changes nothing, is refused.
+- The tree cards page draws with the kit's own three.js and loads nothing from another site.
+
 ## 0.3.0
 
 ### In plain words

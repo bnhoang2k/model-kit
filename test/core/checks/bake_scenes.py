@@ -13,8 +13,9 @@ import dataclasses
 import numpy as np
 
 from model_kit.core.bake_data import BakeData, BakeLayer, BakeReflection, texels
-from model_kit.core.bake_grid import judged_masks, layer_record
-from model_kit.core.scene import SceneCtx
+from model_kit.core.bake_grid import judged_texels, layer_record
+from model_kit.core.manifest import Layout, LayoutPlacement
+from model_kit.core.scene import SceneCtx, piece_key
 
 from .piece_scenes import make_ctx as piece_ctx
 from .piece_scenes import post_on_base
@@ -67,6 +68,31 @@ def shelf_of_planks() -> SceneCtx:
 
 
 SCENES = {"slab_and_boxes": slab_and_boxes, "shelf_of_planks": shelf_of_planks}
+
+
+
+def with_layout(ctx: SceneCtx) -> SceneCtx:
+    """The scene `ctx` with the layout that was baked, `room`: every placement of the bake, and one,
+    `mover`, that moves, so the bake leaves it out. Each placement holds one piece of one part,
+    `body`, a tetrahedron's three faces (as many as an island has triangles), and the bake holds it
+    as float32 where the layout places it."""
+    (pack,) = ctx.packs.values()
+    placed = sorted({n.rsplit("/", 1)[0] for n in ctx.bake.uv}) + ["mover"]
+    room = Layout(name="room", frame="gltf", stands={}, placements={
+        id: LayoutPlacement(id, pack.name, next(iter(pack.pieces)), (float(i), 0.0, 0.0),
+                            (0.0, 0.0, 0.0, 1.0)) for i, id in enumerate(placed)})
+    body = np.array([[(0, 0, 0), (1, 0, 0), (0, 2, 0)], [(0, 0, 0), (0, 2, 0), (0, 0, 3)],
+                     [(0, 0, 0), (0, 0, 3), (1, 0, 0)]]) / 10
+    (piece,) = {p.piece for p in room.placements.values()}
+    key = piece_key(pack.name, piece)
+    bake = dataclasses.replace(ctx.bake, layout="room", live=frozenset({"mover"}), box_off={}, positions={
+        node: room.placements[node.rsplit("/", 1)[0]].placement().to_world(body).astype(np.float32)
+        for node in ctx.bake.uv})
+    return dataclasses.replace(ctx, layouts={"room": room}, bake=bake, pieces={
+        **ctx.pieces, key: dataclasses.replace(ctx.pieces[key], parts={"body": body})})
+
+
+LAID_OUT = {name: (lambda make=make: with_layout(make())) for name, make in SCENES.items()}
 
 REFLECTION_SIZE = 32  # a reflection picture's long side: it is 32 wide and 16 high
 REFLECTION_FILE = "reflect-mid-lamp.exr"
@@ -404,7 +430,7 @@ def one_placement(ctx: SceneCtx, names: dict[str, str]) -> SceneCtx:
 def measured(ctx: SceneCtx, error_on: dict[str, float],
              left_out: dict[str, str] | None) -> SceneCtx:
     """`ctx` with each layer's noise and error measured as the bake measures them
-    (`bake_grid.judged_masks`, then `bake_grid.layer_record`). Two bakes on the doubled grid: a
+    (`bake_grid.judged_texels`, then `bake_grid.layer_record`). Two bakes on the doubled grid: a
     flat light of 0.5 on every part's texels (`texels` with edges, as the bake's mask counts
     them), plus a seeded noise of `LIGHT_NOISE`, plus on each part of `error_on` a checker of one
     doubled texel and that amplitude, which the 2 x 2 shrink averages away (an error). The parts
@@ -413,19 +439,18 @@ def measured(ctx: SceneCtx, error_on: dict[str, float],
     n2 = 2 * ctx.bake.size
     parts = {}
     for node, uv in ctx.bake.uv.items():
-        mask = np.zeros(n2 * n2, dtype=bool)
-        mask[texels(uv, n2, edges=True)] = True
-        parts[node] = mask.reshape(n2, n2)
-    covered = np.logical_or.reduce(list(parts.values()))
+        parts[node] = texels(uv, n2, edges=True)
+    covered = np.zeros((n2, n2), dtype=bool)
+    covered.flat[np.concatenate(list(parts.values()))] = True
     rows, cols = np.indices((n2, n2))
     checker = np.where((rows + cols) % 2 == 0, 1.0, -1.0)
     light = np.full((n2, n2, 3), 0.5)
     for node, amplitude in error_on.items():
-        light[parts[node]] += amplitude * checker[parts[node]][:, None]
+        light.reshape(-1, 3)[parts[node]] += amplitude * checker.flat[parts[node]][:, None]
     rng = np.random.default_rng(0)
     a, b = ((light + rng.normal(0.0, LIGHT_NOISE, light.shape)) * covered[..., None]
             for _ in range(2))
-    noise, error = layer_record(a, b, covered, judged_masks(parts, left_out or {}))
+    noise, error = layer_record(a, b, covered, judged_texels(parts, left_out or {}))
     layers = {name: dataclasses.replace(one, noise=noise, error=error)
               for name, one in ctx.bake.layers.items()}
     return dataclasses.replace(ctx, bake=dataclasses.replace(ctx.bake, layers=layers,

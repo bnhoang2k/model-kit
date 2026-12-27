@@ -231,6 +231,27 @@ def test_a_piece_wholly_inside_another_is_an_overlap():
     assert items(out) == []
 
 
+@pytest.mark.parametrize("degrees", [0.0, 37.0])
+def test_a_piece_in_the_lap_of_a_turned_one_is_an_overlap(monkeypatch, degrees):
+    """Two boxes of one part overlap, and the other piece lies wholly where both of them are. On some
+    machines a turn rounds one corner that several triangles share to several."""
+    exact = Placement.to_world
+
+    def rounded_by_row(self, points):
+        out = np.array(exact(self, points))
+        out.reshape(-1, 3)[::2] = np.nextafter(out.reshape(-1, 3)[::2], np.inf)
+        return out
+
+    monkeypatch.setattr(Placement, "to_world", rounded_by_row)
+    lapped = np.concatenate([box((-1.0, 0.0, -1.0), (0.5, 2.0, 1.0)),
+                             box((-0.5, 0.0, -1.0), (1.0, 2.0, 1.0))])
+    geometry = {**kit_geometry(), "kit:Block": PieceGeom("Block", {"body": lapped}),
+                "kit:Slab": PieceGeom("Slab", {"top": box((-0.1, 0.9, -0.1), (0.1, 1.1, 0.1))})}
+    half = np.radians(degrees) / 2.0
+    turned = at("a", "Block", quaternion=(0.0, float(np.sin(half)), 0.0, float(np.cos(half))))
+    assert items(yard(turned, at("b", "Slab"), geometry=geometry)) == ["yard a x b"]
+
+
 def test_the_nearest_part_decides_not_the_piece_box():
     # an L: a block whose far arm reaches round to a neighbour that sits inside its bounding box
     arm = box((0, 0, 0), (0.1, 0.1, 1.0))
@@ -411,6 +432,21 @@ def test_against_named_from_either_side_is_the_same_pair():
 
     assert items(wall_names_top(0.0)) == []
     assert items(wall_names_top(CALIBRATION_FAIL * TOUCH)) == ["yard wall against top"]
+
+
+def test_a_contact_named_back_by_the_other_placement_is_said_not_judged():
+    """The slab rests on block `b`, which names the slab in `against` too: one contact is judged, and
+    a line says which name is not."""
+    ctx = fixed_to_wall(against=("b", "wall"))
+    said = [x for x in Clearance().coverage(ctx) if "also names" in x]
+    assert said == []
+    layout = ctx.layouts["yard"]
+    b = dataclasses.replace(layout.placements["b"], against=("top",))
+    back = dataclasses.replace(ctx, layouts={"yard": dataclasses.replace(
+        layout, placements={**layout.placements, "b": b})})
+    assert items(back) == []
+    (line,) = [x for x in Clearance().coverage(back) if "also names" in x]
+    assert "yard b against top" in line and "top also names b (against)" in line
 
 
 def test_the_against_plant_moves_the_piece_clear_and_is_caught():
@@ -725,6 +761,55 @@ def test_a_plug_sunk_into_the_housing_is_still_found():
     assert items(ctx) == [PLUG_ITEM]
     (found,) = findings(ctx)
     assert "plug" in found.detail and "housing" in found.detail and "sink" in found.detail
+
+
+def named(ctx, *, rests=False, against=0):
+    """The plug scene with the cord naming the strip in `rests_on`, `against`, or both."""
+    yard = ctx.layouts["yard"]
+    cord = dataclasses.replace(yard.placements["cord"], rests_on="strip" if rests else None,
+                               against=("strip",) * against)
+    return dataclasses.replace(ctx, layouts={"yard": dataclasses.replace(
+        yard, placements={**yard.placements, "cord": cord})})
+
+
+NAMES = pytest.mark.parametrize("names, item", [
+    ({"against": 1}, "yard cord against strip"), ({"rests": True}, "yard cord rests on strip"),
+    ({"rests": True, "against": 1}, "yard cord rests on strip")],
+    ids=["against", "rests on", "both"])
+
+
+@NAMES
+def test_a_sunk_plug_is_found_when_the_layout_names_the_contact_too(names, item):
+    """A meant contact says that the two touch. It does not let the plug be driven in."""
+    sunk = named(plugged(plug_y=(0.02, 0.04), touch=THIN), **names)
+    assert [f.item for f in findings(sunk) if f.rule == "plug depth"] == [item]
+    flush = named(plugged(touch=THIN), **names)
+    assert [f for f in findings(flush) if f.rule == "plug depth"] == []
+
+
+@NAMES
+def test_the_plug_depth_plant_is_caught_on_a_named_pair(names, item):
+    ctx = named(plugged(touch=THIN), **names)
+    units = [u for u in Clearance().plants(ctx) if u.rule == "plug depth" and u.candidates]
+    assert [u.item for u in units] == [item]
+    if names.get("against") and names.get("rests"):
+        return  # the flat strip carries the cord and is not beside it: a finding of `against`
+    assert run_gate([Clearance()], ctx, None).status == "passed"
+
+
+@NAMES
+@pytest.mark.parametrize("bare", ["Strip", "Cord"])
+def test_a_named_pair_with_a_plug_and_no_view_is_unmeasured(names, item, bare):
+    """The host's missing view leaves the depth unread, and the contact is judged as before."""
+    ctx = without_view(named(plugged(plug_y=(0.02, 0.04), touch=THIN), **names), bare)
+    assert [f for f in findings(ctx) if f.rule == "plug depth"] == []
+    lines = [x for x in Clearance().coverage(ctx)
+             if "no contact length" in x and x.endswith(f": {item}")]
+    assert len(lines) == 1 and isinstance(lines[0], Unmeasured)
+    # a cord lifted off the strip is still found when only the strip lacks a view
+    lifted = without_view(named(plugged(plug_y=(0.05, 0.07), blade_y=(0.05, 0.06), touch=THIN),
+                                **names), bare)
+    assert bool(findings(lifted)) == (bare == "Strip")
 
 
 def test_a_plug_sunk_into_a_rotated_host_is_found():
@@ -1810,20 +1895,20 @@ def test_a_solid_makes_its_surface_samples_once_per_spacing(monkeypatch):
 
     host, plug, other = solid((0, 0, 0), (1, 1, 1)), solid((0.8, 0.2, 0.2), (1.5, 0.6, 0.6)), \
         solid((-0.3, 0.4, 0.4), (0.1, 0.5, 0.5))
-    want = [clearance._shared_depth(x, y, 0.05) for x, y in ((host, plug), (host, other))]
+    want = [clearance._shared_depth(x, y, 0.05, 1e-7) for x, y in ((host, plug), (host, other))]
     made = []
     real = clearance.surface_samples
     monkeypatch.setattr(clearance, "surface_samples",
                         lambda tris, spacing: made.append(len(tris)) or real(tris, spacing))
     host, plug, other = (solid(s.tris.min(axis=(0, 1)), s.tris.max(axis=(0, 1)))
                          for s in (host, plug, other))
-    got = [clearance._shared_depth(x, y, 0.05) for x, y in ((host, plug), (host, other))]
+    got = [clearance._shared_depth(x, y, 0.05, 1e-7) for x, y in ((host, plug), (host, other))]
     assert got == want and want[0] > 0 and want[1] > 0
     assert len(made) == 3  # host once, plug once, other once
-    assert host.samples(0.05) is host.samples(0.05)
+    assert host.samples(0.05, 1e-7) is host.samples(0.05, 1e-7)
     with pytest.raises(ValueError):
-        host.samples(0.05)[0, 0] = 1.0
-    host.samples(0.1)
+        host.samples(0.05, 1e-7)[0, 0] = 1.0
+    host.samples(0.1, 1e-7)
     assert len(made) == 4  # another spacing is another lattice
 
 
@@ -1899,7 +1984,7 @@ def test_a_cap_sunk_or_a_sleeve_too_tight_on_its_post_is_found(fault):
 def test_a_part_is_placed_corner_by_corner_so_it_stays_closed():
     def turned(points):
         """A turn whose rounding differs from one row to the next, as a matrix product's may."""
-        world = clearance._placement(at("a", "Block", quaternion=TURN)).to_world(points)
+        world = at("a", "Block", quaternion=TURN).placement().to_world(points)
         flat = world.reshape(-1, 3)
         return (flat + 1e-15 * np.arange(len(flat))[:, None]).reshape(world.shape)
 
@@ -1919,3 +2004,13 @@ def test_an_open_plug_is_unmeasured():
     (line,) = [x for x in Clearance().coverage(ctx) if "cannot be read" in x]
     assert isinstance(line, Unmeasured) and "plug open part" in line
     assert run_gate([Clearance()], ctx, None).status == "partial"
+
+
+def test_a_piece_wholly_inside_another_is_an_overlap_however_near_its_walls():
+    """A block of 0.1 in one of 0.13: 15 mm from every wall, under the finger's gap."""
+    outer, inner = box((0, 0, 0), (0.13, 0.13, 0.13)), box((0.015,) * 3, (0.115,) * 3)
+    a, b = (clearance._Body([_Solid(t, closed=True)]) for t in (outer, inner))
+    for within in (0.001, 0.02, 0.05):
+        assert _gap(a, b, within) == 0.0 == _gap(b, a, within)
+    cup = _Solid(np.concatenate([outer, box((0.01,) * 3, (0.12,) * 3)[:, ::-1]]), closed=True)
+    assert _gap(clearance._Body([cup]), b, 0.05) == pytest.approx(0.005)  # it stands in the hollow

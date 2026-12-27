@@ -575,7 +575,7 @@ def _frames(path: np.ndarray, closed: bool = True) -> tuple[np.ndarray, np.ndarr
 
 def _tube(bld: _Builder, path: np.ndarray, radius: float, sight: Sight, scale: float,
           region: str, closed: bool = True, *, piece: float, sides: int | None = None,
-          round_ends: bool = False) -> None:
+          round_ends: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """A round tube of `radius` along `path` (m, 3), its section held without twist (`_frames`).
     A closed path makes a closed ring of tube. An open one has two ends, each shut by a flat cap
     square to the path that meets the tube at a right angle (a crease); its vertices are the
@@ -586,7 +586,7 @@ def _tube(bld: _Builder, path: np.ndarray, radius: float, sight: Sight, scale: f
     sections still too close are refused. Each section has `sides` corners (`ring_sides` for
     `sight` when None): a maker that fits its cut finer than `sight` cuts its cord's sections
     with it. With `round_ends` each end is rounded over to a small flat tip (`_ball_ends`), inside
-    the length the flat-ended cord has."""
+    the length the flat-ended cord has. Returns the centre line it drew and each section's radius."""
     path = _spaced(path, radius, sight, closed, piece=piece, sides=sides)
     if _rings_meet(path, radius, sight, closed, piece=piece, sides=sides).any():
         raise ManifestError(f"piping: two sections of a cord of radius {radius:.4g} cross, or "
@@ -596,7 +596,7 @@ def _tube(bld: _Builder, path: np.ndarray, radius: float, sight: Sight, scale: f
     sides = sides or ring_sides(radius, sight)
     wide = np.full(len(path), radius)
     if round_ends and not closed:
-        path, wide = _ball_ends(path, radius, sight)
+        path, wide = _ball_ends(path, radius, sight, clearance(sight, piece))
     m = len(path)
     _, e1, e2 = _frames(path, closed)
     theta = 2.0 * np.pi * np.arange(sides) / sides
@@ -616,7 +616,7 @@ def _tube(bld: _Builder, path: np.ndarray, radius: float, sight: Sight, scale: f
                      [(run[i], girth[i, k]), (run[i + 1], girth[j, k]),
                       (run[i + 1], girth[j, k + 1]), (run[i], girth[i, k + 1])], region, scale)
     if closed:
-        return
+        return path, wide
     disk = wide[0] * np.stack([np.cos(theta), np.sin(theta)], axis=1)
     for end, ring, lay in ((0, rings[0], disk * (1.0, -1.0)), (m - 1, rings[-1], disk)):
         centre = bld.vert(path[end])
@@ -624,13 +624,29 @@ def _tube(bld: _Builder, path: np.ndarray, radius: float, sight: Sight, scale: f
             q = (k + 1) % sides
             a, b = (k, q) if end == 0 else (q, k)
             bld.face([centre, ring[a], ring[b]], [(0.0, 0.0), lay[a], lay[b]], region, scale)
+    return path, wide
 
 
-def _ball_ends(path: np.ndarray, radius: float, sight: Sight) -> tuple[np.ndarray, np.ndarray]:
+def _sections_cross(path: np.ndarray, wide: np.ndarray, sight: Sight) -> bool:
+    """Whether two neighbouring sections of an open tube along `path` (m, 3), of radii `wide` (m,),
+    cross: a corner of one lies at or behind the plane of the other."""
+    tangent = _tangents(path, closed=False)
+    ring = path[:, None] + wide[:, None, None] * (_rings(path, 1.0, sight, False,
+                                                         ring_sides(float(wide.max()), sight))
+                                                  - path[:, None])
+    ahead = np.einsum("mkj,mj->mk", ring[1:] - path[:-1, None], tangent[:-1])
+    behind = np.einsum("mkj,mj->mk", ring[:-1] - path[1:, None], tangent[1:])
+    return bool((ahead <= 0.0).any() or (behind >= 0.0).any())
+
+
+def _ball_ends(path: np.ndarray, radius: float, sight: Sight, clear: float) -> tuple[np.ndarray, np.ndarray]:
     """The open `path` (m, 3) with the points near each end replaced by the sections of a half
     ball cut flat at its tip (`BALL_TIP`), and each point's section radius (the flat's own at the
-    two ends). The sections stand on the path itself, so a cord that bends at its end keeps its
-    line."""
+    two ends). The sections stand on the path itself. A point of the path among them is kept where
+    leaving it out would move the line by more than `clear`, the cord's clearance, so a cord that
+    bends at its end keeps its line: straightened, it would cut into the cover or into itself. A
+    point so near a section of the ball that the two would cross (`_sections_cross`) takes that
+    section's place, and one that crosses its neighbours even so is left out."""
     tip = math.radians(BALL_TIP * sight.crease_deg)
     if not tip < math.pi / 2.0:
         raise ManifestError(f"piping: a crease angle of {sight.crease_deg:g} leaves no room for a "
@@ -646,8 +662,27 @@ def _ball_ends(path: np.ndarray, radius: float, sight: Sight) -> tuple[np.ndarra
     into, wide = radius * (math.cos(tip) - np.cos(turn)), radius * np.sin(turn)
     kept = run[(run > room) & (run < whole - room)]
     at = np.concatenate([into, kept, whole - into[::-1]])
-    points = np.stack([np.interp(at, run, path[:, k]) for k in range(3)], axis=1)
-    return points, np.concatenate([wide, np.full(len(kept), radius), wide[::-1]])
+    girth = np.concatenate([wide, np.full(len(kept), radius), wide[::-1]])
+    left = [t for t in run[1:-1] if not room < t < whole - room]
+
+    def line(at: np.ndarray) -> np.ndarray:
+        return np.stack([np.interp(at, run, path[:, k]) for k in range(3)], axis=1)
+
+    while True:
+        points = line(at)
+        off = [float(np.linalg.norm([np.interp(t, at, points[:, k]) - np.interp(t, run, path[:, k])
+                                     for k in range(3)])) for t in left]
+        if not max(off, default=0.0) > clear:
+            return points, girth
+        t = left.pop(int(np.argmax(off)))
+        k = int(np.searchsorted(at, t))
+        more, wider = np.insert(at, k, t), np.insert(girth, k, np.interp(t, at, girth))
+        near = [i for i in (k - 1, k + 1) if 0 < i < len(more) - 1 and more[i] not in run]
+        for out in ([], *([i] for i in sorted(near, key=lambda i: abs(more[i] - t))), near):
+            tried = np.delete(more, out), np.delete(wider, out)
+            if not _sections_cross(line(tried[0]), tried[1], sight):
+                at, girth = tried
+                break
 
 
 def bend_radii(path: np.ndarray, closed: bool = True) -> np.ndarray:

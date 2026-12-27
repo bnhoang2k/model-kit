@@ -1,6 +1,6 @@
 """The maths of laying a thin lightmap island as a straight strip (pure numpy, no Blender).
 
-An island narrower than `seam-jump` can read (`seam_jump.least_readable_width`) has no tap inside
+An island narrower than `seam-jump` can read (`islands.least_readable_width`) has no tap inside
 it. The bake lays such an island as a strip `strip_texels()` wide. This module holds the numbers
 and the plane geometry; the mesh walk that uses them lives in `blender/`.
 """
@@ -13,14 +13,16 @@ from collections.abc import Collection
 
 import numpy as np
 
-from model_kit.core.checks import seam_jump
+from model_kit.core import islands
+from model_kit.core.joined import root_of
+from model_kit.core.tolerances import FLOAT32_EPS
 
 
 def strip_texels() -> float:
-    """The width, in texels, a strip needs: `seam_jump.least_readable_width()` rounded up to the
-    next whole step of `seam_jump.INSETS` (a quarter texel today), the step the check reads in."""
-    step = seam_jump.INSETS[1] - seam_jump.INSETS[0]
-    return math.ceil(round(seam_jump.least_readable_width() / step, 9)) * step
+    """The width, in texels, a strip needs: `islands.least_readable_width()` rounded up to the
+    next whole step of `islands.INSETS` (a quarter texel today), the step the check reads in."""
+    step = islands.INSETS[1] - islands.INSETS[0]
+    return math.ceil(round(islands.least_readable_width() / step, 9)) * step
 
 
 def noise_height(magnitude):
@@ -28,14 +30,14 @@ def noise_height(magnitude):
     coordinates, for corners whose largest coordinate magnitude, in the frame they are stored in,
     is `magnitude` (a number or an array).
 
-    A stored coordinate x is within `F32_EPS / 2 x |x|` of the value it stands for (IEEE 754
-    round to nearest; `seam_jump.F32_EPS`), so a corner is within `e = sqrt(3) / 2 x F32_EPS x m`
-    of its place, the same `e` as `seam_jump.normal_noise`. A corner's height over the line
+    A stored coordinate x is within `FLOAT32_EPS / 2 x |x|` of the value it stands for (IEEE 754
+    round to nearest; `FLOAT32_EPS`), so a corner is within `e = sqrt(3) / 2 x FLOAT32_EPS x m`
+    of its place, the same `e` as `islands.normal_noise`. A corner's height over the line
     through the other two then moves by up to `e` from its own rounding and up to `e` from the
     line's (each point of the segment between two corners moves no more than they do): `2 e`.
     A triangle whose height over its longest edge is at most this may be one whose true corners
     lie on one line."""
-    return math.sqrt(3.0) * seam_jump.F32_EPS * np.asarray(magnitude, dtype=float)
+    return math.sqrt(3.0) * FLOAT32_EPS * np.asarray(magnitude, dtype=float)
 
 
 def flat_triangles(corners: np.ndarray) -> np.ndarray:
@@ -180,7 +182,7 @@ def relax(count: int, edges: np.ndarray, fixed: dict[int, np.ndarray]) -> np.nda
     return out
 
 
-def _hull(points: np.ndarray) -> np.ndarray:
+def convex_hull(points: np.ndarray) -> np.ndarray:
     """The convex hull of (n, 2) points, counter-clockwise (Andrew's monotone chain)."""
     pts = sorted({(float(x), float(y)) for x, y in points})
     if len(pts) <= 2:
@@ -203,7 +205,7 @@ def hull_extents(uv: np.ndarray) -> tuple[float, float]:
     """(narrow, across) the extent of the points `uv` (n, 2) along their narrowest direction (the
     least width of the convex hull: `stretch`'s direction), and along the perpendicular to it.
     Both are 0 for a set with no area."""
-    hull = _hull(np.asarray(uv, dtype=float))
+    hull = convex_hull(np.asarray(uv, dtype=float))
     if len(hull) < 3:
         return 0.0, 0.0
     edge = np.roll(hull, -1, axis=0) - hull
@@ -218,7 +220,7 @@ def hull_frame(uv: np.ndarray) -> np.ndarray | None:
     """(2, 2) the rows `along` and `across` of the points' hull frame: `across` the narrowest
     direction (the least width of the convex hull, a hull edge's normal), `along` perpendicular
     to it. None for a set with no area."""
-    hull = _hull(np.asarray(uv, dtype=float))
+    hull = convex_hull(np.asarray(uv, dtype=float))
     if len(hull) < 3:
         return None
     edge = np.roll(hull, -1, axis=0) - hull
@@ -254,7 +256,7 @@ def stretch(uv: np.ndarray, width: float) -> np.ndarray:
     this stretches and never squeezes. A set with no extent at all has no direction and is also
     returned as it is."""
     uv = np.asarray(uv, dtype=float)
-    hull = _hull(uv)
+    hull = convex_hull(uv)
     if len(hull) < 3:
         return uv.copy()
     edge = np.roll(hull, -1, axis=0) - hull
@@ -297,12 +299,6 @@ def unroll(points: np.ndarray, verts: np.ndarray, polygons: list[np.ndarray],
     close and is laid stretched or folded: the caller judges the result."""
     parent = np.arange(len(verts))
 
-    def find(i: int) -> int:
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return int(i)
-
     # edge -> (polygon, its corner at the low vertex, at the high one, whether it runs low to high)
     sides: dict[tuple[int, int], list[tuple[int, int, int, bool]]] = {}
     slot = np.zeros(len(verts), dtype=np.int64)  # each corner's place in its polygon
@@ -320,10 +316,10 @@ def unroll(points: np.ndarray, verts: np.ndarray, polygons: list[np.ndarray],
             (p, i, j, forward), (q, k, m, back) = users
             if forward == back:
                 return None
-            parent[find(i)], parent[find(j)] = find(k), find(m)
+            parent[root_of(parent, i)], parent[root_of(parent, j)] = root_of(parent, k), root_of(parent, m)
             joined[p].append((edge, q, (i, j), (k, m)))
             joined[q].append((edge, p, (k, m), (i, j)))
-    at = np.array([find(i) for i in range(len(verts))])
+    at = np.array([root_of(parent, i) for i in range(len(verts))])
     points = np.asarray(points)[verts].astype(np.float64)  # by corner: the region's points only
 
     def unit(x: np.ndarray) -> np.ndarray:
@@ -371,3 +367,53 @@ def unroll(points: np.ndarray, verts: np.ndarray, polygons: list[np.ndarray],
         return None
     out = laid[at]
     return np.stack([out.real, out.imag], axis=1)
+
+
+def merge_collinear(segs: list, tol: float) -> list:
+    """Join segments that lie on one line (within `tol`) and touch or overlap into one, so a long
+    straight outline made of many cells is one segment. Each segment takes the first later one it
+    can join, then looks again from the start with its new ends."""
+    segs = [(np.array(p, float), np.array(q, float)) for p, q in segs
+            if np.linalg.norm(np.array(q) - np.array(p)) > tol]
+    if not segs:
+        return []
+    starts, ends = (np.array(side) for side in zip(*segs, strict=True))
+    open_ = np.ones(len(segs), dtype=bool)  # False once a segment is part of an earlier one
+    # The array test only leaves out what is clearly off the line: its products round otherwise
+    # than those of `joined`, which decides.
+    wide = tol * (1.0 + 1e-6) + 1e-12 * float(max(np.abs(starts).max(), np.abs(ends).max()))
+
+    def off(x, p, d):
+        return np.linalg.norm((x - p) - ((x - p) @ d) * d)
+
+    def joined(i, j):
+        """Segment i grown to take in segment j, or None when they are not one."""
+        p, r, s = starts[i], starts[j], ends[j]
+        d = ends[i] - p
+        length = np.linalg.norm(d)
+        d = d / length
+        if off(r, p, d) > tol or off(s, p, d) > tol:
+            return None
+        tr, ts = sorted(((r - p) @ d, (s - p) @ d))
+        if tr > length + tol or ts < -tol:
+            return None  # on the line but apart
+        return p + min(0.0, tr) * d, p + max(length, ts) * d
+
+    for i in range(len(segs)):
+        while open_[i]:
+            d = ends[i] - starts[i]
+            d = d / np.linalg.norm(d)
+            later = np.nonzero(open_[i + 1:])[0] + i + 1
+            near = np.ones(len(later), dtype=bool)
+            for side in (starts, ends):
+                x = side[later] - starts[i]
+                near &= np.linalg.norm(x - (x @ d)[:, None] * d, axis=1) <= wide
+            for j in later[near]:
+                grown = joined(i, j)
+                if grown is not None:
+                    starts[i], ends[i] = grown
+                    open_[j] = False
+                    break
+            else:
+                break
+    return [(p, q) for p, q in zip(starts[open_], ends[open_], strict=True)]

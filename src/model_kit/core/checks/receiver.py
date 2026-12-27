@@ -47,7 +47,7 @@ from model_kit.core.checks.entries import Entry, unit
 from model_kit.core.checks.pieces import free_name, part_mesh, with_piece
 from model_kit.core.errors import ManifestError
 from model_kit.core.geom import NO_DIRECTION
-from model_kit.core.manifest import Layout, LayoutPlacement, Mount, Piece, Placement
+from model_kit.core.manifest import Layout, LayoutPlacement, Mount, Piece
 from model_kit.core.metagate import Finding, Plant, PlantUnit, Unmeasured
 from model_kit.core.scene import PieceGeom, SceneCtx, part_key, piece_key
 from model_kit.core.sight import contact_length
@@ -77,10 +77,6 @@ class _Seat:
     @property
     def guest_key(self) -> str:
         return piece_key(self.guest.pack, self.guest.piece)
-
-
-def _placement(p: LayoutPlacement) -> Placement:
-    return Placement(p.id, p.piece, p.pack, p.position, p.quaternion)
 
 
 def _seats(ctx: SceneCtx, only: Collection[str] | None = None) -> Iterator[_Seat]:
@@ -143,7 +139,7 @@ def _unread(ctx: SceneCtx, seat: _Seat) -> str | None:
 
 def _point(seat: _Seat) -> np.ndarray:
     """The host mount's point in the layout's frame."""
-    return _placement(seat.host).to_world(seat.mount.point)
+    return seat.host.placement().to_world(seat.mount.point)
 
 
 def _joint(ctx: SceneCtx, seat: _Seat) -> joints.JointResult | None:
@@ -152,9 +148,9 @@ def _joint(ctx: SceneCtx, seat: _Seat) -> joints.JointResult | None:
     if _unread(ctx, seat) is not None:
         return None
     guest = part_mesh(ctx.packs[seat.guest.pack].pieces[seat.guest.piece], seat.mount.takes,
-                      _placement(seat.guest).to_world(_takes(ctx, seat)))
+                      place_corners(_takes(ctx, seat), seat.guest.placement().to_world))
     host = part_mesh(seat.host_piece, seat.mount.part,
-                     _placement(seat.host).to_world(_host_part(ctx, seat)))
+                     place_corners(_host_part(ctx, seat), seat.host.placement().to_world))
     return joints.seat(ctx, guest=guest, host=host, point=_point(seat), locate=seat.limit,
                        bore_axis=None)
 
@@ -176,7 +172,7 @@ def _with_mount(ctx: SceneCtx, seat: _Seat, **fields) -> SceneCtx:
 def _shifts(seat: _Seat) -> Iterator[np.ndarray]:
     """The directions to move a guest in: along the mount's axis (forward, then back), then the
     other two sides of the host's frame."""
-    host = _placement(seat.host)
+    host = seat.host.placement()
     axis = np.asarray(seat.mount.axis, dtype=float)
     axes = [axis / max(float(np.linalg.norm(axis)), NO_DIRECTION)]
     axes += [np.eye(3)[i] for i in range(3)]
@@ -210,7 +206,7 @@ def _entries(ctx: SceneCtx, only: Collection[str] | None) -> Iterator[Entry]:
 
 def _moved(ctx: SceneCtx, seat: _Seat, guest_by: np.ndarray, point_by: np.ndarray) -> SceneCtx:
     """The scene with the guest moved, and the mount's point moved in the layout's frame."""
-    there = _placement(seat.host).to_piece(_point(seat) + point_by)
+    there = seat.host.placement().to_piece(_point(seat) + point_by)
     return _with_mount(_with_position(ctx, seat, np.asarray(seat.guest.position) + guest_by), seat,
                        point=tuple(float(v) for v in there))
 
@@ -223,7 +219,7 @@ def _dummy(ctx: SceneCtx, seat: _Seat, out: np.ndarray, rule: str) -> Plant:
                                   meshes, strict=True):
         key = piece_key(placed.pack, placed.piece)
         pieces[key] = PieceGeom(pieces[key].name, {
-            **pieces[key].parts, part: place_corners(tris, _placement(placed).to_piece)})
+            **pieces[key].parts, part: place_corners(tris, placed.placement().to_piece)})
     item = seat.item("touch")
     return Plant(f"a specimen guest and host: {item}", item,
                  dataclasses.replace(ctx, pieces=pieces), rule=rule)
@@ -232,8 +228,8 @@ def _dummy(ctx: SceneCtx, seat: _Seat, out: np.ndarray, rule: str) -> Plant:
 def _touch_units(ctx: SceneCtx, seat: _Seat) -> Iterator[PlantUnit]:
     """A unit for each rule of the touch item."""
     still = np.zeros(3)
-    out = _placement(seat.host).to_world(seat.mount.axis) - _placement(seat.host).to_world(still)
-    host = _placement(seat.host).to_world(_host_part(ctx, seat))
+    out = seat.host.placement().to_world(seat.mount.axis) - seat.host.placement().to_world(still)
+    host = seat.host.placement().to_world(_host_part(ctx, seat))
     for rule in joints.REST_RULES:
         moves = ([(CALIBRATION_FAIL * seat.limit * d, still) for d in _shifts(seat)]
                  if rule == joints.POINT_OFF_GUEST

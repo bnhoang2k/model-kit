@@ -77,7 +77,7 @@ def test_a_hit_hands_out_copies_and_restores_last_pairs():
         assert other.last_pairs == pairs > 0
         assert memo.stats()["bvh.closest"] == (1, 1)
         _same(tuple(again), tuple(want))
-        verts, faces = geom.weld(tris, 0.05)
+        verts, _ = geom.weld(tris, 0.05)
         verts[:] = 0.0
         _same(geom.weld(tris, 0.05), geom._weld(tris, 0.05))
 
@@ -91,8 +91,7 @@ def test_the_memo_does_not_outlive_its_run_so_a_planted_kernel_fault_shows(monke
         sound = Bvh(tris).closest(pts)
     real = bvh_module._far2
     monkeypatch.setattr(bvh_module, "_far2", lambda lo, hi, p: real(lo, hi, p) * 0.5)
-    with pytest.raises((AssertionError, IndexError)):
-        with memo.session():
-            _same(tuple(Bvh(tris).closest(pts)), tuple(sound))
+    with pytest.raises((AssertionError, IndexError)), memo.session():
+        _same(tuple(Bvh(tris).closest(pts)), tuple(sound))
     with pytest.raises((AssertionError, IndexError)):
         _same(tuple(Bvh(tris).closest(pts)), tuple(sound))

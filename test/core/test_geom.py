@@ -15,6 +15,7 @@ from model_kit.core.geom import (
     has_inside,
     inside,
     is_closed,
+    near_pairs,
     nearest_gap,
     ray_counts,
     self_crossings,
@@ -158,7 +159,7 @@ def test_closest_points_matches_brute_force_on_random_input():
     near = closest_points(tris, pts)
     # Reference: the unpruned pair routine over every point and triangle.
     pi, fi = np.meshgrid(np.arange(80), np.arange(60), indexing="ij")
-    q = geom._closest_on_triangles(
+    q = geom.closest_on_triangles(
         pts[pi.ravel()], tris[fi.ravel(), 0], tris[fi.ravel(), 1], tris[fi.ravel(), 2]
     )
     d = np.linalg.norm(pts[pi.ravel()] - q, axis=1).reshape(80, 60)
@@ -280,7 +281,7 @@ def _old_footprint_distance(tris, n, pts):
     tris = geom._as_tris(tris)
     pts = geom._as_points(pts)
     n = np.asarray(n, dtype=float)
-    u, v = geom._plane_basis(n / np.linalg.norm(n))
+    u, v = geom.plane_basis(n / np.linalg.norm(n))
     flat = np.stack([tris @ u, tris @ v], axis=-1)
     at = np.stack([pts @ u, pts @ v], axis=-1)
     a, b, c = flat[None, :, 0], flat[None, :, 1], flat[None, :, 2]
@@ -379,7 +380,7 @@ def _lowest_tie_reference(tris, pts):
     tris = np.asarray(tris)
     faces, points = [], []
     for p in pts:
-        q = geom._closest_on_triangles(np.tile(p, (len(tris), 1)), tris[:, 0], tris[:, 1],
+        q = geom.closest_on_triangles(np.tile(p, (len(tris), 1)), tris[:, 0], tris[:, 1],
                                        tris[:, 2])
         d2 = geom._dot(p - q, p - q)  # the arithmetic the index itself uses
         faces.append(int(np.flatnonzero(d2 == d2.min())[0]))
@@ -870,6 +871,46 @@ def test_nearest_gap_equals_the_search_over_every_pair(ratio):
             assert nearest_gap(a, b, near) == want
 
 
+def test_nearest_gap_of_two_clouds_of_triangles_is_not_the_first_near_one():
+    """Two clouds that stand apart have many leaves about as near as the nearest, so the best pair
+    is often some way down the order: a search that stops a little early misses it."""
+    for seed in (0, 1):
+        rng = np.random.default_rng(seed)
+        a, b = (rng.uniform(-5, 5, size=(600, 1, 3)) + rng.uniform(-0.4, 0.4, size=(600, 3, 3))
+                + centre for centre in ([0.0, 0.0, 0.0], [12.0, 0.0, 0.0]))
+        assert nearest_gap(a, b, 0.0) == _every_pair_gap(a, b)
+
+
+def test_nearest_gap_measures_few_of_the_pairs_of_two_dense_parts(monkeypatch):
+    """The pairs come in the order their boxes lie apart, so the search stops near the answer."""
+    a = blob()
+    b = blob() + [3.0, 0.4, 0.2]
+    want, real, measured = _every_pair_gap(a, b), geom._gaps, []
+    monkeypatch.setattr(geom, "_gaps", lambda x, y: measured.append(len(x)) or real(x, y))
+    for near in (0.0, 0.01, 1.0):
+        measured.clear()
+        assert nearest_gap(a, b, near) == want
+        assert sum(measured) < len(a) * len(b) / 100
+
+
+def test_two_sheets_that_stand_apart_pair_no_leaves(monkeypatch):
+    """The leaves that cannot reach the other sheet go first, before leaf meets leaf."""
+    a, b = geom.SurfaceIndex(wavy_grid(60, 60)), geom.SurfaceIndex(wavy_grid(60, 60) + [0.0, 50.0, 0.0])
+    assert len(geom._leaves_near(a, b, 0.1)) == 0
+    assert list(geom._pair_rows(a, b, 0.1)) == []
+
+
+@pytest.mark.parametrize("pad", [0.0, 0.3])
+def test_the_paired_rows_are_every_pair_whose_boxes_meet(pad):
+    rng = np.random.default_rng(5)
+    a, b = _scattered(rng, 30, 1.0, 0.0), _scattered(rng, 25, 1.0, 4.0)
+    got = near_pairs(a, b, pad)
+    lo, hi = a.min(axis=1), a.max(axis=1)
+    want = np.nonzero(((lo[:, None] - pad <= b.max(axis=1)) & (b.min(axis=1) - pad <= hi[:, None])
+                       ).all(axis=2))
+    assert got.shape[1] and np.array_equal(got, want)
+
+
 def test_nearest_gap_reads_crossing_touching_near_and_far_parts():
     a = box((0, 0, 0), (1, 1, 1))
     for lo, want in (((0.2, 0.9, 0.2), 0.0), ((0, 1, 0), 0.0), ((0, 1.25, 0), 0.25),
@@ -993,12 +1034,10 @@ def test_shells_split_one_mesh_by_group():
     assert np.array_equal(found[1][1], np.arange(12, 24))
 
 
-def test_each_shell_has_its_own_index_where_one_index_would_miscount():
-    # inside() counts ray hits by parity, so a point inside both overlapping boxes reads as
-    # outside in one shared index (two crossings of each) and inside in each shell's own index
+def test_a_point_in_two_overlapping_shells_is_inside_each_and_both():
     verts, faces, labels = _two_boxes()
     point = np.array([[0.75, 0.75, 0.75]])
-    assert not SurfaceIndex(verts[faces]).inside(point)[0]
+    assert SurfaceIndex(verts[faces]).inside(point)[0]
     for _, rows in geom.shells(faces, labels):
         assert SurfaceIndex(verts[faces[rows]]).inside(point)[0]
 
@@ -1213,20 +1252,6 @@ def test_the_26_depth_ways_are_the_13_directions_with_both_signs():
     assert len(np.unique(np.round(w, 9), axis=0)) == 26
 
 
-def test_overlap_depth_is_the_thinnest_extent_of_the_points():
-    cuboid = box((0, 0, 0), (4, 0.5, 3))  # corners and nothing else
-    assert geom.overlap_depth(cuboid.reshape(-1, 3)) == pytest.approx(0.5)
-    assert geom.overlap_depth(np.zeros((0, 3))) == 0.0
-    assert geom.overlap_depth(np.array([[1.0, 2.0, 3.0]])) == 0.0
-
-
-def test_overlap_depth_of_a_tilted_slab_is_found_along_a_diagonal():
-    # a slab 0.1 thick whose faces lie in planes x + y = 0 and x + y = 0.1414: thinnest along (1,1,0)
-    s = 0.1 / math.sqrt(2)
-    pts = np.array([[x, y, z] for x in (0.0, 5.0) for z in (0.0, 5.0) for y in (-x, s * 2 - x)])
-    assert geom.overlap_depth(pts) == pytest.approx(0.1, abs=1e-9)
-
-
 def test_local_thickness_of_a_slab_and_a_rod():
     slab = box((0.0, 0.0, 0.0), (1.0, 0.02, 1.0))
     # slanted rays of the cone run a little longer than the slab is thick
@@ -1248,6 +1273,38 @@ def test_local_thickness_does_not_care_how_the_faces_wind():
     slab = box((0.0, 0.0, 0.0), (1.0, 0.02, 1.0))
     assert geom.local_thickness(slab[:, ::-1], (0.5, 0.02, 0.5)) == pytest.approx(
         geom.local_thickness(slab, (0.5, 0.02, 0.5)))
+
+
+def test_local_thickness_of_a_hollow_is_its_wall():
+    """From the middle of the cavity, from the cavity's face and from the outer face."""
+    hollow = np.concatenate([box((0, 0, 0), (1, 1, 1)),
+                             box((0.05, 0.05, 0.05), (0.95, 0.95, 0.95))[:, ::-1]])
+    for point in ((0.5, 0.5, 0.5), (0.5, 0.95, 0.5), (0.5, 1.0, 0.5)):
+        assert geom.local_thickness(hollow, point) == pytest.approx(0.05, rel=0.15), point
+
+
+@pytest.mark.parametrize("size", [1e-3, 0.02, 0.1, 1.0, 40.0])
+def test_the_thickness_of_a_part_of_several_shells_grows_with_the_part(size):
+    """A face that looks out of the stuff is found as such however small the part is."""
+    hollow = np.concatenate([box((0, 0, 0), (1, 1, 1)), box((0.05,) * 3, (0.95,) * 3)[:, ::-1]])
+    lapped = np.concatenate([box((0.0, 0.0, 0.0), (0.6, 0.2, 0.2)),
+                             box((0.4, 0.05, 0.0), (1.0, 0.3, 0.2))])
+    for part, at in ((hollow, (0.932, 0.115, 0.729)), (hollow, (0.958, 0.926, 0.748)),
+                     (lapped, (0.726, 0.025, 0.071)), (lapped, (0.625, 0.124, 0.123))):
+        thick = geom.local_thickness(size * part, np.multiply(size, at))
+        assert thick / size == pytest.approx(geom.local_thickness(part, at), rel=1e-6), at
+
+
+def test_the_bare_face_of_a_part_of_many_buried_ones_is_found_in_a_few_reads(monkeypatch):
+    """A fine ball sunk in a block: every face of it is buried, and nearer than the block's."""
+    ball = 0.2 * blob(24, 48) / np.abs(blob(24, 48)).max()
+    part = np.concatenate([ball, box((-0.5, -0.5, -0.5), (0.5, 0.5, 0.5))])
+    reads, inside = [], geom.SurfaceIndex.inside
+    monkeypatch.setattr(geom.SurfaceIndex, "inside",
+                        lambda self, pts: reads.append(len(pts)) or inside(self, pts))
+    thick = geom.local_thickness(part, (0.0, 0.0, 0.0))
+    assert thick == pytest.approx(geom.local_thickness(part[len(ball):], (0.0, 0.0, 0.0)))
+    assert len(ball) > 2000 and len(reads) < 10
 
 
 def test_local_thickness_raises_on_an_open_mesh():
@@ -1497,3 +1554,70 @@ def test_two_ridges_that_cross_are_deepest_between_their_corners():
     found = [float(h[:n].max()) for _, count, height in geom.heights_over(
         upper - [0.0, 0.25, 0.0], tent((0.0, 0.0, 1.0))) for n, h in zip(count, height, strict=True)]
     assert max(found) == pytest.approx(0.25)
+
+
+# --- a mesh of several closed shells ------------------------------------------------------------
+
+UNIT = ((0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
+INNER = ((0.3, 0.3, 0.3), (0.6, 0.7, 0.7))
+SHELLS = {  # (which way each box faces, its corners)
+    "lap": [(1, UNIT), (1, ((0.5, 0.0, 0.0), (1.5, 1.0, 1.0)))],
+    "an L with a shared corner": [(1, UNIT), (1, ((0.0, 0.0, 0.0), (0.4, 0.5, 1.8)))],
+    "an L with a shared edge": [(1, UNIT), (1, ((0.0, 0.0, 0.0), (0.4, 1.0, 1.8)))],
+    "edge to edge": [(1, UNIT), (1, ((1.0, 1.0, 0.0), (1.5, 2.0, 1.0)))],
+    "nested": [(1, UNIT), (1, INNER)],
+    "hollow": [(1, UNIT), (-1, INNER)],
+    "turned in": [(-1, UNIT), (-1, ((0.5, 0.0, 0.0), (1.5, 1.0, 1.0)))],
+    "three": [(1, UNIT), (1, ((0.5, 0.2, 0.1), (1.7, 0.8, 0.9))), (1, ((1.2, -0.3, 0.3), (1.4, 1.5, 0.6)))],
+    "apart": [(1, UNIT), (1, ((2.0, 0.0, 0.0), (3.0, 1.0, 1.0)))],
+}
+
+
+def wound(boxes, points):
+    """How many times the boxes wind round each point."""
+    return sum(way * ((points > lo) & (points < hi)).all(axis=1) for way, (lo, hi) in boxes)
+
+
+@pytest.mark.parametrize("name", SHELLS)
+def test_a_point_is_inside_where_the_shells_wind_round_it(name):
+    boxes = SHELLS[name]
+    tris = np.concatenate([box(*b)[:, ::way] for way, b in boxes])
+    index = geom.SurfaceIndex(tris)
+    points = np.random.default_rng(1).uniform(-0.5, 2.0, (2000, 3))
+    held = wound(boxes, points) != 0
+    assert held.any() and np.array_equal(index.inside(points), held)
+    assert np.array_equal(geom.inside(tris, points), held)
+    # the way out runs on to where nothing winds round the line any more
+    way, steps = np.array([1.0, 0.0, 0.0]), np.linspace(0.0, 3.0, 3001)[1:]
+    for point, far in zip(points[held][:60], index.along(points[held][:60], way), strict=True):
+        line = wound(boxes, point + steps[:, None] * way) != 0
+        assert steps[np.argmin(line)] == pytest.approx(far, abs=2e-3)
+
+
+def test_a_line_that_misses_every_shell_has_no_way_out():
+    tris = np.concatenate([box(*b) for _, b in SHELLS["lap"]])
+    away = geom.SurfaceIndex(tris).along(np.array([[0.5, 0.5, 5.0]]), np.array([0.0, 0.0, 1.0]))
+    assert np.isinf(away).all()
+
+
+def test_a_part_of_two_lapped_boxes_is_as_thick_as_one_box():
+    one = box((0.0, 0.0, 0.0), (1.0, 0.2, 0.2))
+    two = np.concatenate([box((0.0, 0.0, 0.0), (0.6, 0.2, 0.2)), box((0.4, 0.0, 0.0), (1.0, 0.2, 0.2))])
+    middle = np.array([0.5, 0.1, 0.1])
+    assert geom.local_thickness(two, middle) == pytest.approx(geom.local_thickness(one, middle))
+
+
+def test_seams_joined_closes_rounded_copies_and_leaves_everything_else():
+    tris = box((0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
+    assert geom.seams_joined(tris, 1e-6) is tris  # closed already: nothing is moved
+    split = tris.copy()
+    split[0] += 1e-9
+    assert not geom.is_closed(split)
+    joined = geom.seams_joined(split, 1e-6)
+    assert geom.is_closed(joined) and len(joined) == len(split)
+    assert np.abs(joined - split).max() <= 1e-6
+    torn = tris.copy()
+    torn[0] += 1e-3  # a gap wider than the weld is a real opening
+    assert geom.seams_joined(torn, 1e-6) is torn
+    assert geom.seams_joined(split[1:], 1e-6).tobytes() == split[1:].tobytes()  # a missing face
+    assert geom.seams_joined(np.zeros((0, 3, 3)), 1e-6).shape == (0, 3, 3)

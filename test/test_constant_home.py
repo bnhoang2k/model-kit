@@ -8,13 +8,16 @@ authoritative home, so a limit is never copied (Hunt and Thomas, The Pragmatic P
 """
 
 import ast
+import symtable
 import typing
 from pathlib import Path
 from typing import Literal
 
+import pytest
+
 from model_kit.core import kinds
 from model_kit.core.manifest import forms as manifest_forms
-from model_kit.core.manifest import records
+from model_kit.core.manifest import records, stage
 
 REPO = Path(__file__).resolve().parents[1]
 PACKAGE = REPO / "src" / "model_kit"
@@ -35,8 +38,8 @@ SCANNED: tuple[str, ...] = ("src/model_kit",)
 _BY_CATEGORY = {
     # Rounding and zero tests. None is compared with a measured value to decide pass or fail.
     "float guard": """
-        core.checks.branching.reference_range.SCALE_MATCH
-        core.compare._EDGE_SLACK core.forms._FRAME_MIN core.forms._NORMAL_STEP
+        core.checks._contact.SKIN_OF_NOISE
+        core.forms._FRAME_MIN core.forms._NORMAL_STEP
         core.geom.DEGENERATE_SHARE core.geom.NO_DIRECTION core.geom.TIE_DISTANCE
         core.geom._BOUND_SLACK core.geom._CUT_WELD_OF_SIZE core.geom._NO_AREA core.geom._NO_EDGE
         core.geom._NO_SPAN core.geom._PARALLEL core.geom._PLANE_SLACK core.geom._RAY_EDGE_SLACK
@@ -47,14 +50,16 @@ _BY_CATEGORY = {
         core.grow.shape.PERP_EPS core.grow.shape.PETIOLE_FLAT_EPS core.grow.shape.SEAT_T_EPS
         core.grow.shape.SEGMENT_EPS core.grow.shape.TRANSPORT_EPS
         core.manifest.forms.AXIS_PARALLEL_SINE core.manifest.rig.LIMIT_SLACK_RAD
-        core.scene.DUE_SLACK_FRAMES core.slices.NO_DIRECTION
-        blender.export.STEP_TOL blender.export.UNIT_SCALE_TOL
+        core.scene.DUE_SLACK_FRAMES
+        blender.export.STEP_TOL blender.export.UNIT_SCALE_TOL blender.build.SAME_POINT_OF_SIZE
         blender.export.ZERO_LOCATION_TOL core.grow.shape.WELD_DECIMALS
         core.grow.shape.WELD_REACH blender.soft._FRAME_MIN
-        blender.bake_render.FIT_TOL blender.bake_render.INSIDE_EPS
+        blender.bake_render.FIT_TOL blender.bake_render.VIEW_SLACK
+        blender.bake_render.TIE_FLOAT32_ULPS
+        core.stage_lights.STAGE_ROUNDING
         blender.bake_render.SOLVER_ANGLES
         core.checks._turned._END
-        core.checks.seam_jump.WELD core.checks.seam_jump.SAME_UV core.checks.seam_jump.SAME_NORMAL
+        core.islands.WELD core.islands.SAME_UV core.islands.SAME_NORMAL
     """,
     # How far a Blender step's own result may be off before the step stops with a `ManifestError`:
     # an armature that moves in the world during a clip, islands the packer resized. Each is
@@ -63,14 +68,14 @@ _BY_CATEGORY = {
         blender.bake_render.DENSITY_TOL blender.export.WORLD_DRIFT_TOL
     """,
     # How finely a check or a measure looks: counts of probes, rings, points and samples.
-    # `compare._GAP_PERCENTILE` is here because no check compares a measured value against it:
-    # it picks which statistic of the gap is judged, and the limit that judges it is in tolerances.
     "sampling": """
+        core.checks._contact.FACE_WAYS
+        core.scene.HOLE_OF_STEP
         core.checks.bend_quality.SLICES core.checks.branching._pairs.PLACE_SAMPLES
-        core.checks.seam_jump.ALONG core.checks.seam_jump.LANDINGS core.checks.seam_jump.WIDTH_STEP
+        core.islands.ALONG core.islands.LANDINGS core.islands.WIDTH_STEP
         core.checks.branching.skeleton_match._OFFSETS
         core.geom.CUT_SAMPLES core.manifest.forms.MIN_RINGS core.manifest.forms.MIN_SEGMENTS
-        core.pose.stress.FPS core.compare._GAP_PERCENTILE
+        core.pose.stress.FPS
         blender.build.FILL_GRID blender.soft.SEAT_RAY_MARGIN blender.bake_render.RAYS_LONG_SIDE
         blender.bake_render.SHOW_POINTS blender.bake_render.AIM_STEPS
         blender.bake_strips.THICK_EXACT blender.bake_strips.THICK_GRID
@@ -97,8 +102,10 @@ _BY_CATEGORY = {
         core.bvh.BVH_LEAF core.bvh.SEED_STRIDE core.bvh.START_PAIRS
         core.checks.branching._pairs.CHUNK core.checks.clearance.CHUNK
         core.checks.branching._pairs.GRID_ENTRIES_PER_BOX core.checks.branching._pairs._INDEX_LIMIT
-        core.checks.branching.reference_range.SCALE_STEPS core.geom.LEAF_SIZE
-        core.geom.PAIR_BLOCK core.geom.PAIR_BUDGET core.geom._MORTON_BITS core.geom._RANK_KEY_LIMIT
+        core.checks.branching.reference_range.INSIDE_HULL_OF_SPAN
+        core.geom.LEAF_SIZE
+        core.geom.PAIR_BLOCK core.geom.PAIR_BUDGET core.geom._MORTON_BITS core.geom.PARALLEL_SHARE
+        core.geom._RANK_KEY_LIMIT
         core.checks.overlap._MOST_PROBES core.checks.seam_jump.NEAR_CHUNK
         core.grow.shape.PAIR_CHUNK core.solve.SOLID_STEPS core.solve.STEPS
         cli.PROFILE_TIMEOUT sheet.RENDER_TIMEOUT bake.BAKE_TIMEOUT compare.COMPARE_TIMEOUT
@@ -107,24 +114,27 @@ _BY_CATEGORY = {
         blender.bake_strips.THICK_POINTS
         blender.cloth.SMOOTH_LEVELS blender.cloth.SETTLE_PASSES
     """,
-    # Where a check reads the picture. Unlike a sampling count, `seam_jump.INSETS` CHANGES the
+    # Where a check reads the picture. Unlike a sampling count, `islands.INSETS` CHANGES the
     # answer a little (the extrapolation is exact for a linear light only), and the threshold's
     # `sqrt(5)` assumes the far read is at twice the near one's depth; changing that means
     # re-deriving the threshold.
     "read point": """
-        core.checks.seam_jump.INSETS
+        core.islands.INSETS
     """,
     # Directions and frame conventions.
     "axis": """
-        core.checks.bearing.Y core.checks.floaters.Y core.grow.mesh.EMPTY
-        core.grow.shape.SOIL_Y core.manifest.forms.DECAL_ALONG core.solve._REST
+        core.checks.pieces.Y
+        core.grow.shape.SOIL_Y core.manifest.forms.DECAL_ALONG core.rig.AT_REST
         blender.soft._AWAY blender.soft._FRONT blender.soft._UP
     """,
     # Unit conversions, and how a value is printed.
     "units": """
         core.checks.trace._PRINT_DIGITS core.grow.shape.FULL_TURN_DEG
+        core.checks.export_hygiene.QUARTER_TURN
         core.grow.shape.HALF_TURN_DEG core.grow.shape.QUARTER_TURN_DEG
-        blender.soft.META_ELLIPSOID_RADIUS blender.soft.META_SURFACE_PER_RADIUS
+        blender.soft.META_ELLIPSOID_RADIUS blender.soft.META_SIZE_LIMIT
+        blender.soft.META_SURFACE_PER_RADIUS
+        blender.soft.META_THRESHOLD core.manifest.forms.META_FIELD_PEAK
     """,
     # A fixed external contract (a file format, an exit code), not a verdict.
     # `units.MAX_DEPTH_BITS` is the widest integer depth format Khronos's "Depth Buffer Precision"
@@ -136,7 +146,7 @@ _BY_CATEGORY = {
         core.units.MAX_DEPTH_BITS blender.grow.ALPHA_CUT
         blender.stage_scene.WHITE blender.stage_scene.UNIT
         core.exr._BLOCK_ROWS core.exr._DEFLATE_MOST core.exr._HALF core.exr._NOT_PLAIN core.exr._ZIP core.hdr_png.BIAS core.hdr_png.WORST
-        core.checks.seam_jump.NORMAL_DIGITS
+        core.islands.NORMAL_DIGITS
         core.lamp_light.SUN_ANGLE core.lamp_light.TRACK_EPS
     """,
     # The contact sheet's drawing numbers: paper, inks, cell sizes, the scale post. `sheet.py`
@@ -193,15 +203,13 @@ _BY_CATEGORY = {
         core.grow.buds.TERMINAL core.grow.card_image.PAINTED_SHARE core.grow.rules.FIT_SEEDS
         core.grow.shape.CLEAR_SUBSTEPS core.grow.shape.CONE_POINT_OF_RADIUS
         core.grow.shape.DOME_POINT_OF_RADIUS core.grow.shape.DOME_RINGS
-        core.grow.shape.FLARE_HEIGHT_OF_RADIUS core.grow.shape.FLARE_MIN_GAP_OF_RADIUS
+        core.grow.shape.FLARE_HEIGHT_OF_RADIUS
         core.grow.shape.FILLET_RADIUS_OF_TUBE_RADIUS core.grow.shape.FLARE_RINGS
         core.grow.shape.LEAF_BLADE_CENTRE core.grow.shape.LEAF_FOLD
         core.grow.shape.LEAF_PETIOLE_HALF_WIDTH_OF_TIP_RADIUS
         core.grow.shape.LEAF_PETIOLE_TIP_OF_BLADE core.grow.shape.LOBE_MAX_HALF_WIDTH_DEG
         core.grow.shape.LOBE_OF_ROOT_RADIUS core.grow.shape.LOBE_SPREAD
-        core.grow.shape.MERGE_OFFSET_OF_RADIUS core.grow.shape.MERGE_RADIUS_STEP
-        core.grow.shape.PETIOLE_START_OF_RADIUS core.grow.shape.REACH_CAP_M
-        core.grow.shape.REACH_FAR_F core.grow.shape.REACH_MIN_M core.grow.shape.REACH_STEP_M
+        core.grow.shape.PETIOLE_START_OF_RADIUS
         core.grow.shape.RELAY_SHARE_OF_ANGLE core.grow.shape.ROOT_BELOW_HORIZONTAL_DEG
         core.grow.shape.ROOT_DROOP core.grow.shape.ROOT_JITTER_DEG
         core.grow.shape.ROOT_LENGTH_OF_RADIUS core.grow.shape.ROOT_RADIUS_OF_TRUNK
@@ -209,7 +217,7 @@ _BY_CATEGORY = {
         core.grow.shape.SCALE_MIN core.grow.shape.SELF_PIECE_OF_WINDOW
         core.grow.shape.SELF_WINDOW_OF_RADII core.grow.shape.SHADOW_CELL_OF_INTERNODE
         core.grow.shape.SIBLING_MIN_ANGLE_DEG core.grow.shape.STOP_SHORT_PASSES
-        core.grow.shape.TRUNK_SINK_OF_RADIUS core.grow.shape.WOBBLE_BOX
+        core.grow.shape.TRUNK_SINK_OF_RADIUS
         core.grow.shape.ZONE_STEP_OF_RADIUS
     """,
 }
@@ -324,6 +332,8 @@ VOCABULARIES: list[tuple[tuple, object]] = [
     (records.SIDES, _literal(records.Hold, "side")),
     (records.AXES, _literal(records.MirrorSpec, "axis")),
     (records.PIECE_LIGHT_KINDS, _literal(records.PieceLight, "kind")),
+    (stage.LIGHT_KINDS, _literal(stage.StageLight, "kind")),
+    (stage.STAGE_MODES, _literal(stage.Stage, "mode")),
     (records.SIZE_CLASSES, _literal(records.Piece, "size_class")),
     (records.AUTHORING, _literal(records.Clip, "authoring")),
     (records.CLIP_POSTURES, _literal(records.Clip, "posture")),
@@ -351,6 +361,137 @@ def test_registry_names_still_exist():
     prefixes = tuple(_prefix(root) for root in SCANNED)
     in_scope = {n for n in REGISTRY if n.startswith(prefixes)}
     assert sorted(in_scope - scanned) == []
+
+
+# Registered numbers no kit module reads, each with its reason.
+STATED_FOR_READERS = {
+    "core.hdr_png.WORST",  # the packing's error, stated beside it; its own test holds it to that
+    # what a caller of the solver sets its margins from (REFERENCE.md): no kit module solves a clip
+    "core.tolerances.PRESS_MARGIN_SHARE", "core.tolerances.SOLID_MARGIN_OF_EFFECTOR",
+}
+
+
+def _module_names_read(source: str) -> set[str]:
+    """The plain names that `source` reads from its module or from an import. A function's own
+    variable is another thing, even when a module number has the same name."""
+    read, tables = set(), [symtable.symtable(source, "<source>", "exec")]
+    while tables:
+        table = tables.pop()
+        tables += table.get_children()
+        read |= {s.get_name() for s in table.get_symbols() if s.is_referenced()
+                 and (table.get_type() == "module" or s.is_global() or s.is_imported())}
+    # Python inlines a comprehension that stands outside a function, and its table then leaves out
+    # the module names that it reads.
+    outside = [ast.parse(source)]
+    while outside:
+        node = outside.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        outside += ast.iter_child_nodes(node)
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            names = [n for n in ast.walk(node) if isinstance(n, ast.Name)]
+            read |= ({n.id for n in names if isinstance(n.ctx, ast.Load)}
+                     - {n.id for n in names if isinstance(n.ctx, ast.Store)})
+    return read
+
+
+def _loads(tree: ast.AST, module: str, source: str) -> set[str]:
+    """The dotted names, below `src/model_kit`, that the code of `module` reads: its own by plain
+    name, another module's by an import of the name or as an attribute of the imported module."""
+    names, modules, stars = {}, {}, set()
+    package, module = module.rpartition(".")[0], module.removesuffix("__init__").rstrip(".")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            base = (node.module or "").removeprefix("model_kit").strip(".")
+            if node.level:
+                parts = package.split(".")[:len(package.split(".")) - node.level + 1]
+                base = ".".join([*parts, node.module] if node.module else parts)
+            for a in node.names:
+                if a.name == "*":
+                    stars.add(base)
+                    continue
+                full = f"{base}.{a.name}".strip(".")
+                names[a.asname or a.name] = modules[a.asname or a.name] = full
+        elif isinstance(node, ast.Import):
+            for a in node.names:
+                if a.asname and a.name.startswith("model_kit."):
+                    modules[a.asname] = a.name.removeprefix("model_kit.")
+    read = set()
+    for name in _module_names_read(source):
+        read.add(names.get(name, f"{module}.{name}"))
+        if name not in names:
+            read |= {f"{base}.{name}" for base in stars}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            whole = ast.unparse(node.value)
+            read.add(f"{modules.get(whole, whole.removeprefix('model_kit.'))}.{node.attr}")
+    return read
+
+
+def _handed_on(tree: ast.AST, package: str) -> dict[str, str]:
+    """The names a package's `__init__` imports to hand on: `<package>.<name>` -> where it is from."""
+    out = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            base = (node.module or "").removeprefix("model_kit").strip(".")
+            if node.level:
+                base = f"{package}.{node.module or ''}".strip(".")
+            out |= {f"{package}.{a.asname or a.name}".strip("."): f"{base}.{a.name}".strip(".")
+                    for a in node.names}
+    return out
+
+
+def unread(registry, sources: dict[str, str]) -> list[str]:
+    """The registered names that no source of `sources` (dotted module -> code) reads."""
+    trees = {module: ast.parse(text) for module, text in sources.items()}
+    read = set().union(*(_loads(tree, module, sources[module]) for module, tree in trees.items()))
+    for module, tree in trees.items():
+        if module.endswith("__init__"):
+            handed = _handed_on(tree, module.removesuffix("__init__").strip("."))
+            read |= {home for name, home in handed.items() if name in read}
+    return sorted(set(registry) - read)
+
+
+def test_every_registered_number_is_read_by_the_kit():
+    """A number that nothing reads tells its reader about a rule the kit no longer has."""
+    sources = {".".join(path.relative_to(PACKAGE).with_suffix("").parts): path.read_text()
+               for path in PACKAGE.rglob("*.py")}
+    limits = module_level_numbers_in_source("core/other.py", (PACKAGE / HOME).read_text())
+    limits = [name.replace("core.other.", "core.tolerances.") for name in limits]
+    assert len(limits) > 50
+    assert unread([*REGISTRY, *limits], sources) == sorted(STATED_FOR_READERS)
+
+
+def test_a_number_read_only_by_name_in_another_module_is_unread():
+    """Two modules that each hold an `EMPTY` do not hide each other's."""
+    sources = {"a": "EMPTY = 0\n", "b": "EMPTY = 1\nprint(EMPTY)\n",
+               "c": "C = 1\nD = 2\n", "d": "from model_kit import c\nfrom .c import D\nc.C + D\n"}
+    assert unread(["a.EMPTY", "b.EMPTY", "c.C", "c.D"], sources) == ["a.EMPTY"]
+
+
+@pytest.mark.parametrize("reader", [
+    "import model_kit.core.a as y\ny.C", "import model_kit.core.a\nmodel_kit.core.a.C",
+    "from model_kit.core.a import *\nprint(C)", "from model_kit.core import C\nprint(C)",
+    "from model_kit import core\ncore.C"])
+def test_a_number_is_read_however_its_module_is_imported(reader):
+    sources = {"core.a": "C = 1\n", "core.__init__": "from model_kit.core.a import C\n", "d": reader}
+    assert unread(["core.a.C"], sources) == []
+    assert unread(["core.a.C"], {**sources, "d": "print(1)"}) == ["core.a.C"]
+
+
+@pytest.mark.parametrize("reader", [
+    "def f(C):\n    return C", "def f():\n    C = 2\n    return C", "x = [C for C in range(3)]",
+    "class K:\n    def f(self):\n        C = 2\n        return lambda: C"])
+def test_a_local_variable_of_the_same_name_reads_no_number(reader):
+    assert unread(["a.C"], {"a": f"C = 1\n{reader}\n"}) == ["a.C"]
+
+
+@pytest.mark.parametrize("reader", [
+    "def f():\n    return C", "x = [C for _ in range(3)]", "class K:\n    x = C",
+    "def f():\n    return lambda: C"])
+def test_a_number_read_inside_a_function_is_read(reader):
+    assert unread(["a.C"], {"a": f"C = 1\n{reader}\n"}) == []
+    assert unread(["a.C"], {"a": "C = 1\n", "b": f"from model_kit.a import C\n{reader}\n"}) == []
 
 
 def test_a_registry_name_has_one_category():

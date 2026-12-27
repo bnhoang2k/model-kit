@@ -2,6 +2,7 @@
 it gives with no memo, on the real scene and on every scene a plant moves, and a second pass over
 an unchanged piece is served from the memo (coverage's ghost copy of the scene is such a pass)."""
 import dataclasses
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -137,3 +138,31 @@ def test_a_loaded_scene_refuses_a_write_into_its_part_and_skeleton_arrays(tmp_pa
     with pytest.raises(ValueError, match="read-only"):
         parts[0] += 1.0
     assert (parts[0] + 1.0).flags.writeable  # a plant's new array is its own
+
+
+def test_a_loaded_bake_refuses_a_write_into_its_part_arrays():
+    """The seam reads are kept by the identity of these arrays (`seam_jump._reads`)."""
+    from model_kit.core.scene import load_scene
+
+    bake = load_scene(Path(__file__).parents[3] / "bars" / "05-lamp" / "scene").bake
+    arrays = [a for table in (bake.uv, bake.positions, bake.normals, bake.stored)
+              for a in table.values()]
+    assert arrays and not any(a.flags.writeable for a in arrays)
+
+
+def test_a_view_works_out_its_size_once_and_a_planted_view_its_own():
+    clean = make_ctx(post_on_base())
+    view = next(pieces.measured_pieces(clean, Crossings.kinds))
+    joined, real = [], np.concatenate
+
+    def counted(arrays, *args, **kwargs):
+        joined.append(1)
+        return real(arrays, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(np, "concatenate", counted)
+        first, again = view.size, view.size
+    assert first == again > 0.0 and len(joined) == 1
+    taller = dataclasses.replace(view, parts=tuple(
+        dataclasses.replace(p, tris=p.tris * 2.0) for p in view.parts))
+    assert taller.size == pytest.approx(2.0 * first) and view == dataclasses.replace(view)

@@ -6,11 +6,12 @@ Items: `lightmap <a> x <b> overlap` (parts sorted, named as the .glb names them)
 """
 
 import dataclasses
+import itertools
 
 import numpy as np
 import pytest
 
-from model_kit.core import gate
+from model_kit.core import bake_data, gate
 from model_kit.core.checks import lightmap_overlap
 from model_kit.core.checks.lightmap_overlap import LightmapOverlap
 from model_kit.core.metagate import run_gate
@@ -201,3 +202,26 @@ def test_islands_of_one_part_are_proved_on_a_dummy_when_no_part_owns_a_texel():
     assert unit.dummy.item in {f.item for f in CHECK.run(unit.dummy.ctx)}
     verdict = run_gate([CHECK], ctx, None)
     assert verdict.status == "passed" and sum("dummy" in line for line in verdict.coverage) == 2
+
+
+def test_a_run_draws_each_part_once(monkeypatch):
+    """Both rules read the texels a part covers: the drawing is shared, the findings unchanged."""
+    ctx, drawn, real = slab_and_boxes(), [], bake_data._covered_cells
+    monkeypatch.setattr(bake_data, "_covered_cells",
+                        lambda uv, *rest: drawn.append(id(uv)) or real(uv, *rest))
+    assert CHECK.run(ctx) == []
+    assert sorted(drawn) == sorted(id(uv) for uv in ctx.bake.uv.values())
+    for unit in CHECK.plants(ctx):  # one plant for each rule
+        planted = unit.candidates[0].ctx
+        both = lightmap_overlap.overlap_findings(planted.bake)
+        assert [f for f in both if f.item == unit.item] == CHECK.run(planted, {unit.item}) != []
+
+
+def test_three_parts_on_one_texel_are_three_pairs():
+    """A full run names every pair a scoped run would."""
+    names = ("p/a", "p/b", "p/c")
+    ctx = with_uv(slab_and_boxes(), {n: island(8, 8, 8, 8) for n in names})
+    pairs = [f"lightmap {a} x {b} overlap" for a, b in itertools.combinations(names, 2)]
+    full = [f for f in CHECK.run(ctx) if f.item in pairs]
+    assert [f.item for f in full] == pairs
+    assert full == [f for pair in pairs for f in CHECK.run(ctx, only=[pair])]

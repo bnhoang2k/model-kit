@@ -19,7 +19,7 @@ from model_kit.core.tolerances import (
 
 from ..shapes import box
 from .furniture_scenes import furniture_ctx
-from .piece_scenes import make_ctx, plants_caught, refuses_the_core, tried_and_caught
+from .piece_scenes import caught, make_ctx, plants_caught, refuses_the_core, tried_and_caught
 
 SLAB = box((0, 0, 0), (0.1, 0.02, 0.1))
 SIZE = float(np.linalg.norm([0.1, 0.02, 0.1]))  # the piece size of a piece that is the slab
@@ -165,7 +165,7 @@ def test_each_rule_but_the_flipped_one_is_planted_on_one_part_of_a_piece():
     assert [u.item for u in units if u.rule == topology.FLIPPED] == [ITEM, "kit:Thing limb"]
     rest = [u for u in units if u.rule != topology.FLIPPED]
     assert [u.rule for u in rest] == [topology.ZERO_AREA, topology.OPEN, topology.NON_MANIFOLD,
-                                      topology.INSIDE_OUT, topology.EMPTY]
+                                      topology.INSIDE_OUT, topology.INSIDE_OUT, topology.EMPTY]
     assert {u.item for u in rest} == {ITEM}  # the fewest triangles
 
 
@@ -294,3 +294,31 @@ def test_three_collinear_corners_are_a_zero_area_face():
 def test_a_piece_that_is_a_single_point_has_no_extent():
     (found,) = findings({"slab": np.zeros((1, 3, 3))})
     assert found.detail == "has no extent"
+
+
+# --- a part of several shells ------------------------------------------------------------------
+
+KNOB = box((0.2, 0.0, 0.0), (0.24, 0.01, 0.04))  # smaller than the slab, and clear of it
+
+
+@pytest.mark.parametrize("second", [
+    KNOB, KNOB - [0.08, -0.01, 0.0], KNOB - [0.1, 0.0, 0.0]], ids=["clear", "half in", "set against it"])
+def test_one_shell_of_a_part_that_faces_in_is_found(second):
+    """The part's volume as a whole stays positive."""
+    assert findings({"slab": np.concatenate([SLAB, second])}) == []
+    (found,) = findings({"slab": np.concatenate([SLAB, second[:, ::-1]])})
+    assert (found.item, found.rule) == (ITEM, topology.INSIDE_OUT)
+    assert found.detail.startswith("1 of its 2 shells")
+
+
+def test_a_hollow_faces_in_by_design():
+    cavity = box((0.03, 0.005, 0.03), (0.07, 0.015, 0.07))
+    assert findings({"slab": np.concatenate([SLAB, cavity[:, ::-1]])}) == []
+
+
+def test_the_check_is_shown_a_part_with_one_shell_inside_out():
+    for ctx in (make_ctx({"slab": SLAB}), furniture_ctx("Label")):
+        units = [u for u in Topology().plants(ctx) if u.rule == topology.INSIDE_OUT]
+        assert [u.candidates[0].label.split(":")[0] for u in units] == [
+            "every face turned over", "a second shell, inside out"]
+        assert all(caught(Topology(), u.candidates[0]) and caught(Topology(), u.dummy) for u in units)

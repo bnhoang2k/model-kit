@@ -31,8 +31,9 @@ belongs to a sliver face, which topology's zero-area rule owns: the edge is not
 called a near crease, and the part gets one `sliver` finding.
 
 Parts that skip their outline (`Part.skips_outline`) and cables (`Part.bends`) draw no outline,
-so they cannot dash and are listed in coverage. The style draws no outline: not
-applicable. A style that declares `borders_only` (outlines and no fold lines, with a
+so they cannot dash and are listed in coverage. A style whose `outline` is "none" or
+null draws none: not applicable. One with a `crease_deg` and no `outline` key does not say:
+`Unmeasured`. A style that declares `borders_only` (outlines and no fold lines, with a
 `borders_why`) gets a not-applicable line that gives the reason. A style that declares neither
 `crease_deg` nor `borders_only` says nothing about its lines: `Unmeasured`.
 
@@ -102,6 +103,7 @@ from model_kit.core.edges import (
     rounding_band_deg,
     turns_deg,
 )
+from model_kit.core.geom import face_normals
 from model_kit.core.metagate import Finding, Plant, PlantUnit, Unmeasured
 from model_kit.core.scene import ClipSamples, RigRest, SceneCtx, piece_key
 from model_kit.core.tolerances import CALIBRATION_FAIL, CALIBRATION_PASS, WELD_OF_PIECE_SIZE
@@ -658,6 +660,9 @@ class NearCrease:
         if ctx.style.crease_deg is None:
             return [Unmeasured(f"{NAME}: skipped (the style has no crease_deg in dials.edges, "
                                "so there is no angle to measure edges against)")]
+        if not ctx.style.names_outline:
+            return [Unmeasured(f"{NAME}: skipped (the style has a crease_deg and no outline in "
+                               "dials.edges, so it does not say whether a line is drawn)")]
         if not ctx.style.draws_outline:
             return [f"{NAME}: not applicable (the style draws no outline)"]
         lines = self._unlined(ctx)
@@ -1118,7 +1123,7 @@ class NearCrease:
                 if not np.isfinite(sharpest[v]) or not len(spokes):
                     break
                 corner = at.points[faces[(faces == v).any(axis=1)]]
-                normal = np.cross(corner[:, 1] - corner[:, 0], corner[:, 2] - corner[:, 0]).sum(axis=0)
+                normal = face_normals(corner).sum(axis=0)
                 length = float(np.linalg.norm(normal))
                 if not length > 0.0:
                     continue

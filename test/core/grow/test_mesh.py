@@ -8,7 +8,7 @@ import pytest
 from model_kit.core import edges, geom
 from model_kit.core.errors import ManifestError
 from model_kit.core.grow import mesh as mesh_module
-from model_kit.core.grow.buds import MESH_V1, MESH_VERSION, grow_buds
+from model_kit.core.grow.buds import grow_buds
 from model_kit.core.grow.mesh import (
     LeafLean,
     _limb_tris,
@@ -35,14 +35,14 @@ from model_kit.core.grow.rules import KIT_RULES, load_rules
 from model_kit.core.grow.shape import (
     LOBE_OF_ROOT_RADIUS,
     LOBE_SPREAD,
-    MERGE_OFFSET_OF_RADIUS,
-    MERGE_RADIUS_STEP,
     WELD_DECIMALS,
     WELD_REACH,
 )
 from model_kit.core.grow.skeleton import (
     CONE,
     DOME,
+    MESH_VERSION,
+    RETIRED_MESH,
     Skeleton,
     arc_lengths,
     limb_at,
@@ -67,6 +67,8 @@ from ..checks.branching.branching_scene import (
 REPO = Path(__file__).resolve().parents[3]
 UPM = 0.5
 STYLE = REPO / "bars" / "02-redbud" / "style.json"
+CREASE = 35.0
+SIGHT = Sight(gap=1e-3, crease_deg=CREASE)  # a tube of 0.04 needs 15 sides here, one of 0.004 three
 LEAN = LeafLean(toward_out=0.8, centre_drop=0.35)  # the leaf lean values of the Redbud bar's style
 
 
@@ -122,7 +124,7 @@ def test_leaf_faces_along_normal(seed1):
 
 
 def test_grown_parts_names(seed1):
-    parts = grown_parts(seed1, None)
+    parts = grown_parts(seed1, SIGHT)
     made = [name for i, name in enumerate(seed1.level_names) if np.any(seed1.level == i)]
     assert list(parts) == [*made, *(leaf_part_name(s) for s in seed1.shades)]
     assert len(seed1.level_names) == 5
@@ -132,12 +134,10 @@ def test_grown_parts_names(seed1):
 @pytest.mark.parametrize("seed", [1, 2, 3, 4])
 def test_small_tree_finite_and_closed(rules, seed):
     sk = tree(rules, seed=seed, height_m=0.5)
-    for name, tris in grown_parts(sk, None).items():
+    for name, tris in grown_parts(sk, SIGHT).items():
         assert np.isfinite(tris).all(), name
     for i in range(len(sk.limb_id)):
-        tris = tube_tris(sk.limb_points(i), sk.limb_radii(i), int(sk.sides[sk.level[i]]),
-                         int(sk.tip[i]))
-        assert np.isfinite(tris).all()
+        tris = limb_tris(sk, i, SIGHT)
         assert geom.is_closed(tris), sk.limb_id[i]
 
 
@@ -184,7 +184,7 @@ def _crown_normals(tris_by_part, toward_out, centre_drop):
 def test_lean_comes_from_style(seed1):
     lean = leaf_lean(load_style(STYLE))
     assert lean == LeafLean(toward_out=0.8, centre_drop=0.35)
-    leaves = {k: v for k, v in grown_parts(seed1, None).items() if k.startswith("Leaves_")}
+    leaves = {k: v for k, v in grown_parts(seed1, SIGHT).items() if k.startswith("Leaves_")}
     assert leaves
     got = crown_normals(leaves, lean)
     want = _crown_normals(leaves, 0.8, 0.35)
@@ -194,7 +194,7 @@ def test_lean_comes_from_style(seed1):
 
 
 def test_a_different_lean_changes_the_normals(seed1):
-    leaves = {k: v for k, v in grown_parts(seed1, None).items() if k.startswith("Leaves_")}
+    leaves = {k: v for k, v in grown_parts(seed1, SIGHT).items() if k.startswith("Leaves_")}
     flat = crown_normals(leaves, LeafLean(toward_out=0.0, centre_drop=0.35))
     out = crown_normals(leaves, LEAN)
     assert any(not np.allclose(flat[k], out[k]) for k in out)
@@ -255,8 +255,8 @@ ROOT_RADIUS_SHARE = 0.5  # of the trunk radius at the seat (prototype trees: 0.5
 ROOT_DROP = 0.4  # a root leaves 22 deg below horizontal, 112 deg from the trunk axis (B3: 110-117)
 
 
-def rooted_tree(azimuths_deg=(17.0, 140.0, 250.0), *, mesh: str | None = MESH_V1) -> Skeleton:
-    """A buds-v1 skeleton made by hand: a straight trunk on its own, one buried root per azimuth
+def rooted_tree(azimuths_deg=(17.0, 140.0, 250.0), *, mesh: str | None = MESH_VERSION) -> Skeleton:
+    """A buds-v2 skeleton made by hand: a straight trunk on its own, one buried root per azimuth
     (about the trunk axis), none of the root azimuths on a ring corner."""
     limbs = small_limbs()[:1]
     for k, az in enumerate(azimuths_deg):
@@ -290,9 +290,11 @@ def ring_gap_deg(corner: np.ndarray, centre: np.ndarray, azimuth_deg: float) -> 
 
 def base_ring(sk: Skeleton, i: int = 0):
     """(corners, centre, radius) of limb i's first ring in the mesh `limb_tris` makes."""
-    tris = limb_tris(sk, i, None)
-    sides = int(sk.sides[sk.level[i]])
-    return tris[:sides, 0], sk.limb_points(i)[0], float(sk.limb_radii(i)[0])
+    centre = sk.limb_points(i)[0]
+    low = np.unique(limb_tris(sk, i, SIGHT).reshape(-1, 3), axis=0)
+    low = low[np.abs(low[:, 1] - centre[1]) < 1e-9]  # an upright limb's base ring lies level
+    corners = low[np.linalg.norm(low - centre, axis=1) > 1e-9]  # its cap may fan from the centre
+    return corners, centre, float(sk.limb_radii(i)[0])
 
 
 def test_lobes_follow_the_roots():
@@ -302,7 +304,7 @@ def test_lobes_follow_the_roots():
     for az in (17.0, 140.0, 250.0):
         gaps = np.array([ring_gap_deg(c, centre, az) for c in corners])
         assert reach[np.argmin(gaps)] > 1.05 * radius, az
-    # Without the buds-v1 mesh the same ring is round.
+    # In the original mesh, which draws no lobes, the same ring is round.
     old_corners, _, _ = base_ring(rooted_tree(mesh=None))
     assert np.allclose(np.linalg.norm(old_corners - centre, axis=1), radius)
 
@@ -324,7 +326,7 @@ def test_lobe_is_one_bump_and_round_away_from_it():
 
 def test_lobed_trunk_is_closed_and_outward():
     sk = rooted_tree()
-    tris = limb_tris(sk, 0, None)
+    tris = limb_tris(sk, 0, SIGHT)
     assert np.isfinite(tris).all()
     assert geom.is_closed(tris)
     assert geom.signed_volume(tris) > 0.0
@@ -332,10 +334,10 @@ def test_lobed_trunk_is_closed_and_outward():
 
 
 def test_a_limb_without_roots_has_no_lobes(tiny_tree):
-    # The trunk of a buds-v1 tree with no roots: every ring is as round as the skeleton's radius.
+    # The trunk of a tree with no roots: every ring is as round as the skeleton's radius.
     # (The grown tiny trees have roots, so the trunk is made as if it had none.)
-    tris = _limb_tris(tiny_tree, 0, [], None)
-    sides = int(tiny_tree.sides[tiny_tree.level[0]])
+    tris = _limb_tris(tiny_tree, 0, [], SIGHT)
+    sides = tube_sides(float(tiny_tree.limb_radii(0).max()), SIGHT)
     corners = tris[:sides, 0]
     reach = np.linalg.norm(corners - tiny_tree.limb_points(0)[0], axis=1)
     assert np.allclose(reach, tiny_tree.limb_radii(0)[0])
@@ -346,8 +348,8 @@ def test_grown_roots_pull_lobes_out_of_the_trunk(tiny_tree):
     it had none is round, and it stays closed with outward faces."""
     kids = [int(c) for c in np.flatnonzero(tiny_tree.parent == 0)]
     assert tiny_tree.buried.sum() >= 4
-    lobed = _limb_tris(tiny_tree, 0, kids, None)
-    round_trunk = _limb_tris(tiny_tree, 0, [], None)
+    lobed = _limb_tris(tiny_tree, 0, kids, SIGHT)
+    round_trunk = _limb_tris(tiny_tree, 0, [], SIGHT)
     assert np.isfinite(lobed).all() and geom.is_closed(lobed)
     assert geom.signed_volume(lobed) > geom.signed_volume(round_trunk) > 0.0
     ring = tiny_tree.limb_points(0)[1]  # the soil point: the lobes are at their fullest here
@@ -359,7 +361,7 @@ def test_grown_roots_pull_lobes_out_of_the_trunk(tiny_tree):
 
 def test_merge_collinear_is_repeatable(tiny_tree):
     for sk in (tiny_tree, rooted_tree()):
-        first, second = grown_parts(sk, None), grown_parts(sk, None)
+        first, second = grown_parts(sk, SIGHT), grown_parts(sk, SIGHT)
         assert list(first) == list(second)
         for name in first:
             assert np.array_equal(first[name], second[name]), name
@@ -367,8 +369,8 @@ def test_merge_collinear_is_repeatable(tiny_tree):
                       height_m=1.5, seed=1, lite=False, units_per_metre=UPM)
     base = grow_buds(load_rules(TINY_SPECIES["tiny-buds"], kit=KIT_RULES), piece="Tiny",
                      height_m=1.5, seed=1, lite=False, units_per_metre=UPM)
-    for name, tris in grown_parts(base, None).items():
-        assert np.array_equal(tris, grown_parts(again, None)[name]), name
+    for name, tris in grown_parts(base, SIGHT).items():
+        assert np.array_equal(tris, grown_parts(again, SIGHT)[name]), name
 
 
 def test_merge_keeps_seats(tiny_tree):
@@ -380,7 +382,7 @@ def test_merge_keeps_seats(tiny_tree):
             pts, radii = sk.limb_points(i), sk.limb_radii(i)
             seated = _seated_points(pts, sk.t[kid])
             assert seated.any()
-            kept = _merge_collinear(pts, radii, seated)
+            kept = _merge_collinear(pts, radii, seated, SIGHT.gap)
             assert seated[kept].sum() == seated.sum(), (sk.limb_id[i], "a seated point was merged")
             axis = pts[kept]
             for c in kid:  # the child's base still lies on the merged axis
@@ -399,88 +401,35 @@ def _distance_to_polyline(q: np.ndarray, pts: np.ndarray) -> float:
 def test_merge_drops_collinear_points_and_keeps_corners():
     none = np.zeros(6, dtype=bool)
     straight = line((0, 0, 0), UP, 1.0, 5)
-    assert list(_merge_collinear(straight, np.linspace(0.05, 0.03, 6), none)) == [0, 5]
+    assert list(_merge_collinear(straight, np.linspace(0.05, 0.03, 6), none, 0.001)) == [0, 5]
     bent = np.concatenate([line((0, 0, 0), UP, 0.5, 2), line((0, 0.5, 0), (1, 0, 0), 0.5, 2)[1:]])
-    assert list(_merge_collinear(bent, np.full(5, 0.02), np.zeros(5, dtype=bool))) == [0, 2, 4]
+    assert list(_merge_collinear(bent, np.full(5, 0.02), np.zeros(5, dtype=bool), 0.001)) == [0, 2, 4]
     stepped = np.array([0.05, 0.05, 0.05, 0.02, 0.02, 0.02])  # a sudden thinning is kept
-    assert list(_merge_collinear(straight, stepped, none)) != [0, 5]
-    assert {2, 3} & set(_merge_collinear(straight, stepped, none))
-
-
-def test_merge_follows_a_curve_instead_of_erasing_it():
-    # A quarter circle of 48 points: each turn is 1.9 deg, the whole is 90 deg. Two steps of it
-    # sag 0.0005 of the arc radius, inside the band (0.1 of a 0.02 tube radius = 0.002).
-    ang = np.linspace(0.0, np.pi / 2, 48)
-    arc = np.stack([np.sin(ang), 1.0 - np.cos(ang), np.zeros_like(ang)], axis=1)
-    radii = np.full(48, 0.02)
-    kept = _merge_collinear(arc, radii, np.zeros(48, dtype=bool))
-    assert 8 <= len(kept) < 48  # some merged, but the 90 deg of turn is not flattened away
-    for q in arc:  # nothing the merge dropped lies farther from the axis than its band
-        assert _distance_to_polyline(q, arc[kept]) <= MERGE_OFFSET_OF_RADIUS * 0.02 + 1e-12
-    assert MERGE_RADIUS_STEP > 0.0
+    assert list(_merge_collinear(straight, stepped, none, 0.001)) != [0, 5]
+    assert {2, 3} & set(_merge_collinear(straight, stepped, none, 0.001))
 
 
 def test_tri_count_reported(tiny_tree, record_property):
-    """Report-only (no pass or fail line): the grown tiny tree's triangle count, with the original
-    mesh beside it. Run with `-s` to see it."""
-    old = dataclasses.replace(tiny_tree, info={k: v for k, v in tiny_tree.info.items()
-                                               if k != "mesh"})
-    count = sum(len(t) for t in grown_parts(tiny_tree, None).values())
-    before = sum(len(t) for t in grown_parts(old, None).values())
+    """Report-only (no pass or fail line): the grown tiny tree's triangle count. Run with
+    `-s` to see it."""
+    count = sum(len(t) for t in grown_parts(tiny_tree, SIGHT).values())
     name = tiny_tree.info["rules"]
-    print(f"\ntri count {name} full: {count} (original mesh: {before}); "
+    print(f"\ntri count {name} full: {count}; "
           f"limbs {len(tiny_tree.limb_id)}, points {len(tiny_tree.pts)}")
     record_property("tri_count", count)
-    record_property("tri_count_redbud_seed1_mesh", before)
 
 
 def test_tri_count_reported_lite(record_property):
     for name, path in TINY_SPECIES.items():
         sk = grow_buds(load_rules(path, kit=KIT_RULES), piece="Tiny", height_m=1.5, seed=1,
                        lite=True, units_per_metre=UPM)
-        old = dataclasses.replace(sk, info={k: v for k, v in sk.info.items() if k != "mesh"})
-        count = sum(len(t) for t in grown_parts(sk, None).values())
-        before = sum(len(t) for t in grown_parts(old, None).values())
-        print(f"\ntri count {name} lite: {count} (original mesh: {before})")
+        count = sum(len(t) for t in grown_parts(sk, SIGHT).values())
+        print(f"\ntri count {name} lite: {count}")
         record_property(f"tri_count_{name}_lite", count)
-
-
-def test_facet_turns_clear_the_crease():
-    """A tube's facet turn (360 / sides) must lie outside the crease angle plus or minus the
-    rounding band at that edge: `edges.rounding_band_deg` at `edges.float32_step`, welded at
-    `WELD_OF_PIECE_SIZE` times the tree's size, as the detail check reads a part."""
-    style = load_style(REPO / "bars" / "02-redbud" / "style.json")
-    crease = float(style.dials["edges"]["crease_deg"])
-    for name, path in TINY_SPECIES.items():
-        sk = grow_buds(load_rules(path, kit=KIT_RULES), piece="Tiny", height_m=1.5, seed=1,
-                       lite=False, units_per_metre=UPM)
-        parts = grown_parts(sk, None)
-        size = float(np.ptp(np.concatenate([p.reshape(-1, 3) for p in parts.values()]),
-                            axis=0).max())
-        for level, part in parts.items():
-            if level not in sk.level_names:
-                continue
-            sides = int(sk.sides[sk.level_names.index(level)])
-            found = edges.interior_edges(part, WELD_OF_PIECE_SIZE * size)
-            band, _capped = edges.rounding_band_deg(found.points, found,
-                                                    edges.float32_step(found.points), crease)
-            turn = 360.0 / sides
-            assert (np.abs(turn - crease) > band).all(), (name, level, turn, crease)
 
 
 # --- the tube resolution from the view ----------------------------------
 
-BUDS_V1_TINY = FIXTURES / "buds-v1-tiny.skeleton.npz"  # tiny-spiral, 1 m, seed 1, grown as buds-v1
-# Its parts as `grown_parts` made them before buds-v2: (triangle count, sha256 of the corners
-# rounded to 9 places), taken from the unchanged mesh.
-BUDS_V1_MESH = {
-    "Trunk_Roots": (904, "dac9f82951a80bf1021155980d4988de7075e9fda7b7c4e38e90ad7b2c078223"),
-    "Leaders": (1188, "4cee9a1f4987bdba6a452613edadbce015d790df6f3a85839de304fa095a871e"),
-    "Branches": (934, "fdafa0c2eb8173f0fcb9f5f789d31758e8e0adadfe82295139842190888cdc51"),
-    "Leaves_Leaf": (2100, "3ea3c1c0170e8ee8f96301cb2510be2c4a86dec13eebccfcc3f02e3be5e31089"),
-}
-CREASE = 35.0
-SIGHT = Sight(gap=1e-3, crease_deg=CREASE)  # a tube of 0.04 needs 15 sides here, one of 0.004 three
 
 
 def smooth_gap(tris: np.ndarray, crease: float = CREASE) -> float:
@@ -492,15 +441,20 @@ def smooth_gap(tris: np.ndarray, crease: float = CREASE) -> float:
     return float(edges.sagittas(tris, found)[keep].max())
 
 
-@pytest.mark.parametrize("sight", [None, SIGHT, Sight(gap=0.5, crease_deg=10.0)])
-def test_old_mesh_versions_mesh_byte_equal(sight):
-    """The original and buds-v1 branches read no sight and keep `Skeleton.sides`: a skeleton of
-    either meshes to the same bytes whatever sight it is given."""
-    grown = grown_parts(load_skeleton(REDBUD_SEED1), sight)
-    assert {k: (len(v), digest(v)) for k, v in grown.items()} == BAR02_MESH["Redbud"]
-    v1 = load_skeleton(BUDS_V1_TINY)
-    assert v1.info["mesh"] == MESH_V1 == "buds-v1"
-    assert {k: (len(v), digest(v)) for k, v in grown_parts(v1, sight).items()} == BUDS_V1_MESH
+def test_the_original_mesh_reads_no_sight():
+    """A skeleton that names no mesh keeps `Skeleton.sides`: it meshes to the same bytes whatever
+    sight it is given."""
+    for sight in (SIGHT, Sight(gap=0.5, crease_deg=10.0)):
+        grown = grown_parts(load_skeleton(REDBUD_SEED1), sight)
+        assert {k: (len(v), digest(v)) for k, v in grown.items()} == BAR02_MESH["Redbud"]
+
+
+@pytest.mark.parametrize("sight", [None, SIGHT])
+def test_the_retired_mesh_is_refused_by_name_and_says_what_to_do(sight):
+    sk = tube_skeleton(0.04)
+    old = dataclasses.replace(sk, info={**sk.info, "mesh": RETIRED_MESH})
+    with pytest.raises(ManifestError, match=r"'buds-v1' mesh is gone.*Grow the tree again"):
+        grown_parts(old, sight)
 
 
 def test_a_buds_v2_skeleton_needs_a_sight_and_an_unknown_mesh_is_refused():

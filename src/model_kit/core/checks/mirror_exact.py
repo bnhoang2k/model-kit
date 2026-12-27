@@ -47,7 +47,7 @@ import numpy as np
 
 from model_kit.core.checks import pieces
 from model_kit.core.checks.pieces import PieceView, item_of
-from model_kit.core.geom import weld
+from model_kit.core.geom import face_normals, weld
 from model_kit.core.manifest import AXES
 from model_kit.core.metagate import Finding, Plant, PlantUnit, Unmeasured
 from model_kit.core.scene import SceneCtx
@@ -217,7 +217,7 @@ def flip_diagonal(tris: np.ndarray, tol: float) -> np.ndarray | None:
     if len(tris) < 2:
         return None
     _, faces = weld(tris, tol)
-    normal = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    normal = face_normals(tris)
     unit = normal / np.maximum(np.linalg.norm(normal, axis=1, keepdims=True), 1e-300)
     along: dict[tuple[int, int], tuple[int, int]] = {}
     for i, f in enumerate(faces.tolist()):

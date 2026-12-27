@@ -271,7 +271,8 @@ def test_a_material_the_file_names_by_another_key_is_missing():
     ctx = scene(panel_row)
     other = glb("Other", {})
     faulted = put(ctx, "pack", "Panel/pad", [other])
-    assert items(faulted) == {"material kit:Panel pad Felt missing"}
+    assert items(faulted) == {"material kit:Panel pad Felt missing",
+                              "material kit:Panel pad Other extra"}
 
 
 # --- what it leaves out ------------------------------------------------------------------------
@@ -366,6 +367,51 @@ def test_an_id_two_bare_pieces_share_says_nothing():
     ctx = _shared_id_scene({"lamp": ("bare", "Lamp")}, {"lamp": ("bare", "Stand")},
                            {"bare": _bare_pack()}, {})
     assert CHECK.run(ctx) == [] and CHECK.coverage(ctx) == [] and list(CHECK.plants(ctx)) == []
+
+
+def test_a_bake_that_records_its_layout_is_read_by_that_layout_alone():
+    """Another layout gives one of its ids to another piece. The baked layout says what it is."""
+    ctx = plank_shelf()
+    shop = ctx.layouts["shop"]
+    other = dataclasses.replace(shop, name="other", placements={
+        "jar_a": dataclasses.replace(shop.placements["jar_a"], piece="Shelf")})
+    both = dataclasses.replace(ctx, layouts={"shop": shop, "other": other},
+                               bake=dataclasses.replace(ctx.bake, layout="shop"))
+    assert CHECK.run(both) == [] and CHECK.coverage(both) == []
+    faulted, item = fault(both, "bake", "missing")
+    assert items(faulted) == {item}
+
+
+# --- a primitive the part does not name --------------------------------------------------------
+
+
+@pytest.mark.parametrize("make", BOTH)
+@pytest.mark.parametrize("file", ["pack", "bake"])
+def test_a_primitive_of_a_material_the_part_does_not_name_is_found(make, file):
+    ctx = make()
+    pack_node, bake_node, _, _ = TARGETS[PACK_OF_NAME[next(iter(ctx.packs))]]["missing"]
+    node = bake_node if file == "bake" else pack_node
+    entries = table_of(ctx, file)[node]
+    extra = dataclasses.replace(next(m for m in entries if m), key="Rust", name="Rust")
+    faulted = put(ctx, file, node, [*entries, extra])
+    (found,) = CHECK.run(faulted)
+    assert found.item == f"material {where(ctx, file, node)} Rust extra"
+    assert found.rule == material_export.EXTRA and "Rust" in found.detail
+    plain = dataclasses.replace(extra, key="", name="slot")
+    assert CHECK.run(put(ctx, file, node, [*entries, plain])) == []  # a plain style slot
+
+
+def test_a_part_that_names_no_material_is_read_too():
+    ctx = plank_shelf()
+    pack = ctx.packs["shop"]
+    jar = pack.pieces["Jar"]
+    bare = dataclasses.replace(jar, parts=tuple(dataclasses.replace(p, materials=())
+                                                for p in jar.parts))
+    ctx = dataclasses.replace(ctx, packs={"shop": dataclasses.replace(
+        pack, pieces={**pack.pieces, "Jar": bare})})
+    found = CHECK.run(ctx)
+    assert found and {f.rule for f in found} == {material_export.EXTRA}
+    assert all("Jar" in f.item or "jar" in f.item for f in found)
 
 
 # --- the plants --------------------------------------------------------------------------------

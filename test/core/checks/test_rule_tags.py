@@ -100,6 +100,7 @@ from . import test_near_crease as creases
 from . import test_no_fallback as fallback
 from . import test_overlap as overlaps
 from .assembly_scenes import make_ctx, with_mount, with_piece, with_stool
+from .bake_scenes import LAID_OUT
 from .bake_scenes import REFLECTION_SCENES as REFLECTING
 from .bake_scenes import SCENES as BAKED
 from .bake_scenes import SEAM_SCENES as SEAMED
@@ -186,7 +187,7 @@ TAGGED = {
                                                        hygiene.clean_with_idle_clip)),
     "no-fallback": (NoFallback, no_fallback, (fallback.scene,)),
     "material-export": (MaterialExport, material_export, (panel_row, plank_shelf)),
-    "bake-files": (BakeFiles, bake_files, tuple(BAKED.values()) + tuple(REFLECTING.values())),
+    "bake-files": (BakeFiles, bake_files, (*BAKED.values(), *REFLECTING.values(), *LAID_OUT.values())),
     "reference-range": (ReferenceRange, reference_range, (
         *(partial(ranges.piece_scene, path, 1) for path in ranges.SPECIES), ranges.leafless_scene,
         ranges.branched_from_above_the_soil)),

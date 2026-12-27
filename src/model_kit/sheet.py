@@ -15,6 +15,7 @@ import math
 import tempfile
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from itertools import product
 from pathlib import Path
 
 import numpy as np
@@ -22,8 +23,10 @@ import numpy as np
 from model_kit.bars import bar_for, bars_root, read_bars
 from model_kit.blender import runner
 from model_kit.core.errors import ManifestError
+from model_kit.core.glb import GlbFile, glb_nodes
 from model_kit.core.kinds import piece_class
 from model_kit.core.manifest import load_pack
+from model_kit.core.manifest.records import quat_matrix
 from model_kit.core.units import Style, load_style
 
 # A view is (name, turn, tilt). None takes the value from the style's page camera. Turn is the
@@ -64,6 +67,7 @@ class SheetRow:
     height_m: float
     tris: int
     bounds_m: tuple[float, float, float, float]  # X0, X1, Z0, Z1 of the piece in metres (glTF)
+    low_m: float = 0.0  # the piece's lowest point, when it is under its origin (a hanging piece)
     cards: bool = False  # a card piece: its leaves are an image with an alpha cut
 
 
@@ -79,6 +83,30 @@ def eevee_engine(names: Iterable[str]) -> str:
     raise ManifestError(
         f"this Blender offers no EEVEE render engine (looked for {list(EEVEE_NAMES)}; it has "
         f"{names}), and a card piece's sheet row needs it to cut the leaf cards by alpha")
+
+
+def _lowest(glb: GlbFile, piece: str) -> float:
+    """The lowest y of the piece's meshes in its root's frame, in the .glb's units: of each mesh, the
+    corners of the box the file states for it, which a compressed file states too."""
+    js = glb.json
+    nodes = {node.name: node for node in glb_nodes(glb)}
+    low = math.inf
+    for node in nodes.values():
+        chain = [node]
+        while chain[-1].name != piece and chain[-1].parent is not None:
+            chain.append(nodes[chain[-1].parent])
+        if node.mesh is None or chain[-1].name != piece:
+            continue
+        (mesh,) = (m for m in js["meshes"] if m["name"] == node.mesh)
+        boxes = [js["accessors"][p["attributes"]["POSITION"]] for p in mesh["primitives"]]
+        points = np.array([corner for box in boxes
+                           for corner in product(*zip(box["min"], box["max"], strict=True))])
+        for at in chain[:-1]:
+            points = (points * at.scale) @ quat_matrix(at.rotation).T + at.translation
+        low = min(low, float(points[:, 1].min()))
+    if low == math.inf:
+        raise ManifestError(f"{glb.path}: no mesh under the node {piece!r}")
+    return low
 
 
 def _piece_row(label: str, pack_path: Path, glb: Path, style_path: Path, piece: str) -> tuple[
@@ -103,9 +131,12 @@ def _piece_row(label: str, pack_path: Path, glb: Path, style_path: Path, piece: 
             f"{pack_path}: pieces.{piece}.measured.bounds must hold {list(edges)}, got {bounds!r}")
     mpu = 1.0 / style.units_per_metre
     height_m = float(measured["heights"]["top"]) * mpu
-    return (SheetRow(f"{label}\n{height_m:.1f} m tall\n{int(measured['tris'])} tris", glb, piece,
+    low_m = min(0.0, _lowest(GlbFile(glb), piece) * mpu)
+    below = f"{abs(low_m):.1f}"
+    tall = f"{height_m:.1f} m tall" + ("" if below == "0.0" else f"\n{below} m below")
+    return (SheetRow(f"{label}\n{tall}\n{int(measured['tris'])} tris", glb, piece,
                      mpu, height_m, int(measured["tris"]),
-                     tuple(float(bounds[k]) * mpu for k in edges), bool(item.cards_of)),
+                     tuple(float(bounds[k]) * mpu for k in edges), low_m, bool(item.cards_of)),
             piece_class(item))
 
 
@@ -171,7 +202,7 @@ def _outline(row: SheetRow, turn: float) -> np.ndarray:
     x0, x1, z0, z1 = row.bounds_m
     px, pz = post_spot(row, turn)
     r = POST_FOOT_RADIUS
-    boxes = [(x0, x1, 0.0, row.height_m, z0, z1), (px - r, px + r, 0.0, POST_M, pz - r, pz + r)]
+    boxes = [(x0, x1, row.low_m, row.height_m, z0, z1), (px - r, px + r, 0.0, POST_M, pz - r, pz + r)]
     return np.array([(x, y, z) for bx0, bx1, y0, y1, bz0, bz1 in boxes
                      for x in (bx0, bx1) for y in (y0, y1) for z in (bz0, bz1)])
 
@@ -188,7 +219,8 @@ def target_xz(row: SheetRow, turn: float) -> tuple[float, float]:
 
 def centre_height(rows: Sequence[SheetRow]) -> float:
     """The height every cell centres on, so the ground lines of all rows agree."""
-    return max([POST_M, *(r.height_m for r in rows)]) / 2
+    top, low = max(POST_M, *(r.height_m for r in rows)), min(r.low_m for r in rows)
+    return (top + low) / 2
 
 
 def _camera_axes(turn: float, tilt: float) -> tuple[np.ndarray, np.ndarray]:
@@ -302,7 +334,8 @@ def make_sheet(pack_path: Path, piece: str, style_path: Path, *, bar: str = "aut
     with tempfile.TemporaryDirectory(prefix="model-kit-sheet-") as tmp:
         spec = {
             "rows": [{"glb": str(r.glb), "root": r.root, "metres_per_unit": r.metres_per_unit,
-                      "height_m": r.height_m, "bounds_m": list(r.bounds_m), "cards": r.cards,
+                      "height_m": r.height_m, "low_m": r.low_m,
+                      "bounds_m": list(r.bounds_m), "cards": r.cards,
                       "posts": [list(post_spot(r, v[1])) for v in resolved],
                       "targets": [list(target_xz(r, v[1])) for v in resolved]}
                      for r in rows],

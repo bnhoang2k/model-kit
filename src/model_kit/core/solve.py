@@ -23,6 +23,7 @@ shape's frame has world lengths.
 
 from __future__ import annotations
 
+import math
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -35,10 +36,9 @@ from model_kit.core import tolerances as tol
 from model_kit.core.errors import ManifestError
 from model_kit.core.geom import Nearest, SurfaceIndex
 from model_kit.core.manifest import Avoid, Chain, Clip, MirrorSpec, RigSpec, Target
-from model_kit.core.rig import Pose, RigData, pose_world, reach
+from model_kit.core.rig import AT_REST, Pose, Poser, RigData, pose_world, reach
 
 AXES = "xyz"
-_REST = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
 
 # The reference solver's search schedule: a coarse run, then a fine run from where it stopped.
 STEPS = (0.25, 0.06)
@@ -58,7 +58,8 @@ class SolveResult:
     err: float  # distance left from the measured point to the target, in world units
     point: np.ndarray  # (3,) the measured point: the tool tip, else the effector centre
     # From `solve_clip`: how far the chain's skin goes past a solid's surface on the straight
-    # blend from this key to the chain's next key, when that sweep is left unfixed. 0.0: none.
+    # blend from this key to the chain's next key, or at this key once the other chains are solved,
+    # when that is left unfixed. 0.0: none.
     sweep_to_next: float = 0.0
 
 
@@ -196,10 +197,6 @@ def _same_args(a: ChainArgs, b: ChainArgs) -> bool:
             and a.avoid_clearance == b.avoid_clearance and a.keep_last == b.keep_last)
 
 
-# An avoid shape is the manifest's `Avoid`: a box or an ellipsoid in a bone's rest frame.
-AvoidShape = Avoid
-
-
 @dataclass(frozen=True, eq=False)
 class SkinPoints:
     """Linear-blend skin points: P points, each following K bones.
@@ -269,10 +266,12 @@ class Solid:
     """A mesh the arm keeps out of, as the reference solver's solid cost has it.
 
     - `index`: the mesh, closed and wound outward, in the solid's own frame. The frame rides
-      `bone` (None: fixed in the world) through `offset` (a 4x4, identity by default).
+      `bone` (None: fixed in the world) through `offset` (a 4x4 that turns and shifts, never
+      scales; identity by default).
     - `margins`: per skin chunk (a bone name, the same keys as `skin`), how far its skin keeps
       from the surface. A chunk with no key is not tested against this solid: a body solid
-      has no `arm` key, so the shoulder may sit inside it. A press zone sets the hand's margin
+      has no `arm` key, so the shoulder may sit inside it. `SOLID_MARGIN_OF_EFFECTOR` times the effector
+      radius is the kit's margin from a body or a head. A press zone sets the hand's margin
       to `-PRESS_MARGIN_SHARE x budget`.
     - `held_by`: the contact group that holds this solid. A chain whose `effector_group` it
       names skips the solid at its effector.
@@ -304,6 +303,9 @@ class Solid:
             m = np.asarray(self.offset, dtype=float)
             if m.shape != (4, 4) or not np.all(np.isfinite(m)):
                 raise ManifestError(f"solid {self.name!r}: offset is a finite 4x4")
+            if not _rigid(m):
+                raise ManifestError(f"solid {self.name!r}: offset scales or shears the mesh, and its "
+                                    "depths are read as world lengths: scale the mesh instead")
             object.__setattr__(self, "offset", m)
         if not all(np.isfinite(v) for v in self.margins.values()):
             raise ManifestError(f"solid {self.name!r}: margins must be finite")
@@ -340,22 +342,24 @@ def _cut_rig(rig: RigData, chain: Chain, extra: Sequence[str] = ()) -> RigData:
                    world=rig.world, effector_mid={chain.effector: rig.effector_mid[chain.effector]})
 
 
+def _rigid(m) -> bool:
+    """Whether a matrix turns without scale or shear, to float slack."""
+    r = np.asarray(m, dtype=float)[:3, :3]
+    return bool(np.abs(r @ r.T - np.eye(3)).max() <= tol.BONE_RIGID_SLACK)
+
+
 def _check_rigid(path: RigData, carrying: set[str]) -> None:
     """Shapes, solids and chunks are measured in a bone's frame and read as world lengths, so
     `rig.world` and the rest matrix of each carrying bone and of every ancestor that composes
     its posed matrix must be rotations (no scale, no shear): a turned, stretched ancestor
     shears everything under it. `path` is the cut rig, which holds those ancestors."""
-    def rigid(m) -> bool:
-        r = np.asarray(m, dtype=float)[:3, :3]
-        return bool(np.abs(r @ r.T - np.eye(3)).max() <= tol.BONE_RIGID_SLACK)
-
-    if not rigid(path.world):
+    if not _rigid(path.world):
         raise ManifestError("avoid shapes, solids and chunks need a rigid rig.world (a "
                             "rotation, no scale or shear)")
     for bone in sorted(carrying):
         up: str | None = bone
         while up is not None:
-            if not rigid(path.rest[up]):
+            if not _rigid(path.rest[up]):
                 raise ManifestError(
                     f"bone {up!r} composes the matrix of {bone!r}, which carries an avoid "
                     "shape, solid or chunk, so its rest matrix must be rigid (no scale or shear)")
@@ -376,7 +380,7 @@ def _keys(chain: Chain, turn_effector: bool) -> list[tuple[str, int]]:
 def _apply(pose: Pose, keys: list[tuple[str, int]], x: Sequence[float]) -> Pose:
     out = dict(pose)
     for (bone, i), value in zip(keys, x, strict=True):
-        euler, loc = out.get(bone, _REST)
+        euler, loc = out.get(bone, AT_REST)
         euler = np.array(euler, dtype=float)
         euler[i] = value
         out[bone] = (euler, np.asarray(loc, dtype=float))
@@ -384,7 +388,7 @@ def _apply(pose: Pose, keys: list[tuple[str, int]], x: Sequence[float]) -> Pose:
 
 
 def _start(source: Pose, keys: list[tuple[str, int]]) -> list[float]:
-    return [float(np.asarray(source.get(bone, _REST)[0], dtype=float)[i]) for bone, i in keys]
+    return [float(np.asarray(source.get(bone, AT_REST)[0], dtype=float)[i]) for bone, i in keys]
 
 
 # A cost term: (angle vector, posed bone matrices, effector centre) -> a scale-free cost.
@@ -405,6 +409,45 @@ class Phase:
 PHASES = (Phase(STEPS, False), Phase(SOLID_STEPS, True))
 
 
+def _box_gap(q: np.ndarray, half: np.ndarray) -> float:
+    """How far `q`, from the centre of a box, is outside it; below 0 inside."""
+    d = np.abs(q) - half
+    return float(np.linalg.norm(np.maximum(d, 0.0))) if np.any(d > 0.0) else float(d.max())
+
+
+def _ellipsoid_gap(q: np.ndarray, half: np.ndarray) -> float:
+    """How far `q`, from the centre of an ellipsoid, is from its surface; below 0 inside.
+
+    Source: Eberly, "Distance from a Point to an Ellipse, an Ellipsoid, or a Hyperellipsoid",
+    Geometric Tools. The nearest surface point is `half^2 q / (s + over)`, with `over` how far each
+    `half^2` is above the smallest, for the one `s` above 0 that puts it on the surface. The sum of
+    its squared shares of the half axes falls and curves upward in `s`, so Newton's steps from an `s`
+    where it is 1 or more climb to the root and never pass it: the loop ends at the first step that
+    does not climb."""
+    low = float(half.min())
+    y = [abs(float(v)) if low * abs(float(v)) else 0.0 for v in q]
+    axes = [(v, h, (h - low) * (h + low)) for v, h in zip(y, map(float, half), strict=True)]
+    inside = sum((v / h) ** 2 for v, h, _ in axes) < 1.0
+    if not any(v for v, _, over in axes if over == 0.0):
+        # `q` lies in the plane across the smallest half axis. Near its middle the nearest point
+        # is off that plane, along the axis
+        near = [(v, h, h * h * v / over) for v, h, over in axes if over]
+        left = 1.0 - sum((n / h) ** 2 for _, h, n in near)
+        if left > 0.0:
+            return -math.sqrt(sum((n - v) ** 2 for v, _, n in near) + low * low * left)
+    axes = [(v, h, over) for v, h, over in axes if v]
+    s = max(h * v - over for v, h, over in axes)
+    while True:
+        shares = [((h * v / (s + over)) ** 2, s + over) for v, h, over in axes]
+        fall = 2.0 * sum(share / d for share, d in shares)
+        more = s + (sum(share for share, _ in shares) - 1.0) / fall
+        if not more > s:
+            break
+        s = more
+    gap = abs(s - low * low) * math.sqrt(sum((v / (s + over)) ** 2 for v, _, over in axes))
+    return -gap if inside else gap
+
+
 def _clearance_term(chain: Chain, shapes: Sequence[Avoid], clearance: float, length: float
                     ) -> Term:
     """Keep the elbow, wrist and effector centre `clearance` out of each shape.
@@ -413,10 +456,11 @@ def _clearance_term(chain: Chain, shapes: Sequence[Avoid], clearance: float, len
     heads of the chain's bones between the first and the effector (radius
     `AVOID_ELBOW_OF_EFFECTOR`), the effector bone's head (`AVOID_WRIST_OF_EFFECTOR`) and the
     effector centre (`AVOID_CENTRE_OF_EFFECTOR`), each times the effector radius.
+    How far a point is from a shape is a length in the shape's own frame: `_box_gap`,
+    `_ellipsoid_gap`.
     """
     radius = chain.effector_radius
     elbows = [b for b in chain.bones[1:] if b != chain.effector]
-    head_scale = tol.AVOID_HEAD_SCALE_OF_REACH * length
     unit = tol.SOLVER_REFERENCE_REACH / length
     if not shapes:
         raise ManifestError("a key asks for avoid clearance but the rig has no avoid shapes")
@@ -432,14 +476,8 @@ def _clearance_term(chain: Chain, shapes: Sequence[Avoid], clearance: float, len
             inv = np.linalg.inv(world[bone])
             for p, r in points:
                 q = inv[:3, :3] @ p + inv[:3, 3]
-                if kind == "box":
-                    d = np.abs(q - centre) - half
-                    outside = float(np.linalg.norm(np.maximum(d, 0.0)))
-                    sd = outside if np.any(d > 0.0) else float(d.max())
-                else:  # ellipsoid: its distance in radii, times the head scale, is a length
-                    k = float(np.linalg.norm((q - centre) / half))
-                    sd = (k - 1.0) * head_scale
-                worst = min(worst, sd - r)
+                gap = _box_gap if kind == "box" else _ellipsoid_gap
+                worst = min(worst, gap(q - centre, half) - r)
         short = max(0.0, clearance - worst) * unit
         return tol.W_AVOID * short * short
 
@@ -800,13 +838,14 @@ def solve_chain(rig: RigData, pose: Pose, chain: Chain, target, *, args: ChainAr
     always = _terms(chain, keys, np.array(start), target, point, length, args, avoid, skin)
     solid_term = (_solid_term(chain, solids, skin, chunks, length) if solids else None)
     fixed = {b: v for b, v in pose.items() if b in path.parent}
+    posed = Poser(path, fixed, {bone for bone, _ in keys})
 
     def run_cost(extra: list[Term]) -> Callable[[Sequence[float]], float]:
         terms = always + extra
 
         def cost(x: Sequence[float]) -> float:
             xv = np.asarray(x, dtype=float)
-            world = pose_world(path, _apply(fixed, keys, xv))
+            world = posed(_apply(fixed, keys, xv))
             m = world[chain.effector]
             centre = m[:3, :3] @ mid + m[:3, 3]
             return sum(term(xv, world, centre) for term in terms)
@@ -889,13 +928,15 @@ def solve_clip(rig: RigData, spec: RigSpec, clip: Clip,
     - Each key starts from that chain's last solve (the stay term pulls toward it). With
       `keep_last` the key reuses the chain's last solve instead.
     - A tool-tip miss over `TIP_RETRY_MISS_OF_EFFECTOR` of the effector radius moves the aim
-      by the miss and solves again, up to `TIP_RETRIES` times. The reported miss is always
-      against the real target.
+      by the miss and solves again, up to `TIP_RETRIES` times. The try with the smallest miss is
+      kept, of those no deeper in a solid than the last. The reported miss is always against the
+      real target.
     - A key with a tool that has an earlier solve starts quick (one start); if that leaves the
       miss over `QUICK_RETRY_MISS_OF_REACH` of the chain's reach, it solves again from every
       start.
-    - In a `loop` clip, a chain's last key that asks the same as its first reuses the first
-      solve, so the loop does not pop.
+    - In a `loop` clip, a chain's last key that asks the same as its key at the frame the clip
+      loops from (`loop_from`, else the chain's first key) reuses that solve, so the loop does not
+      pop. A chain with no key at `loop_from` has no solve there to reuse: its first key stands in.
     - A caller may take one clip's level from another clip's solve (a `level_ref`); the caller
       builds that in its own `args`.
     - Between two neighbouring keys of a chain, the player blends each bone's angles straight
@@ -906,7 +947,14 @@ def solve_clip(rig: RigData, spec: RigSpec, clip: Clip,
       authored keys are solved first and never move. Mid-keys sit on whole frames, so they do
       not clear every sweep: a sweep left between keys one frame apart, or one that the one
       frame tried does not clear, is reported in `sweep_to_next` on the earlier key's result
-      (depth past the solid, 0.0 when none), never silent. See `_fill_between`.
+      (depth past the solid, 0.0 when none), never silent. See `_fill_between`. Where another
+      chain has keys between the two, the blend is read piece by piece through them, so a solid
+      that rides the other fist is where that fist is. The bones on no chain (`base`) are read at the
+      chain's own keys only, and so is the way from the last key of a loop back to its first: a
+      body that moves between two keys of an arm, or a loop whose ends differ, can take the arm
+      through a solid with no report. Give the arm a key at the frame where the body moves. A key that a chain solved later at the
+      same frame, or a mid-key of another chain, leaves deeper than the key was solved to be is
+      reported the same way, on that key.
     - A solve can run for hours, so one line goes to stderr, flushed, as each key is done:
       `solve <clip>: key <frame> <chain> (<n>/<of>) took <s> s, <s> s in all`. With solids, one
       more per chain pair when its in-between check is done.
@@ -920,10 +968,13 @@ def solve_clip(rig: RigData, spec: RigSpec, clip: Clip,
             raise ManifestError(f"chunk names bone {chunk.bone!r}, which is on no chain of "
                                 "the rig")
     ordered = sorted(clip.targets, key=lambda t: t.key)
-    last_frame = ordered[-1].key if ordered else None
+    framed = {name: [t.key for t in ordered if t.chain == name] for name in spec.chains}
+    ends_at = {name: keys[-1] for name, keys in framed.items() if keys}
+    loops_at = {name: clip.loop_from if clip.loop_from in keys else keys[0]
+                for name, keys in framed.items() if keys}
     results: dict[tuple[int, str], SolveResult] = {}
     last: dict[str, SolveResult] = {}
-    first: dict[str, tuple[int, np.ndarray, Pose, ChainArgs]] = {}
+    start: dict[str, tuple[int, np.ndarray, Pose, ChainArgs]] = {}  # per chain: where it loops to
     solved_at: dict[int, Pose] = {}  # per key: the bones of the chains already solved there
     seen: dict[tuple[int, str], tuple[Pose, ChainArgs]] = {}  # per slot: the pose and the ask
     for done, target in enumerate(ordered, 1):
@@ -948,39 +999,136 @@ def solve_clip(rig: RigData, spec: RigSpec, clip: Clip,
                 else:
                     kept.pop(bone, None)
             result = _measured(rig, kept, chain, ask, aim)
-        elif (clip.loop and target.chain in first and target.key == last_frame
-              and target.key != first[target.chain][0]
-              and np.array_equal(aim, first[target.chain][1])
-              and _same_pose(pose, first[target.chain][2])
-              and _same_args(ask, first[target.chain][3])):
-            result = results[(first[target.chain][0], target.chain)]
+        elif (clip.loop and target.chain in start and target.key == ends_at[target.chain]
+              and np.array_equal(aim, start[target.chain][1])
+              and _same_pose(pose, start[target.chain][2])
+              and _same_args(ask, start[target.chain][3])):
+            result = results[(start[target.chain][0], target.chain)]
         else:
             result = _solve_key(rig, spec, chain, pose, aim, ask, prev, solids, skin, chunks)
         results[slot] = result
         last[target.chain] = result
         solved_at.setdefault(target.key, {}).update(
             {b: result.pose[b] for b in chain.bones if b in result.pose})
-        first.setdefault(target.chain, (target.key, aim, pose, ask))
+        if target.key == loops_at[target.chain]:
+            start[target.chain] = (target.key, aim, pose, ask)
         seen[slot] = (pose, ask)
         now = time.perf_counter()
         _progress(f"solve {clip.name}: key {target.key} {target.chain} ({done}/{len(ordered)}) "
                   f"took {now - key_started:.1f} s, {now - started:.1f} s in all")
     if solids:
-        for name, chain in spec.chains.items():
-            keys = sorted(frame for frame, chain_name in results if chain_name == name)
-            ends = {f: ({**seen[(f, name)][0], **solved_at[f]}, seen[(f, name)][1])
-                    for f in keys}
-            for fa, fb in pairwise(keys):
+        track = _Track(spec, results)
+        for name in spec.chains:
+            for fa, fb in pairwise(track.keys(name)):
                 pair_started = time.perf_counter()
-                mids, left = _fill_between(rig, spec, chain, (fa, ends[fa][0]),
-                                           (fb, ends[fb][0]), ends[fa][1], solids, skin, chunks)
+                mids, left = _fill_between(rig, track, name, fa, fb, seen[(fa, name)][1], solids,
+                                           skin, chunks)
                 results.update({(f, name): got for f, got in mids.items()})
                 for f, depth in left:
                     results[(f, name)] = replace(results[(f, name)], sweep_to_next=depth)
                 now = time.perf_counter()
                 _progress(f"solve {clip.name}: between keys {fa} and {fb} {name}, {len(mids)} "
                           f"mid-keys, took {now - pair_started:.1f} s, {now - started:.1f} s in all")
+        if len(track.moved) > 1:
+            _report_moved(rig, track, solids, skin, chunks)
     return results
+
+
+class _Track:
+    """The solved clip as the player shows it, each chain blended between its own two keys. `results`
+    is the clip's own table, so a mid-key put into it counts from then on."""
+
+    def __init__(self, spec: RigSpec, results: dict[tuple[int, str], SolveResult]) -> None:
+        self.spec, self.results = spec, results
+        self.moved = sorted({name for _, name in results})  # the chains with keys
+
+    def keys(self, name: str) -> list[int]:
+        return sorted(frame for frame, chain in self.results if chain == name)
+
+    def chain_pose(self, name: str, frame: float) -> Pose:
+        """The bones of one chain at a frame: at its key, or blended between the two round it. Before
+        its first key and after its last it holds that key."""
+        keys = self.keys(name)
+        a = max((k for k in keys if k <= frame), default=keys[0])
+        b = min((k for k in keys if k >= frame), default=keys[-1])
+        own = self.spec.chains[name].bones
+        pa, pb = ({bone: v for bone, v in self.results[(k, name)].pose.items() if bone in own}
+                  for k in (a, b))
+        return pa if a == b else _blend(pa, pb, (frame - a) / (b - a))
+
+    def at_key(self, name: str, frame: int) -> Pose:
+        """The whole pose at a chain's own key: every other chain as it was solved in the end."""
+        return self.with_others(name, frame, self.results[(frame, name)].pose)
+
+    def with_others(self, name: str, frame: int, pose: Pose) -> Pose:
+        """`pose` at a frame, with every chain but `name` where the clip has it there."""
+        out = dict(pose)
+        for other in self.moved:
+            if other != name:
+                for bone in self.spec.chains[other].bones:
+                    out.pop(bone, None)
+                out.update(self.chain_pose(other, frame))
+        return out
+
+    def stops(self, name: str, fa: int, fb: int) -> list[int]:
+        """The frames strictly between two at which another chain has a key."""
+        return sorted({f for f, chain in self.results if chain != name and fa < f < fb})
+
+
+def _report_moved(rig: RigData, track: _Track, solids, skin, chunks) -> None:
+    """Report what the other chains did to a chain after it was solved: a key left deeper past a solid
+    than it was solved to be (a chain solved later at that frame), and a blend that sweeps deeper
+    than its report says (a mid-key another chain got since). Each goes in `sweep_to_next`."""
+    results = track.results
+    for name in track.moved:
+        keys = track.keys(name)
+        reader = _chain_gauge(rig, track.spec.chains[name], solids, skin, chunks)
+        if reader is None:
+            continue
+        gauge, path = reader
+        for fa, fb in zip(keys, [*keys[1:], None]):
+            here = track.at_key(name, fa)
+            solved, now = (_depth(path, gauge, p) for p in (results[(fa, name)].pose, here))
+            worst = now if now > solved + tol.COMPARE_TOL else 0.0
+            if fb is not None:
+                depth_a, depth_b, inner, _ = _worst_through(path, gauge, track, name, (fa, here),
+                                                            (fb, track.at_key(name, fb)))
+                if inner > max(depth_a, depth_b) + tol.COMPARE_TOL:
+                    worst = max(worst, inner)
+            if worst > results[(fa, name)].sweep_to_next:
+                results[(fa, name)] = replace(results[(fa, name)], sweep_to_next=worst)
+
+
+def _chain_gauge(rig: RigData, chain: Chain, solids, skin, chunks
+                 ) -> tuple[_SolidGauge, RigData] | None:
+    """What reads how deep a chain's own skin lies in the solids, with the cut rig it is posed on.
+    None when no solid is tested against it."""
+    own_skin = {b: p for b, p in (skin or {}).items() if b in chain.bones}
+    own_chunks = [c for c in chunks if c.bone in chain.bones]
+    gauge = _solid_gauge(chain, solids, own_skin, own_chunks, reach(rig, chain))
+    return None if gauge is None else (gauge, _cut_for_shapes(rig, chain, (), solids, own_skin,
+                                                              own_chunks))
+
+
+def _depth(path: RigData, gauge: _SolidGauge, pose: Pose) -> float:
+    return gauge.depth(pose_world(path, {b: v for b, v in pose.items() if b in path.parent}))
+
+
+def _worst_through(path: RigData, gauge: _SolidGauge, track: _Track, name: str,
+                   first: tuple[int, Pose], last: tuple[int, Pose]
+                   ) -> tuple[float, float, float, float]:
+    """`_worst_between` two keys of a chain, piece by piece through each frame where another chain has
+    a key: that chain turns there, so one straight blend would miss where it goes. A depth at such a
+    frame counts as between the keys. The last number is a frame."""
+    (fa, pa), (fb, pb) = first, last
+    at = [(fa, pa), *((f, track.with_others(name, f, _blend(pa, pb, (f - fa) / (fb - fa))))
+                      for f in track.stops(name, fa, fb)), (fb, pb)]
+    read = [_worst_between(path, gauge, p, q) for (_, p), (_, q) in pairwise(at)]
+    inner = [(worst, f + t * (g - f))
+             for (_, _, worst, t), ((f, _), (g, _)) in zip(read, pairwise(at), strict=True)]
+    inner += [(depth, float(f)) for (depth, _, _, _), (f, _) in zip(read[1:], at[1:-1], strict=True)]
+    worst, frame = max(inner)
+    return read[0][0], read[-1][1], worst, frame
 
 
 def _blend(a: Pose, b: Pose, t: float) -> Pose:
@@ -988,7 +1136,7 @@ def _blend(a: Pose, b: Pose, t: float) -> Pose:
     straight, as the player blends two keys. A bone one pose lacks rests there."""
     out: Pose = {}
     for bone in sorted(set(a) | set(b)):
-        (ea, la), (eb, lb) = a.get(bone, _REST), b.get(bone, _REST)
+        (ea, la), (eb, lb) = a.get(bone, AT_REST), b.get(bone, AT_REST)
         out[bone] = ((1 - t) * np.asarray(ea, dtype=float) + t * np.asarray(eb, dtype=float),
                      (1 - t) * np.asarray(la, dtype=float) + t * np.asarray(lb, dtype=float))
     return out
@@ -1008,9 +1156,10 @@ def _worst_between(path: RigData, gauge: _SolidGauge, a: Pose, b: Pose
     turning bone carries its point round an arc that bows far from the chord. The step comes from
     the solids, not from the clip.
     """
+    posed = Poser(path, {}, path.order)  # a blend may move any bone
+
     def sample(t: float):
-        pose = _blend(a, b, t)
-        world = pose_world(path, {bone: v for bone, v in pose.items() if bone in path.parent})
+        world = posed(_blend(a, b, t))
         return gauge.depth(world), gauge.moving(world)
 
     def travel(first, mid, last) -> float:
@@ -1031,13 +1180,11 @@ def _worst_between(path: RigData, gauge: _SolidGauge, a: Pose, b: Pose
     return samples[0.0][0], samples[1.0][0], inner[0], inner[1]
 
 
-def _fill_between(rig: RigData, spec: RigSpec, chain: Chain,
-                  first: tuple[int, Pose], last: tuple[int, Pose], ask: ChainArgs,
+def _fill_between(rig: RigData, track: _Track, name: str, start: int, end: int, ask: ChainArgs,
                   solids: Sequence[Solid], skin: Mapping[str, SkinPoints] | None,
-                  chunks: Sequence[Chunk]
-                  ) -> tuple[dict[int, SolveResult], list[tuple[int, float]]]:
+                  chunks: Sequence[Chunk]) -> tuple[dict[int, SolveResult], list[tuple[int, float]]]:
     """The solved mid-keys (by whole frame) that clear the sweeps of the blend between two keys
-    of a chain, and the sweeps left: (frame of the pair's earlier key, depth past the solid).
+    of the chain `name`, at frames `start` and `end`, and the sweeps left: (frame of the pair's earlier key, depth past the solid).
 
     The contract: every sweep of the blend is either cleared by a mid-key on a whole frame, or
     returned in the sweeps left (and so reported in `sweep_to_next`). A sweep left between keys
@@ -1047,6 +1194,11 @@ def _fill_between(rig: RigData, spec: RigSpec, chain: Chain,
       deeper than both keys are, by more than `COMPARE_TOL`, the float allowance on a distance.
       So a key that rests against a solid, or inside one, does not make the blend towards it
       a sweep, and a margin is a buffer that a blend may cross.
+    - `track` is the clip the chain is part of. The blend is read through every key another
+      chain has between the two (`_worst_through`), and a mid-key is solved with the other chains
+      where the clip has them at its frame.
+    - `ask` is what the earlier key asks: a mid-key keeps its tool, level and plane, since the chain
+      is still leaving that key.
     - A mid-key sits at a whole frame strictly between the two keys, never at a key's own frame:
       the player shows only whole frames. Two keys one frame apart have no whole frame between
       them, so a sweep there is left.
@@ -1055,32 +1207,31 @@ def _fill_between(rig: RigData, spec: RigSpec, chain: Chain,
       clear of its solid: the one that makes the shortest way from key to key through the
       mid-key. Aimed at the blended point itself, the reach and the solid terms would settle
       with the skin still part way in. It is kept only when it is shallower than the worst
-      blended pose it replaces.
+      blended pose it replaces. How deep one that is still deeper than the authored keys lies is
+      returned too, at its own frame.
     - One whole frame is tried: the one nearest the worst pose. There is no search over other
-      frames (it gave no better result and was slow). Each half is then checked as a pair of keys, the same way. The mid-keys stay unless they leave
-      more sweeps than doing nothing does; on a tie they stay whatever the depth of what is
-      left. The sweeps left are returned, never dropped. A pair of whole frames shrinks at
+      frames (it gave no better result and was slow). Each half is then checked as a pair of keys, the same way. The mid-keys stay unless
+      they leave the chain deeper at a whole frame than the blend without them does, or as deep there
+      and deeper between two of them. The sweeps left are returned, never dropped. A pair of whole frames shrinks at
       every split, so this ends.
     - Only skin points are sampled and pushed. A solid's back points against arm chunks are
       not, so a sweep made only of them is not seen.
     """
-    own_skin = {b: p for b, p in (skin or {}).items() if b in chain.bones}
-    own_chunks = [c for c in chunks if c.bone in chain.bones]
-    gauge = _solid_gauge(chain, solids, own_skin, own_chunks, reach(rig, chain))
-    if gauge is None:
+    spec, chain = track.spec, track.spec.chains[name]
+    reader = _chain_gauge(rig, chain, solids, skin, chunks)
+    if reader is None:
         return {}, []
+    gauge, path = reader
     if not gauge.thinnest > 0.0:
         raise ManifestError("a solid with a side of no thickness cannot be swept against")
-    path = _cut_for_shapes(rig, chain, (), solids, own_skin, own_chunks)
     slack = tol.COMPARE_TOL
-    Found = tuple[dict[int, SolveResult], list[tuple[int, float]]]
-
-    def depth_of(pose: Pose) -> float:
-        return gauge.depth(pose_world(path, {b: v for b, v in pose.items() if b in path.parent}))
+    # the mid-keys, the sweeps left, and by mid-key how deep it still is itself: a depth to report,
+    # and no sweep to weigh a mid-key by, for a solve ends a hair past a surface as often as at it
+    Found = tuple[dict[int, SolveResult], list[tuple[int, float]], dict[int, float]]
 
     def mid_key(fa: int, pa: Pose, fm: int, fb: int, pb: Pose, worst: float
                 ) -> SolveResult | None:
-        blended = _blend(pa, pb, (fm - fa) / (fb - fa))
+        blended = track.with_others(name, fm, _blend(pa, pb, (fm - fa) / (fb - fa)))
         here, there, mid = (_measured(rig, p, chain, ask, np.zeros(3)).point
                             for p in (pa, pb, blended))
         ways = gauge.exits(pose_world(path, {b: v for b, v in blended.items()
@@ -1089,26 +1240,45 @@ def _fill_between(rig: RigData, spec: RigSpec, chain: Chain,
                   key=lambda p: float(np.linalg.norm(p - here) + np.linalg.norm(there - p)))
         got = _solve_key(rig, spec, chain, blended, aim, ask,
                          SolveResult(pose=blended, err=0.0, point=aim), solids, skin, chunks)
-        return got if depth_of(got.pose) <= worst - slack else None
+        return got if _depth(path, gauge, got.pose) <= worst - slack else None
 
-    def fill(fa: int, pa: Pose, fb: int, pb: Pose) -> Found:
-        depth_a, depth_b, worst, at = _worst_between(path, gauge, pa, pb)
+    def shown(keyed: dict[int, Pose]) -> float:
+        """How deep the chain is at the worst whole frame, which is what the player shows."""
+        return max(_depth(path, gauge, track.with_others(
+            name, f, _blend(keyed[a], keyed[b], (f - a) / (b - a))))
+            for a, b in pairwise(sorted(keyed)) for f in range(a, b + 1))
+
+    def fill(fa: int, pa: Pose, fb: int, pb: Pose, allowed: float | None = None) -> Found:
+        depth_a, depth_b, worst, at = _worst_through(path, gauge, track, name, (fa, pa),
+                                                     (fb, pb))
         if worst <= max(depth_a, depth_b) + slack:
-            return {}, []
-        stays: Found = ({}, [(fa, worst)])
+            return {}, [], {}
+        allowed = max(depth_a, depth_b) if allowed is None else allowed  # the authored keys' own
+        stays: Found = ({}, [(fa, worst)], {})
         if fb - fa < 2:
             return stays
-        fm = min(max(round(fa + at * (fb - fa)), fa + 1), fb - 1)
+        fm = min(max(round(at), fa + 1), fb - 1)
         got = mid_key(fa, pa, fm, fb, pb, worst)
         if got is None:
             return stays
-        (mids_a, left_a), (mids_b, left_b) = fill(fa, pa, fm, got.pose), fill(fm, got.pose, fb, pb)
-        tried: Found = ({fm: got, **mids_a, **mids_b}, left_a + left_b)
-        # Mid-keys that clear part of the sweep stay, unless they leave more sweeps than doing
-        # nothing.
-        return tried if len(tried[1]) <= len(stays[1]) else stays
+        (mids_a, left_a, deep_a), (mids_b, left_b, deep_b) = (
+            fill(fa, pa, fm, got.pose, allowed), fill(fm, got.pose, fb, pb, allowed))
+        deep = {**deep_a, **deep_b}
+        still = _depth(path, gauge, got.pose)
+        if still > allowed + slack:  # better than the blend, and not clear: said on the mid-key
+            deep[fm] = still
+        tried: Found = ({fm: got, **mids_a, **mids_b}, left_a + left_b, deep)
+        keyed = {fa: pa, fb: pb}
+        with_mids = shown({**keyed, **{f: m.pose for f, m in tried[0].items()}})
+        without = shown(keyed)
+        if abs(with_mids - without) > slack:
+            return tried if with_mids < without else stays
+        return tried if max((d for _, d in tried[1]), default=0.0) <= worst + slack else stays
 
-    return fill(first[0], first[1], last[0], last[1])
+    mids, left, deep = fill(start, track.at_key(name, start), end, track.at_key(name, end))
+    for frame, depth in left:
+        deep[frame] = max(depth, deep.get(frame, 0.0))
+    return mids, sorted(deep.items())
 
 
 def _solve_key(rig: RigData, spec: RigSpec, chain: Chain, pose: Pose, aim: np.ndarray,
@@ -1127,6 +1297,7 @@ def _solve_key(rig: RigData, spec: RigSpec, chain: Chain, pose: Pose, aim: np.nd
         return result
     # The wrist cannot always turn the tool exactly: move the aim by what the tip missed.
     shifted = aim
+    tries = [result]
     for _ in range(tol.TIP_RETRIES):
         miss = aim - result.point
         if float(np.linalg.norm(miss)) < tol.TIP_RETRY_MISS_OF_EFFECTOR * chain.effector_radius:
@@ -1134,8 +1305,28 @@ def _solve_key(rig: RigData, spec: RigSpec, chain: Chain, pose: Pose, aim: np.nd
         shifted = shifted + miss
         result = solve_chain(rig, result.pose, chain, shifted, args=ask, x0=result.pose,
                              quick=True, **extra)
+        tries.append(result)
+    result = _best_try(rig, chain, aim, tries, solids, skin, chunks)
     return SolveResult(pose=result.pose, err=float(np.linalg.norm(aim - result.point)),
                        point=result.point)
+
+
+def _best_try(rig: RigData, chain: Chain, aim: np.ndarray, tries: list[SolveResult], solids, skin,
+              chunks) -> SolveResult:
+    """The try whose point is nearest to `aim`, of those no deeper in a solid than the last: a smaller
+    miss is not worth a hand further inside a prop. The last of equals."""
+    def miss(got: SolveResult) -> float:
+        return float(np.linalg.norm(aim - got.point))
+
+    order = [tries[i] for i in sorted(range(len(tries)), key=lambda i: (miss(tries[i]), -i))]
+    if order[0] is tries[-1]:
+        return tries[-1]
+    reader = _chain_gauge(rig, chain, solids, skin, chunks)
+    if reader is None:
+        return order[0]
+    gauge, path = reader
+    deepest = _depth(path, gauge, tries[-1].pose) + tol.COMPARE_TOL
+    return next(got for got in order if _depth(path, gauge, got.pose) <= deepest)
 
 
 # --- left and right -------------------------------------------------------------------------

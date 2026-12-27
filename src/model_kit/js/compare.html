@@ -16,7 +16,8 @@
 // has no stand-in for, how many of the bake's parts got a light map (`applied` of `baked`), and
 // `edge_on`: per camera id, the meshes that stand in the camera's eye plane (`edgeOn`).
 //   config: {bake: url of bake.json, values: {layer: {color, strength, glow}}, lights: [stage lights],
-//            cameras: [{id, position, target, fov_deg, width, height}]}
+//            cameras: [{id, position, target, fov_deg, width, height}], near, far, gpu}
+//   `near` and `far` are the cameras' clip distances, in the layout's units.
 import * as THREE from 'three';
 import { applyBake, glowParts, liveLights, loadBake, loadBakeScene } from './bake-mixer.js';
 
@@ -193,7 +194,7 @@ window.renderCompare = async (config) => {
   const edge_on = {};
   for (const cam of config.cameras) {
     renderer.setSize(cam.width, cam.height, false);
-    const camera = new THREE.PerspectiveCamera(cam.fov_deg, cam.width / cam.height, 0.01, 1000);
+    const camera = new THREE.PerspectiveCamera(cam.fov_deg, cam.width / cam.height, config.near, config.far);
     camera.position.set(...cam.position);
     const forward = new THREE.Vector3(...cam.target).sub(camera.position).normalize();
     // looking straight up or down: the Blender side takes -Z as up there, so does this side

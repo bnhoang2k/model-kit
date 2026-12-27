@@ -1,8 +1,8 @@
 __pycache__/
 .venv/
 dist/
-bake.partial/
-bake.old/
+bake.partial*/
+bake.old*/
 bars/*/compare/
 # web pictures a bake writes beside its .exr pictures; write them again with `model-kit bake-web`
 bars/*/scene/bake/*.png

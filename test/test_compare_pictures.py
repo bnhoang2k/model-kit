@@ -8,11 +8,13 @@ import base64
 import contextlib
 import json
 import re
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from core.test_exr import encode
 from core.test_glb import write_glb
 from run_limits import HANG
 from test_compare import edge_page, png
@@ -78,9 +80,9 @@ def test_clear_glass_shows_what_stands_behind_it_in_every_picture():
     assert np.array_equal(first, second)
 
 
-def glass_glb(path):
+def glass_glb(path, scale=1):
     """A .glb of one part, `glass/box`: clear glass 1 m square and 0.1 m thick at the origin, its
-    thickness along z."""
+    thickness along z, `scale` units to the metre."""
     corners = np.array([[x, y, z] for x in (-.5, .5) for y in (-.5, .5) for z in (-.05, .05)],
                        dtype="<f4")
     sides = np.array([[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4],
@@ -93,7 +95,7 @@ def glass_glb(path):
     return write_glb(path, {
         "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
         "extensionsUsed": ["KHR_materials_transmission"],
-        "nodes": [{"name": "glass/box", "mesh": 0}],
+        "nodes": [{"name": "glass/box", "mesh": 0, "scale": [scale] * 3}],
         "meshes": [{"name": "glass/box", "primitives": [
             {"attributes": {"POSITION": 0, "NORMAL": 1}, "indices": 2, "material": 0}]}],
         "materials": [{"name": "glass", "doubleSided": True, "pbrMetallicRoughness": {
@@ -143,7 +145,7 @@ def test_the_text_names_each_light_that_blender_shows_in_clear_glass(tmp_path, c
            "height": 60}  # the camera of `drawn`
     result = runner.run_blender(compare.SCRIPT, [json.dumps({
         "glb": str(glb), "cameras": [cam], "lights": [light], "values": {}, "out": str(tmp_path),
-        "samples": 16})], timeout=HANG)
+        "samples": 16, "near": 0.01, "far": 1000})], timeout=HANG)
     assert result.ok, result.log[-2000:]
     blender = read_png((tmp_path / "blender-eye.png").read_bytes()) * 255
     with edge_page() as page:
@@ -162,25 +164,119 @@ def test_the_text_names_each_light_that_blender_shows_in_clear_glass(tmp_path, c
     assert not want[0] or re.search(rf"\b{given['kind']}\b", stated), stated
 
 
+@pytest.mark.parametrize("bar, units", [("05-lamp", 1.0), ("07-room", 0.747)])
+def test_the_clip_distances_follow_the_units(tmp_path, monkeypatch, bar, units):
+    """Both sides get the same near and far, which are lengths in metres in the layout's units."""
+    configs, specs = [], []
+    monkeypatch.setattr(compare, "browser_page", lambda *, gpu=False: contextlib.nullcontext(
+        ComparePage(SOFTWARE, configs)))
+
+    def run_blender(script, args, *, timeout):
+        specs.append(json.loads(args[0]))
+        for cam in specs[0]["cameras"]:
+            (tmp_path / f"blender-{cam['id']}.png").write_bytes(blank(cam))
+        return runner.RunResult(True, 0, "")
+
+    monkeypatch.setattr(compare.runner, "run_blender", run_blender)
+    folder = REPO / "bars" / bar
+    compare.compare(folder / "scene", folder / "stage.json", tmp_path)
+    for given in (*configs, *specs):
+        assert (given["near"], given["far"]) == pytest.approx((0.01 * units, 1000 * units))
+
+
+@pytest.mark.blender
+@pytest.mark.browser
+@pytest.mark.parametrize("units", [1, 1000])
+def test_a_scene_in_any_unit_is_drawn_whole(tmp_path, units):
+    """A 1 m box 3 m from the camera, in metres and in millimetres, covers the same pixels on both
+    sides. With one fixed far distance the box in millimetres is past it and is not drawn."""
+    cam = {"id": "eye", "position": [0, 0, 3 * units], "target": [0, 0, 0], "fov_deg": 40,
+           "width": 60, "height": 60}
+    light = {"id": "one", "layer": "x", "kind": "sun", "position": [0, 0, 3 * units],
+             "direction": [0, 0, -1], "size": None, "radius_m": 0, "cone_deg": None,
+             "blend": None, "sky_ground": None, "scale": 1, "glow": [], "live": True}
+    given = {"cameras": [cam], "lights": [light], "values": {},
+             "near": compare.NEAR_M * units, "far": compare.FAR_M * units}
+    glb = glass_glb(tmp_path / "glass.glb", units)
+    (tmp_path / "x.exr").write_bytes(encode(np.zeros((2, 2, 3), np.float16)))
+    (tmp_path / "bake.json").write_text(json.dumps({
+        "bake": 1, "units": "irradiance/pi", "layout": "glass", "mode": "indirect", "size": 2,
+        "uv_channel": {}, "unseen": [], "layers": {"x": {"picture": "x.exr"}}}))
+    result = runner.run_blender(compare.SCRIPT, [json.dumps(
+        given | {"glb": str(glb), "out": str(tmp_path), "samples": 1})], timeout=HANG)
+    assert result.ok, result.log[-2000:]
+    with (compare.serve({"/js/": compare.JS_DIR, "/bake/": tmp_path}) as base,
+          compare.browser_page() as page):
+        page.goto(f"{base}/js/compare.html")
+        page.wait_for_function("window.compareReady === true")
+        shot = compare.page_pictures(page, given | {"bake": "/bake/bake.json", "gpu": False}, HANG)
+    browser = read_png(base64.b64decode(shot["pictures"]["eye"].split(",", 1)[1]))
+    blender = read_png((tmp_path / "blender-eye.png").read_bytes())
+    full = [(p[..., 3] >= 1).mean() for p in (blender, browser)]
+    assert full == pytest.approx([0.217, 0.217], abs=0.01)
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("body", ["new Promise(() => {})",
+                                  "(() => { const end = Date.now() + 20000; while (Date.now() < end); })()"])
+def test_a_page_that_never_finishes_is_stopped(body):
+    """The page waits for ever, or its script holds the page: the compare stops at its limit."""
+    with edge_page() as page:
+        page.evaluate(f"() => {{ window.renderCompare = async () => {body}; }}")
+        began = time.monotonic()
+        with pytest.raises(Exception, match="Timeout 1000ms"):
+            compare.page_pictures(page, {}, 1)
+    assert time.monotonic() - began < 15  # the browser is closed too
+
+
+@pytest.mark.browser
+def test_an_error_on_the_page_reaches_the_person():
+    with edge_page() as page:
+        page.evaluate("() => { window.renderCompare = async () => { throw new Error('no bake'); }; }")
+        with pytest.raises(ManifestError, match="no bake"):
+            compare.page_pictures(page, {}, 30)
+
+
 # Three flat sheets, one behind another, each turned so that its edges cross the pixels at a slant.
 SHEETS = """
 const sheet = (color, z, turn) => {
   add(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color }), 0, z).rotation.z = turn;
 };
 sheet(0x808080, -1, 0.3); sheet(0xffffff, 0, 0.7); sheet(0x000000, 0.5, 1.1);
+const gl = renderer.getContext(), read = gl.readPixels.bind(gl);
+window.reads = [];  // the bytes of each draw, as `picture` reads them
+gl.readPixels = (...args) => { read(...args); window.reads.push(Array.from(args[6])); };
 return [shot()];
 """
+
+
+def in_pairs(four):
+    """The mean of four draws (4, ...) as Chromium's software renderer takes it on an x86
+    processor: of two pairs, then of the two means, each a byte rounded up at the half."""
+    up = lambda a, b: (a + b + 1) // 2
+    return up(up(four[0], four[1]), up(four[2], four[3]))
 
 
 @pytest.mark.browser
 def test_four_draws_smooth_an_edge_as_the_browser_does():
     """Flat sheets hide nothing close behind them, so the browser's own smoothing draws them
     right. The mean of the page's four draws is the same picture to the byte: it looks at the same
-    four places in a pixel and averages the same sRGB bytes."""
+    four places in a pixel and averages the same sRGB bytes. On an Apple M2 the browser takes the
+    exact mean, as the page does. On an x86 processor its software renderer averages bytes in pairs
+    and rounds up twice (three white places and a black one give 192, not 191), so there its bytes
+    must be that mean of the page's four draws, every one of them."""
     with edge_page() as page:
-        (own,), (four,) = (drawn(page, SHEETS, smooth=s, size=200) for s in (True, False))
+        (own,), own_reads = drawn(page, SHEETS, smooth=True, size=200), page.evaluate("reads")
+        (four,), reads = drawn(page, SHEETS, size=200), page.evaluate("reads")
     assert {64, 191} <= set(four[..., 3].ravel()) and {64, 191} <= set(four[..., 0].ravel())
-    assert np.array_equal(own, four)
+    # the colour's picture, then the cover's: one read each when smoothed, else four
+    draws = np.array(reads).reshape(2, 4, 200, 200, 4)[:, :, ::-1]  # bottom row first
+    colour, cover = np.round(draws.mean(axis=1))
+    assert np.array_equal(four[..., 3], cover[..., 3])
+    solid = cover[..., 3] == 255  # elsewhere the picture holds the colour over the cover
+    assert np.array_equal(four[solid][:, :3], colour[solid][:, :3])
+    own_bytes = np.array(own_reads).reshape(2, 200, 200, 4)[:, ::-1]
+    assert np.array_equal(own, four) or np.array_equal(own_bytes, [in_pairs(d) for d in draws])
 
 
 @pytest.mark.browser
@@ -252,13 +348,20 @@ class ComparePage:
     def wait_for_function(self, js):
         pass
 
+    def expect_console_message(self, predicate, *, timeout):
+        return contextlib.nullcontext()
+
     def evaluate(self, js, config=None):
-        if config is None:
+        if js == compare.RENDERER_JS:
             return self.name
-        self.configs.append(config)
+        if config is not None:  # the call that starts the drawing gives nothing back
+            self.configs.append(config[0])
+            return None
+        config = self.configs[-1]
         url = "data:image/png;base64," + base64.b64encode(blank(config["cameras"][0])).decode()
-        return {"pictures": {cam["id"]: url for cam in config["cameras"]}, "skipped": [],
-                "applied": 1, "baked": 1, "edge_on": {"near": ["desk/top"]}}
+        return {"shot": {"pictures": {cam["id"]: url for cam in config["cameras"]},
+                "skipped": ["sky"],
+                "applied": 1, "baked": 1, "edge_on": {"near": ["desk/top"]}}}
 
 
 def blank(cam):
@@ -293,6 +396,7 @@ def test_the_flag_reaches_every_page_and_the_name_printed_is_the_pictures(tmp_pa
     out = capsys.readouterr().out
     assert f"COMPARE renderer: {CARD if gpu else SOFTWARE}\n" in out
     assert ("stands in the plane" in out) is not gpu
+    assert "light 'sky' (hemisphere) has no live stand-in" in out  # the light's own kind
 
 
 @pytest.mark.parametrize("gpu", [False, True])

@@ -35,7 +35,7 @@ from collections.abc import Iterable
 
 import numpy as np
 
-from model_kit.core.checks.branching._pairs import limb_pairs, related
+from model_kit.core.checks.branching._pairs import _sibling_pairs, limb_pairs
 from model_kit.core.grow.segments import from_one_place, parent_radius, seat_sphere
 from model_kit.core.grow.shape import SEGMENT_EPS
 from model_kit.core.grow.skeleton import Skeleton, unit
@@ -45,6 +45,12 @@ from .branching_scene import bud_sweep_trees
 from .measure_refs import R_REL_M, fixtures
 
 Tree = tuple[str, Skeleton, float]  # (label, skeleton, the radius from which a row is honest)
+
+
+
+def related(sk) -> set[tuple[int, int]]:
+    """Every parent-and-child or sibling limb pair (i, j), i < j."""
+    return {(int(p), i) for i, p in enumerate(sk.parent) if p >= 0} | set(_sibling_pairs(sk, None))
 
 
 def qsm_trees() -> list[Tree]:

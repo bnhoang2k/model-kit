@@ -15,6 +15,7 @@ import dataclasses
 import json
 import os
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -369,11 +370,11 @@ def _check_measured(pack: Pack, path: Path) -> None:
                                     "numbers and bools")
 
 
-def _field_difference(wrote, back, prefix: str = "", skip: str | None = None) -> str | None:
+def _field_difference(wrote, back, prefix: str = "", skip: tuple[str, ...] = ()) -> str | None:
     """The first field of two records of one class that differs, or None."""
     for field in dataclasses.fields(wrote):
         a, b = getattr(wrote, field.name), getattr(back, field.name)
-        if field.name != skip and a != b:
+        if field.name not in skip and a != b:
             return f"{prefix}{field.name}: wrote {a!r}, read back {b!r}"
     return None
 
@@ -387,10 +388,38 @@ def _table_difference(name: str, wrote: dict, back: dict) -> str | None:
     return next((why for why in found if why is not None), None)
 
 
-def _first_difference(wrote: Pack, back: Pack) -> str:
+def _pack_difference(wrote: Pack, back: Pack) -> str | None:
     """Where two packs first differ, as `<field path>: wrote ..., read back ...`."""
-    return (_field_difference(wrote, back, skip="pieces")
-            or _table_difference("pieces", wrote.pieces, back.pieces) or "the records differ")
+    return (_field_difference(wrote, back, skip=("pieces",))
+            or _table_difference("pieces", wrote.pieces, back.pieces))
+
+
+def _layout_difference(wrote: Layout, back: Layout) -> str | None:
+    """Where two layouts first differ, in the same words."""
+    return (_field_difference(wrote, back, skip=("placements", "stands"))
+            or _table_difference("placements", wrote.placements, back.placements)
+            or _table_difference("stands", wrote.stands, back.stands))
+
+
+def _checked_text(what: str, record, data: dict, path: Path, load: Callable,
+                  difference: Callable) -> str:
+    """The JSON text of `data`, checked: `load` reads it back from a private staging folder and must
+    give `record` again. Raises a `ManifestError` naming `path` and the first field that differs."""
+    try:
+        text = json.dumps(data, indent=2, allow_nan=False) + "\n"
+    except ValueError as exc:
+        raise ManifestError(f"{path}: the {what} holds a number JSON cannot: {exc}") from None
+    with tempfile.TemporaryDirectory(prefix=f"model-kit-{what}-") as tmp:
+        staged = Path(tmp) / path.name
+        staged.write_text(text)
+        try:
+            back = load(staged)
+        except ManifestError as exc:  # name the user's file, not the deleted staging copy
+            raise type(exc)(str(exc).replace(str(staged), str(path))) from None
+    if back != record:
+        raise ManifestError(f"{path}: the {what} does not read back as the same records: "
+                            f"{difference(record, back) or 'the records differ'}")
+    return text
 
 
 def check_clips_read_back(wrote: dict[str, Clip], back: dict[str, Clip], path: Path) -> None:
@@ -427,22 +456,9 @@ def pack_text(pack: Pack, path: Path) -> str:
         if name != piece.name:
             raise ManifestError(f"{path}: pieces[{name!r}] holds piece {piece.name!r}")
     _check_measured(pack, path)
-    try:
-        text = json.dumps(pack_json(pack), indent=2, allow_nan=False) + "\n"
-    except ValueError as exc:
-        raise ManifestError(f"{path}: the pack holds a number JSON cannot: {exc}") from None
     style = Style(units_per_metre=pack.units_per_metre, page_camera={}, dials={})
-    with tempfile.TemporaryDirectory(prefix="model-kit-pack-") as tmp:
-        staged = Path(tmp) / path.name
-        staged.write_text(text)
-        try:
-            back = load_pack(staged, style)
-        except ManifestError as exc:  # name the user's file, not the deleted staging copy
-            raise type(exc)(str(exc).replace(str(staged), str(path))) from None
-    if back != pack:
-        raise ManifestError(f"{path}: the pack does not read back as the same records: "
-                            f"{_first_difference(pack, back)}")
-    return text
+    return _checked_text("pack", pack, pack_json(pack), path, lambda file: load_pack(file, style),
+                         _pack_difference)
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -491,8 +507,8 @@ def layout_json(layout: Layout) -> dict:
 
 def layout_text(layout: Layout, path: Path) -> str:
     """The JSON text of `layout`, checked: read back with `load_layout` it gives the same
-    records. Raises a `ManifestError` naming `path` otherwise. Writes nothing outside a
-    private staging folder."""
+    records. Raises a `ManifestError` naming `path` and the first field that differs. Writes
+    nothing outside a private staging folder."""
     path = Path(path)
     for key, placed in layout.placements.items():
         if key != placed.id:
@@ -500,20 +516,8 @@ def layout_text(layout: Layout, path: Path) -> str:
     for key, stand in layout.stands.items():
         if key != stand.id:
             raise ManifestError(f"{path}: stands[{key!r}] holds stand {stand.id!r}")
-    try:
-        text = json.dumps(layout_json(layout), indent=2, allow_nan=False) + "\n"
-    except ValueError as exc:
-        raise ManifestError(f"{path}: the layout holds a number JSON cannot: {exc}") from None
-    with tempfile.TemporaryDirectory(prefix="model-kit-layout-") as tmp:
-        staged = Path(tmp) / path.name
-        staged.write_text(text)
-        try:
-            back = load_layout(staged)
-        except ManifestError as exc:  # name the user's file, not the deleted staging copy
-            raise type(exc)(str(exc).replace(str(staged), str(path))) from None
-    if back != layout:
-        raise ManifestError(f"{path}: the layout does not read back as the same records")
-    return text
+    return _checked_text("layout", layout, layout_json(layout), path, load_layout,
+                         _layout_difference)
 
 
 def write_layout(layout: Layout, path: Path) -> Path:

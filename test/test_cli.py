@@ -1,7 +1,12 @@
-"""The `model-kit` command: gate, sheet, profile and bars. Profile's Blender run is tested in
+"""The `model-kit` command: build, gate, sheet, profile and bars. Profile's Blender run is tested in
 test/blender/test_profile.py."""
 
 import builtins
+import importlib
+import os
+import pkgutil
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,6 +14,7 @@ from core.scenes import make_ctx
 from test_bars_format import make_bar as make_bar_folder
 from test_sheet import make_pack
 
+import model_kit
 from model_kit import cli
 from model_kit.bars import INDEX_HEADER
 from model_kit.core import gate
@@ -117,10 +123,10 @@ def test_usage_error_exits_2(capsys):
     assert "usage" in capsys.readouterr().err
 
 
-def test_help_exits_0_and_lists_the_four_commands(capsys):
+def test_help_exits_0_and_lists_the_commands(capsys):
     assert cli.main(["--help"]) == 0
     out = capsys.readouterr().out
-    for name in ("gate", "sheet", "profile", "bars"):
+    for name in ("build", "gate", "sheet", "profile", "bars"):
         assert name in out
 
 
@@ -190,6 +196,46 @@ def test_bake_needs_a_stage_and_names_a_bad_scene(tmp_path, capsys):
     assert "cannot start" in capsys.readouterr().err
 
 
+def test_build_runs_the_script_with_the_kits_python_and_passes_its_code_on(
+        tmp_path, monkeypatch, capfd):
+    script = tmp_path / "piece" / "build.py"
+    script.parent.mkdir()
+    script.write_text("import sys\nfrom pathlib import Path\n"
+                      "Path('ran').write_text(f'{sys.executable} {sys.argv[1:]}')\n"
+                      "import model_kit.bars_build\nsys.exit(5)\n")
+    # An installed kit is on its own Python's path. Here the source tree must be put there.
+    monkeypatch.setenv("PYTHONPATH", str(Path(cli.__file__).resolve().parents[1]))
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(["build", "piece/build.py", "--", "--fast", "a b"]) == 5, capfd.readouterr().err
+    assert (tmp_path / "ran").read_text() == f"{sys.executable} ['--fast', 'a b']"
+
+
+def test_build_missing_script_exits_2(tmp_path, capsys):
+    assert cli.main(["build", str(tmp_path / "nothing.py")]) == 2
+    assert "no build script there" in capsys.readouterr().err
+
+
+def test_the_command_starts_where_python_has_no_resource_module():
+    """Windows has no `resource` module. The commands that need no Blender must start there."""
+    code = ("import sys\nsys.modules['resource'] = None\n"
+            "from model_kit import cli\nsys.exit(cli.main(['guide', '--where']))\n")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False,
+                          env={**os.environ, "PYTHONPATH": str(Path(cli.__file__).resolve().parents[1])})
+    assert done.returncode == 0, done.stderr
+
+
+def test_every_listed_public_name_exists():
+    """Each name in a module's `__all__` resolves, or `from module import *` raises. The blender
+    package is left out: its scripts import bpy."""
+    listed = [m.name for m in pkgutil.walk_packages(model_kit.__path__, "model_kit.")
+              if not m.name.startswith("model_kit.blender")
+              and hasattr(importlib.import_module(m.name), "__all__")]
+    assert "model_kit.core.grow" in listed
+    missing = [f"{name}.{public}" for name in listed for public in sys.modules[name].__all__
+               if not hasattr(sys.modules[name], public)]
+    assert missing == []
+
+
 def test_profile_without_blender_exits_2(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("MODEL_KIT_BLENDER", raising=False)
     build = tmp_path / "build.py"
@@ -203,7 +249,7 @@ def test_profile_missing_script_exits_2(tmp_path, capsys):
     assert "cannot start" in capsys.readouterr().err
 
 
-def test_args_after_dashes_are_for_profile_only(tmp_path, capsys):
+def test_args_after_dashes_are_for_build_and_profile_only(tmp_path, capsys):
     save_scene(make_ctx(), tmp_path / "scene")
     assert cli.main(["gate", str(tmp_path / "scene"), "--", "extra"]) == 2
     assert "after `--`" in capsys.readouterr().err

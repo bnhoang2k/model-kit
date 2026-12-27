@@ -17,7 +17,6 @@ def test_the_reference_lengths_are_the_arm_and_mitt():
 
 @pytest.mark.parametrize("factor, length, original", [
     (tol.SOLID_PREFILTER_OF_REACH, REACH, 0.07),
-    (tol.AVOID_HEAD_SCALE_OF_REACH, REACH, 0.30),
     (tol.QUICK_RETRY_MISS_OF_REACH, REACH, 0.01),
     (tol.SOLID_MARGIN_OF_EFFECTOR, RADIUS, 0.003),
     (tol.BACK_PREFILTER_OF_EFFECTOR, RADIUS, 0.003),

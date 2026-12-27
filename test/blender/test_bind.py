@@ -116,6 +116,61 @@ def test_armature_matches_rest(tmp_path):
     assert "'x'" in raised["norest"] and "toy_rig" in raised["taken"]
 
 
+STANDING = """
+import dataclasses
+from model_kit.core.manifest.records import Bone, BoneRest
+from model_kit.core.rig import rest_faults
+
+# Standing legs a little off straight: each joint's rounding is carried down to the toes.
+LEG = {"hips": (0.0, 0.53, 0.0), "thigh": (0.052, 0.503, 0.003), "shin": (0.057, 0.271, 0.011),
+       "foot": (0.061, 0.043, -0.013), "toe": (0.063, 0.012, 0.083), "end": (0.064, 0.003, 0.121)}
+
+
+def legs(height, digits):
+    at = {name: tuple(round(v * height, digits) for v in p) for name, p in LEG.items()}
+    names = list(LEG)
+    return [Bone(a, names[i - 1] if i else None, float(np.linalg.norm(np.subtract(at[a], at[b]))),
+                 BoneRest(at[a], at[b], 0.0, True))
+            for i, (a, b) in enumerate(zip(names, names[1:]))]
+
+
+out = {}
+for height in [0.9 + 0.01 * i for i in range(100)]:
+    built = legs(height, 17)
+    armature = bind.make_armature(root, f"legs {height:.2f}", built)
+    rest = {b.name: np.array(b.matrix_local) for b in armature.data.bones}
+    for digits in (17, 6):  # the pack says the bones in full, and as typed to 6 decimals
+        out[f"{height:.2f} {digits}"] = rest_faults(legs(height, digits), rest)
+print("STANDING", json.dumps(out))
+thigh = built[1]
+moved = dataclasses.replace(thigh, rest=dataclasses.replace(
+    thigh.rest, head=(thigh.rest.head[0] + 0.001, *thigh.rest.head[1:])))
+print("MOVED", json.dumps(rest_faults([built[0], moved, *built[2:]], rest)))
+armature = bind.make_armature(root, rig.armature, rig.bones)
+first = rig.bones[0]
+off = dataclasses.replace(first, rest=dataclasses.replace(first.rest, head=(0.0, 0.123, 0.0)))
+piece = pack.pieces["toy"]
+other = dataclasses.replace(pack, pieces={"toy": dataclasses.replace(
+    piece, rig=dataclasses.replace(rig, bones=(off, *rig.bones[1:])))})
+try:
+    export.export_rig(armature, other, "toy", Path("never"), clips=[])
+    print("NO RAISE")
+except ManifestError as exc:
+    print("RAISED", exc)
+runner.done()
+"""
+
+
+def test_an_armature_made_from_the_pack_agrees_with_it_at_every_height(tmp_path):
+    result = _run(tmp_path, STANDING)
+    out = _lines(result.log, "STANDING")[0]
+    assert len(out) == 200 and {k: v for k, v in out.items() if v} == {}
+    (fault, *_) = _lines(result.log, "MOVED")[0]
+    assert fault.startswith("bone 'thigh' has its head 0.001 away")
+    assert "NO RAISE" not in result.log
+    assert "RAISED toy:toy: the armature differs from the pack's rig: bone" in result.log
+
+
 ROLL = """
 bones = [type(rig.bones[0])(b.name, b.parent, b.length,
                             type(b.rest)(b.rest.head, b.rest.tail, 0.3, b.rest.deform))
@@ -245,6 +300,22 @@ bind.bind_part(ball, armature, type(rig.bind["body"])(("hand.L",), "rigid"))
 chain = rig.chains["arm.L"]
 r = bind.effector_radius(armature, chain, rig.contact_groups)
 print("RADIUS", json.dumps(r))
+# A tie goes to the group listed first, as in the exported labels, whatever the names sort to.
+rest = ball.vertex_groups.new(name="body")
+rest.add(range(len(ball.data.vertices)), ball.vertex_groups["hand.L"].weight(0), "REPLACE")
+from model_kit.blender.export import deform_groups, strongest
+print("LABELS", json.dumps(sorted(set(strongest(ball, deform_groups(armature))))))
+print("RADIUS", json.dumps(bind.effector_radius(armature, chain, rig.contact_groups)))
+other = ball.vertex_groups["hand.L"]
+ball.vertex_groups.active_index = rest.index
+bpy.context.view_layer.objects.active = ball
+bpy.ops.object.vertex_group_move(direction="UP")
+print("LABELS", json.dumps(sorted(set(strongest(ball, deform_groups(armature))))))
+try:
+    bind.effector_radius(armature, chain, rig.contact_groups)
+    print("NO RAISE tie")
+except ManifestError as exc:
+    print("RAISED tie", exc)
 try:
     bind.effector_radius(armature, rig.chains["arm.R"], rig.contact_groups)
     print("NO RAISE empty")
@@ -256,7 +327,10 @@ runner.done()
 
 def test_effector_radius(tmp_path):
     result = _run(tmp_path, RADIUS)
-    assert abs(_lines(result.log, "RADIUS")[0] - 0.05) < 1e-3, result.log
+    assert _lines(result.log, "LABELS") == [["hand.L"], ["body"]], result.log
+    alone, tied = _lines(result.log, "RADIUS")
+    assert abs(alone - 0.05) < 1e-3 and tied == alone, result.log
+    assert any(ln.startswith("RAISED tie") for ln in result.log.splitlines()), result.log
     assert any(ln.startswith("RAISED empty") for ln in result.log.splitlines()), result.log
 
 

@@ -175,6 +175,78 @@ runner.done()
 """.replace("UNITS", repr(UNITS)).replace("SPACING", repr(SPACING))
 
 
+SHAPES = """
+import json
+import bmesh, bpy, numpy as np
+from mathutils import Vector
+from model_kit.blender import build, runner
+from model_kit.core.errors import ManifestError
+
+build.reset()
+mats = build.slots({"Fill": (1, 1, 1), "Own": (0, 0, 1)})
+FILL = mats["Fill"]
+root = build.piece("Box")
+PROPS = {"listed": "a", "group": "a", "shape": "box"}
+told = {}
+def tell(name, call):
+    try:
+        told[name] = call()
+    except ManifestError as exc:
+        told[name] = "RAISED " + str(exc)
+
+def slab(name, thick, r, **kw):
+    ob = build.slab(name, 0, 0.3, 0, thick, 0, 0.2, FILL, root, r=r, props=PROPS, **kw)
+    return [m.width for m in ob.modifiers if m.type == "BEVEL"]
+tell("asked", lambda: slab("asked", 0.02, 0.0095))  # nearly half of 2 cm: kept as it is
+tell("small", lambda: slab("small", 0.001, 0.0002))  # a 1 mm sheet: once a negative width
+tell("wide", lambda: slab("wide", 0.02, 0.01))
+tell("crisp", lambda: slab("crisp", 0.02, 0.01, crisp=True))
+
+# Corners whose rounds meet half way share that point, and so do the last and the first.
+square = [(0, 0, 0.5), (1, 0, 0.5), (1, 1, 0.5), (0, 1, 0.5)]
+ring = build.rounded_profile(square, segs=4)
+told["points"] = len(ring)
+told["shortest"] = min((p - ring[i - 1]).length for i, p in enumerate(ring))
+
+# A slot may hold the object's own material in place of its mesh's: the exporter ships that one.
+ob = bpy.data.objects[build.object_name("Box", "asked")]
+ob.material_slots[0].link = "OBJECT"
+ob.material_slots[0].material = mats["Own"]
+told["slots"] = [m.name for m in build._slots(ob)]
+
+# Something standing before the piece does not change how full it is.
+bpy.context.view_layer.update()
+def fill():
+    return build.fill_fraction(root, (0.0, 0.0, 0.0), (0.3, 0.02, 0.2))
+told["alone"] = fill()
+bm = build.box_bm(-1, 1, -1, 1, 0.5, 0.6)
+wall = build.mesh_obj("wall", bm, FILL, None)
+bpy.context.view_layer.update()
+told["behind_a_wall"] = fill()
+
+# The normals a mesh was given, which Blender packs in two shorts a corner, are read too.
+me = ob.data
+me.normals_split_custom_set([(0, 0, 1)] * len(me.loops))
+given = build._layer(me.attributes["custom_normal"])
+told["normals"] = None if given is None else [len(given), int(np.ptp(given))]
+told["corners"] = len(me.loops)
+print("TOLD", json.dumps(told))
+runner.done()
+"""
+
+
+def test_shapes_keep_what_they_are_asked(tmp_path):
+    result = _run(tmp_path, SHAPES)
+    (told,) = [json.loads(ln[5:]) for ln in result.log.splitlines() if ln.startswith("TOLD ")]
+    assert told["asked"] == pytest.approx([0.0095]) and told["small"] == pytest.approx([0.0002])
+    assert told["crisp"] == []
+    assert told["wide"].startswith("RAISED") and "'wide'" in told["wide"] and "0.01" in told["wide"]
+    assert told["points"] == 16 and told["shortest"] > 0.01
+    assert told["slots"] == ["Own"]
+    assert told["normals"][0] == 2 * told["corners"] and told["normals"][1] > 0
+    assert told["alone"] > 0.9 and told["behind_a_wall"] == told["alone"]
+
+
 def _glb_json(path: Path) -> dict:
     data = path.read_bytes()
     assert data[:4] == b"glTF"
@@ -397,12 +469,24 @@ def str_surface():
               grip=False)
 
 
+def scaled_root():
+    pack, (box,) = box_pack(out_dir)
+    box.scale = (1.0, 1.0, 1.001)
+    pack.finish(["Box"])
+
+
+def turned_root():
+    pack, (box,) = box_pack(out_dir)
+    box.rotation_euler = (0.0, 0.0, 0.01)
+    pack.finish(["Box"])
+
+
 def vertical_seat():
     build.seated_root((0, 0, 0), (1e-13, 1, 0), SitSpec(0.1, 0.05))
 
 
 for case in (missing_order, bad_surface, gate_sees_checked_records, unknown_empty, seat_empty,
-             tight_spacing, str_surface, vertical_seat):
+             tight_spacing, str_surface, scaled_root, turned_root, vertical_seat):
     try:
         case()
         print("NO RAISE", case.__name__)
@@ -449,6 +533,8 @@ def test_finish_refuses_before_writing(tmp_path):
     assert "PackBuilder.seat()" in raised["seat_empty"]
     assert "spacing 0.2" in raised["tight_spacing"]
     assert "list of names" in raised["str_surface"]
+    assert "the root of Box is scaled by [1.0, 1.0, 1.001]" in raised["scaled_root"]
+    assert "the root of Box is turned" in raised["turned_root"]
     assert "straight up or down" in raised["vertical_seat"]
     assert "FILES []" in lines
     assert "export failed" in raised["export_fail"]
@@ -1605,3 +1691,50 @@ def test_a_pack_with_no_table_writes_the_same_extras_as_before(tmp_path):
     pack = load_pack(out / "shop.pack.json", Style(UNITS, {}, {}))
     assert pack.materials == {}
     assert "materials" not in json.loads((out / "shop.pack.json").read_text())
+
+
+PLACED_POINTS = """
+import bpy
+import numpy as np
+from mathutils import Matrix
+from model_kit.blender import build
+
+rng = np.random.default_rng(0)
+for _ in range(12):
+    mesh = bpy.data.meshes.new("points")
+    mesh.from_pydata((rng.normal(size=(500, 3)) * 10 ** rng.uniform(-3, 3)).tolist(), [], [])
+    matrix = Matrix((rng.normal(size=(4, 4)) * 10 ** rng.uniform(-2, 2)).tolist())
+    matrix[3] = (0, 0, 0, 1)
+    one_by_one = np.array([build.G3(matrix @ v.co) for v in mesh.vertices])
+    print("SAME", np.array_equal(build._placed_points(mesh, matrix), one_by_one))
+print("EMPTY", build._placed_points(bpy.data.meshes.new("none"), Matrix()).shape)
+"""
+
+
+def test_points_placed_together_equal_points_placed_one_by_one(tmp_path):
+    """The pack's bounds are read from them, so a last digit would change a pack."""
+    log = _run(tmp_path, PLACED_POINTS).log
+    assert log.count("SAME True") == 12 and "SAME False" not in log and "EMPTY (0, 3)" in log
+
+
+def test_a_lathe_of_two_segments_raises(tmp_path):
+    """Two segments enclose nothing. The failure is named, not left as an empty mesh."""
+    out = tmp_path / "said.txt"
+    _run(tmp_path, """
+from pathlib import Path
+import bmesh
+from model_kit.blender import build, runner
+from model_kit.core.errors import ManifestError
+bm = bmesh.new()
+try:
+    build.lathe_into(bm, [(0.1, 0.0), (0.1, 0.2)], segs=2)
+    said = "nothing"
+except ManifestError as exc:
+    said = str(exc)
+build.lathe_into(bm, [(0.0, 0.0), (0.1, 0.1), (0.0, 0.2)], segs=3)  # points at both ends weld
+Path(runner.script_args()[0]).write_text(f"{said}|{len(bm.verts)}")
+runner.done()
+""", str(out))
+    said, verts = out.read_text().split("|")
+    assert "3 segments or more, got 2" in said
+    assert verts == "5"

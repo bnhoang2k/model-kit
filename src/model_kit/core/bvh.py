@@ -13,7 +13,7 @@ check that holds a `SurfaceIndex` gets the speed with no edit. The brute-force f
 reference (`geom._closest_dense`, `geom.ray_counts`) and the tests hold both to them.
 
 What a query answers is fixed by the exact per-triangle arithmetic. `closest` runs
-the body of `geom._closest_on_triangles` itself (`geom._region_points`, fed per-triangle terms the
+the body of `geom.closest_on_triangles` itself (`geom._region_points`, fed per-triangle terms the
 tree forms once). `inside` forms the same Moller-Trumbore terms as
 `geom.ray_counts` but sums them in another order (a per-row dot product, not a matrix product), so a
 value can differ from `ray_counts` in its last bits; the float slack on the barycentric edges is
@@ -24,7 +24,7 @@ the answer.
 Other part-against-part checks reuse these two queries:
 - `closest(points)`: the nearest point, distance, face and normal. Clearance probes every vertex of
   a part against the neighbour with it; bearing reads the face and its normal.
-- `inside(points)`: ray parity. Overlap and crossings use it for the vertices of one shell in
+- `inside(points)`: ray parity, shell by shell where a mesh's shells overlap. Overlap and crossings use it for the vertices of one shell in
   another.
 - `deepest(points, groups, floor)`: the deepest inside point of each group, above a floor. Test C of
   overlap needs one maximum per (vertex group, shell), not a depth for every vertex. A crossing
@@ -45,6 +45,7 @@ from model_kit.core.geom import (
     _RAY_EDGE_SLACK,
     _RAY_T_MIN,
     _SLAB_PAD,
+    PARALLEL_SHARE,
     RAYS,
     Nearest,
     _unit_normals,
@@ -184,6 +185,7 @@ class Bvh:
         size = float((self._hix[-1][:, 0] - self._lox[-1][:, 0]).max())
         self._pad = _SLAB_PAD * (size if size > 0 else 1.0)
         self._rays: dict[tuple, _Ray] = {}
+        self._index = index
         self.last_pairs = 0
 
     def __len__(self) -> int:
@@ -254,7 +256,7 @@ class Bvh:
         these by row instead of forming them again for every (point, triangle) pair."""
         a, b, c = (np.ascontiguousarray(self._sorted[:, k]) for k in range(3))
         ab, ac = b - a, c - a
-        return a, b, c, ab, ac, geom._flat_triangles(a, b, c, ab, ac)
+        return a, b, c, ab, ac, geom._flat_triangles(b, c, ab, ac)
 
     def _nearest_chunk(self, chunk, base, best) -> None:
         """Nearest triangles for the points of `chunk`, which start at row `base` of the query.
@@ -353,7 +355,7 @@ class Bvh:
             pvec = np.cross(d, e2)
             det = np.einsum("nk,nk->n", e1, pvec)
             scale = np.linalg.norm(e1, axis=1) * np.linalg.norm(e2, axis=1) * np.linalg.norm(d)
-            live = np.abs(det) > 1e-12 * scale
+            live = np.abs(det) > PARALLEL_SHARE * scale
             inv = 1.0 / np.where(live, det, 1.0)
             mats = (pvec, np.cross(e1, d), np.cross(e1, e2))
             helper = np.eye(3)[int(np.argmin(np.abs(d)))]
@@ -371,7 +373,7 @@ class Bvh:
 
     def _hits(self, origins, d: np.ndarray):
         """Every hit of the ray along `d` from each origin, in chunks: `(rows of the origins, how far
-        along)`, one row per hit."""
+        along, rows of the triangles in sorted order)`, one row per hit."""
         ray = self._ray(d)
         step = max(1, geom.PAIR_BUDGET // self._lox[0].shape[1])
         block = max(1, geom.PAIR_BLOCK // self._leaf)
@@ -408,28 +410,98 @@ class Bvh:
                     & (u + v <= 1 + _RAY_EDGE_SLACK)
                     & (t > _RAY_T_MIN)
                 )
-                yield rp[hit] + start, t[hit]
+                yield rp[hit] + start, t[hit], rt[hit]
 
     def _odd(self, origins, k: int) -> np.ndarray:
-        """Whether ray k from each origin hits the mesh an odd number of times."""
+        """Whether ray k from each origin hits the mesh an odd number of times. For a mesh whose
+        shells overlap, whether the shells it hits so wind round the origin (`_wound`)."""
+        if self._lapped is not None:
+            return self._wound(origins, RAYS[k]) != 0
         counts = np.zeros(len(origins), dtype=int)
-        for rows, _ in self._hits(origins, RAYS[k]):
+        for rows, _, _ in self._hits(origins, RAYS[k]):
             counts += np.bincount(rows, minlength=len(origins))
         return counts % 2 == 1
 
+    @cached_property
+    def _lapped(self) -> tuple[np.ndarray, np.ndarray] | None:
+        """`SurfaceIndex.lapped`, with the triangles in sorted order."""
+        lapped = self._index.lapped
+        return None if lapped is None else (lapped[0][self._order], lapped[1])
+
+    def _wound(self, origins, d: np.ndarray) -> np.ndarray:
+        """How often the mesh's shells wind round each origin, by the ray along `d`: the sum of the
+        ways (`lapped`) of the shells it hits an odd number of times."""
+        shell, way = self._lapped
+        hits = [(rows, shell[tri]) for rows, _, tri in self._hits(origins, d)]
+        wound = np.zeros(len(origins), dtype=int)
+        if not hits:
+            return wound
+        rows, of = (np.concatenate(x) for x in zip(*hits, strict=True))
+        pairs, counts = np.unique(rows * len(way) + of, return_counts=True)
+        odd = pairs[counts % 2 == 1]
+        np.add.at(wound, odd // len(way), way[odd % len(way)])
+        return wound
+
+    def _out_of_all(self, pts, d: np.ndarray) -> np.ndarray:
+        """`along` for a mesh whose shells overlap. From a point in the stuff, each hit takes the
+        ray into its shell or out of it, and the way out ends where it is in none. From a point in
+        air it ends at the first hit."""
+        shell, way = self._lapped
+        out = np.full(len(pts), np.inf)
+        hits = [(rows, t, tri) for rows, t, tri in self._hits(pts, d)]
+        if not hits:
+            return out
+        rows, t, tri = (np.concatenate(x) for x in zip(*hits, strict=True))
+        if not len(rows):
+            return out
+        np.minimum.at(out, rows, t)
+        of = shell[tri]
+        faces = np.sign(geom.face_normals(self._sorted[tri]) @ d)
+        # A ray through an edge meets both its faces: one crossing of that shell, hit twice.
+        order = np.lexsort((t, faces, of, rows))
+        rows, t, of, faces = rows[order], t[order], of[order], faces[order]
+        twice = ((rows[1:] == rows[:-1]) & (of[1:] == of[:-1]) & (faces[1:] == faces[:-1])
+                 & (t[1:] - t[:-1] <= self._pad))
+        keep = np.concatenate([[True], ~twice])
+        rows, t, of = rows[keep], t[keep], of[keep]
+        pairs, first, counts = np.unique(rows * len(way) + of, return_index=True, return_counts=True)
+        held = np.zeros(len(pts), dtype=int)  # how often the shells wind round the point
+        odd = counts % 2 == 1
+        np.add.at(held, pairs[odd] // len(way), way[pairs[odd] % len(way)])
+        # Each crossing's change: out of its shell when the ray was in it, else into it.
+        order = np.lexsort((t, of, rows))
+        rows, t, of = rows[order], t[order], of[order]
+        nth = np.arange(len(rows)) - np.repeat(first, counts)
+        was_in = (np.repeat(counts, counts) - nth) % 2 == 1
+        change = np.where(was_in, -1, 1) * way[of]
+        order = np.lexsort((t, rows))
+        rows, t, change = rows[order], t[order], change[order]
+        total = np.cumsum(change)
+        start = np.searchsorted(rows, rows)  # the ray's first crossing
+        after = held[rows] + total - (total[start] - change[start])
+        last = np.ones(len(rows), dtype=bool)  # crossings at one place are one step
+        last[:-1] = (rows[1:] != rows[:-1]) | (t[1:] - t[:-1] > self._pad)
+        ends = np.flatnonzero(last & (after == 0) & (held[rows] != 0))
+        far = np.full(len(pts), np.inf)
+        np.minimum.at(far, rows[ends], t[ends])
+        return np.where(np.isfinite(far), far, out)
+
     def along(self, pts, d) -> np.ndarray:
         """How far each point goes along the unit direction `d` before it meets the surface, inf
-        where it meets nothing: the same answer as `geom.exits` for one direction."""
+        where it meets nothing: the same answer as `geom.exits` for one direction. Where shells of
+        the mesh overlap, a point in their stuff goes on to where it leaves the last of them."""
         pts, d = geom._as_points(pts), np.asarray(d, dtype=float)
         self.last_pairs = 0
+        if self._lapped is not None:
+            return self._out_of_all(pts, d)
         out = np.full(len(pts), np.inf)
-        for rows, t in self._hits(pts, d):
+        for rows, t, _ in self._hits(pts, d):
             np.minimum.at(out, rows, t)
         return out
 
     def inside(self, pts) -> np.ndarray:
         """True where a point is inside the closed mesh: the same answer as `geom.inside`, an odd
-        hit count on at least 2 of 3 rays.
+        hit count on at least 2 of 3 rays (or, where its shells overlap, shells that wind round it).
 
         A point outside the mesh's box is outside. The third ray runs only for the points where the
         first two disagree: when they agree, the third cannot change the majority.
@@ -610,7 +682,7 @@ class Bvh:
         left = np.flatnonzero(least > within)
         p, (a, b, c) = pts[left], self._tris[near.face[cell[left]]].transpose(1, 0, 2)
         tests += len(left)
-        gap = p - geom._closest_on_triangles(p, a, b, c)
+        gap = p - geom.closest_on_triangles(p, a, b, c)
         most = np.sqrt(geom._dot(gap, gap))
         take = SEED_STRIDE
         while True:

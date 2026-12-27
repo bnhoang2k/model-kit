@@ -11,11 +11,9 @@ folder):
   (Schomaker et al. 2007, USDA FS GTR SRS-102, sec 2.3.8.1). The crown is every limb point that
   is not buried (roots), at or above the crown base, and every vertex of every leaf. The
   inventory's rule that leaves out abnormally long one-sided branches is not applied.
-- `crown_base_of_height`: the crown base is the seat height of the lowest leaf-bearing limb (this
-  kit's definition; FIA sec 2.3.2.2: "the lowest live foliage of the obvious live crown"). A
-  limb is a continuation chain, so the trunk chain bears leaves too and its seat is the soil.
-  A limb with no parent has no seat on another limb, so it counts at the height of the lowest
-  leaf it bears. A tree with no leaves has no crown base: that range is not applicable, and the
+- `crown_base_of_height`: the crown base is the height of the lowest live leaf (FIA sec 2.3.2.2:
+  "the lowest live foliage of the obvious live crown"). A limb's seat is not used: a second stem
+  seated at the soil with leaves only high up would read a crown base of 0. A tree with no leaves has no crown base: that range is not applicable, and the
   spread is then measured on its wood.
 - `fork_of_height` is taste-only: no cited numeric definition of a codominant fork exists (Gilman
   2003 gives none). A species file with that range gets a coverage line, no finding.
@@ -69,11 +67,6 @@ SPECIES_FILE, KIT_FILE = "species file", "kit file"
 _FILES = {"rules": ("rules_sha256", SPECIES_FILE), "kit": ("kit_sha256", KIT_FILE)}
 NO_LEAVES = "no leaves, so no crown base"
 FROM_ZERO = "the range starts at 0, and nothing is below it"
-# The plant's spread solve (blades keep their size, so one factor does not reach the target): up
-# to SCALE_STEPS fixed-point steps, stopped once the spread is within SCALE_MATCH of the target.
-# Numerics of the solve, not a tolerance on a tree.
-SCALE_STEPS = 24
-SCALE_MATCH = 1e-9
 
 # What a piece's rules and hashes say about whether it can be judged.
 APPLICABLE, NOT_APPLICABLE, MISSING, STALE = "applicable", "not applicable", "missing", "stale"
@@ -95,15 +88,40 @@ def crown_base(sk: Skeleton) -> float | None:
     return float(sk.node[:, 1].min())
 
 
+# CHOICE: how far inside a polygon of hull points, as a share of the crown's span, a point must lie
+# to be dropped: far over the rounding of the test (about 1e-15) and far under a leaf. It decides
+# only the speed.
+INSIDE_HULL_OF_SPAN = 1e-9
+
+
 def _leaf_vertices(sk: Skeleton) -> np.ndarray:
     if not len(sk.host):
         return np.zeros((0, 3))
     return all_leaf_tris(sk).reshape(-1, 3)
 
 
+def _outer(xy: np.ndarray) -> np.ndarray:
+    """The (N, 2) points left once those well inside the polygon of the 8 furthest points (along
+    the axes and the diagonals) are dropped: none of them is a corner of the hull. A crown has
+    hundreds of thousands of leaf corners and about a thousand of these."""
+    if len(xy) < 3:
+        return xy
+    ways = np.array([[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]])
+    ends = xy[np.argmax(xy @ ways.T, axis=0)]  # counter-clockwise, as the ways are
+    margin = INSIDE_HULL_OF_SPAN * float(np.ptp(xy, axis=0).max())
+    inside = np.full(len(xy), not np.array_equal(xy.min(axis=0), xy.max(axis=0)))
+    for a, b in zip(ends, np.roll(ends, -1, axis=0), strict=True):
+        side = b - a
+        length = float(np.hypot(*side))
+        if length > 0.0:  # one point may be the furthest along two ways
+            inside &= (side[0] * (xy[:, 1] - a[1]) - side[1] * (xy[:, 0] - a[0])
+                       > margin * length)
+    return xy[~inside]
+
+
 def _hull(xy: np.ndarray) -> np.ndarray:
     """The convex hull of (N, 2) points (Andrew's monotone chain), counter-clockwise."""
-    pts = np.unique(xy, axis=0)
+    pts = np.unique(_outer(xy), axis=0)
     if len(pts) < 3:
         return pts
     pts = pts[np.lexsort((pts[:, 1], pts[:, 0]))]
@@ -134,7 +152,11 @@ def crown_wood(sk: Skeleton) -> np.ndarray:
 def widest(xy: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
     """(width, a, b): the widest distance between two of the (N, 2) points and its two ends. Width
     0 for fewer than two distinct points."""
-    hull = _hull(xy)
+    return _widest(_hull(xy))
+
+
+def _widest(hull: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
+    """`widest`, of the corners of a hull."""
     if len(hull) < 2:
         return 0.0, hull[0] if len(hull) else np.zeros(2), np.zeros(2)
     gaps = hull[:, None, :] - hull[None, :, :]
@@ -147,11 +169,12 @@ def spread(sk: Skeleton) -> float:
     """The crown diameter: the mean of the crown's widest plan-view width and its width at right
     angles to it. 0 when the crown is a point."""
     xy = np.concatenate([crown_wood(sk), _leaf_vertices(sk)])[:, [0, 2]]
-    wide, a, b = widest(xy)
+    hull = _hull(xy)
+    wide, a, b = _widest(hull)
     if not wide > 0.0:
         return 0.0
     along = (b - a) / wide
-    across = _hull(xy) @ np.array([-along[1], along[0]])
+    across = hull @ np.array([-along[1], along[0]])
     return 0.5 * (wide + float(across.max() - across.min()))
 
 

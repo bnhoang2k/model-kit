@@ -77,24 +77,30 @@ A scene with no `bake/` folder has no bake: `load_bake` returns None.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import itertools
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from model_kit.core.bake_record import MANIFEST, read_record
+from model_kit.core.bake_record import BOX_OFF, MANIFEST, read_record
 from model_kit.core.errors import ManifestError
 from model_kit.core.exr import read_exr
+from model_kit.core.geom import face_normals
 from model_kit.core.glb import (
+    GlbFile,
     GlbMaterial,
-    GlbNode,
     glb_materials,
     glb_mesh_attributes,
     glb_nodes,
+    glb_parents,
+    glb_skin,
+    node_index,
     read_glb_json,
 )
+from model_kit.core.tolerances import FLOAT32_EPS, NODE_FLOAT32_ULPS
 
 BAKE_DIR = "bake"
 
@@ -151,6 +157,11 @@ class BakeData:
     # noise and error (`hidden_reason` on the pack's materials). None: a record from before the
     # bake did so, whose noise and error count every seen texel of a placement.
     left_out: dict[str, str] | None = None
+    layout: str = ""  # the layout that was baked. "": not recorded
+    live: frozenset[str] = frozenset()  # its placements that move, so the bake leaves them out
+    # placement -> how far its baked parts' boxes stood from the scene's when it was baked, where that
+    # was more than a rounding; None for a record that does not say
+    box_off: Mapping[str, float] | None = None
 
     def has_direct(self, layer: str) -> bool:
         """Whether `layer`'s picture holds its lamps' direct light: every layer of a `full`
@@ -160,6 +171,11 @@ class BakeData:
 
 # The extensions `diffuse_free` reads: a material with any other is judged, never proven free.
 DIFFUSE_FREE_EXTENSIONS = frozenset({"KHR_materials_transmission", "KHR_materials_ior"})
+
+
+def placement_of(node: str) -> str:
+    """The placement a baked part stands in: `<placement>/<part>` names each of them."""
+    return node.rsplit("/", 1)[0]
 
 
 def _has_texture(value: Any) -> bool:
@@ -230,10 +246,10 @@ def counted_hidden(bake: BakeData) -> dict[str, dict[str, str]]:
     left = bake.left_out or {}
     out: dict[str, dict[str, str]] = {}
     for node in sorted(bake.uv):
-        placement = node.rsplit("/", 1)[0]
+        placement = placement_of(node)
         if node in hidden and node not in left:
             out.setdefault(placement, {})[node] = hidden[node]
-    shown = {n.rsplit("/", 1)[0] for n in bake.uv if n not in hidden}
+    shown = {placement_of(n) for n in bake.uv if n not in hidden}
     return {p: parts for p, parts in out.items() if p in shown}
 
 
@@ -273,22 +289,82 @@ def _rotation(q: tuple[float, float, float, float]) -> np.ndarray:
         [s * (x * z - y * w), s * (y * z + x * w), 1 - s * (x * x + y * y)]])
 
 
-def _world(nodes: dict[str, GlbNode], name: str) -> np.ndarray:
-    """The 4x4 world matrix of node `name`: its own scale, rotation and translation, then each
-    parent's."""
-    matrix = np.eye(4)
-    seen: set[str] = set()
-    at: GlbNode | None = nodes[name]
-    while at is not None:
-        if at.name in seen:
-            raise ManifestError(f"node {at.name!r} is its own ancestor")
-        seen.add(at.name)
-        local = np.eye(4)
-        local[:3, :3] = _rotation(at.rotation) * np.asarray(at.scale, dtype=float)
-        local[:3, 3] = at.translation
-        matrix = local @ matrix
-        at = nodes.get(at.parent) if at.parent else None
-    return matrix
+def node_worlds(glb) -> dict[int, np.ndarray]:
+    """The 4x4 world matrix of each node of a .glb, by its index in the file: its own scale, rotation
+    and translation, then each parent's."""
+    nodes, parents = glb_nodes(glb), glb_parents(glb)
+    out: dict[int, np.ndarray] = {}
+    for start in range(len(nodes)):
+        chain: list[int] = []
+        at: int | None = start
+        while at is not None and at not in out:
+            if at in chain:
+                raise ManifestError(f"node {nodes[at].name!r} is its own ancestor")
+            chain.append(at)
+            at = parents[at]
+        for i in reversed(chain):
+            local = np.eye(4)
+            local[:3, :3] = _rotation(nodes[i].rotation) * np.asarray(nodes[i].scale, dtype=float)
+            local[:3, 3] = nodes[i].translation
+            up = parents[i]
+            out[i] = local if up is None else out[up] @ local
+    return out
+
+
+def vertex_worlds(glb, worlds: dict[int, np.ndarray], node: str, attrs: dict) -> np.ndarray:
+    """What puts the vertices of `node`'s mesh in the world, as the file's nodes stand
+    (`worlds`, from `node_worlds`): its world
+    matrix (4, 4), or, for a skinned mesh, one matrix a vertex (V, 4, 4), its joints' by their
+    weights. glTF ignores a skinned mesh's own node."""
+    skin = glb_skin(glb, node)
+    if skin is None:
+        return worlds[node_index(glb, node)]
+    joints, unbind = skin
+    moves = np.stack([worlds[joint] for joint in joints]) @ unbind
+    out = np.zeros((len(attrs["POSITION"]), 4, 4))
+    total = np.zeros(len(out))
+    for k in itertools.count():
+        if f"JOINTS_{k}" not in attrs:
+            break
+        weights = attrs[f"WEIGHTS_{k}"].astype(np.float64)
+        out += np.einsum("vj,vjab->vab", weights, moves[attrs[f"JOINTS_{k}"].astype(np.int64)])
+        total += weights.sum(axis=1)
+    if not (total > 0.0).all():
+        raise ManifestError(f"{glb.path}: node {node!r} is skinned, and a vertex has no weight")
+    return out / total[:, None, None]
+
+
+def in_world(moves: np.ndarray, points: np.ndarray) -> np.ndarray:
+    """`points` (V, 3) moved by `vertex_worlds`' answer."""
+    points = points.astype(np.float64)
+    if moves.ndim == 2:
+        return points @ moves[:3, :3].T + moves[:3, 3]
+    return np.einsum("vab,vb->va", moves[:, :3, :3], points) + moves[:, :3, 3]
+
+
+def box_of(tris: np.ndarray) -> np.ndarray:
+    points = np.asarray(tris, dtype=float).reshape(-1, 3)
+    return np.stack([points.min(axis=0), points.max(axis=0)])
+
+
+def box_rounding(tris: np.ndarray, position) -> float:
+    """How far float32 can move a part placed at `position`: a corner is a sum of the piece's own
+    coordinates, each times a turn, and the position, and the .glb and Blender hold each of them as
+    float32. So it is a few roundings of the largest of them (`NODE_FLOAT32_ULPS`)."""
+    reach = np.abs(box_of(tris)).max(axis=0).sum() + np.abs(position).max()
+    return NODE_FLOAT32_ULPS * FLOAT32_EPS * float(reach)
+
+
+def baked_boxes(glb, parts: Iterable[str]) -> dict[str, np.ndarray]:
+    """The box in the world of each of `parts` of a baked .glb."""
+    worlds = node_worlds(glb)
+    out = {}
+    for node in parts:
+        attrs = glb_mesh_attributes(glb, node)
+        at = in_world(vertex_worlds(glb, worlds, node, attrs), attrs["POSITION"])
+        if len(attrs["indices"]):
+            out[node] = box_of(at[attrs["indices"]])
+    return out
 
 
 def area2(tri: np.ndarray) -> np.ndarray:
@@ -374,16 +450,18 @@ def _read_reflections(folder: Path, record: dict,
             for point, entry in record.get("reflections", {}).items()}
 
 
-def _world_normals(attrs: dict, tri: np.ndarray, matrix: np.ndarray,
+def _world_normals(attrs: dict, tri: np.ndarray, moves: np.ndarray,
                    corners: np.ndarray) -> np.ndarray:
     """Unit vertex normals (n_tris, 3, 3) in the world: the NORMAL attribute through the inverse
-    transpose of the node's world matrix (right under a non-uniform scale), or, with no NORMAL, each
-    triangle's face normal from its world `corners`."""
+    transpose of the matrix that moves it (`vertex_worlds`; right under a non-uniform scale), or,
+    with no NORMAL, each triangle's face normal from its world `corners`."""
     if "NORMAL" in attrs:
-        inv_t = np.linalg.inv(matrix[:3, :3]).T
-        out = attrs["NORMAL"][tri].astype(np.float64) @ inv_t.T
+        back = np.linalg.inv(moves[..., :3, :3])
+        normal = attrs["NORMAL"].astype(np.float64)
+        out = (normal[tri] @ back if back.ndim == 2
+               else np.einsum("va,vab->vb", normal, back)[tri])
     else:
-        face = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+        face = face_normals(corners)
         out = np.repeat(face[:, None, :], 3, axis=1)
     length = np.linalg.norm(out, axis=2, keepdims=True)
     return out / np.where(length == 0.0, 1.0, length)
@@ -410,34 +488,36 @@ def load_bake(scene: Path) -> BakeData | None:
     if not glb.is_file():
         raise ManifestError(f"{folder}: {MANIFEST} names layout {layout!r}, but {glb.name} "
                             "is not there")
+    layout_file = GlbFile(glb)
     files = frozenset(p.name for p in folder.glob("*.exr") if not p.name.startswith("."))
-    nodes = {n.name: n for n in glb_nodes(glb)}
+    names = {n.name for n in glb_nodes(layout_file)}
+    worlds = node_worlds(layout_file)
     uv: dict[str, np.ndarray] = {}
     positions: dict[str, np.ndarray] = {}
     normals: dict[str, np.ndarray] = {}
     stored: dict[str, np.ndarray] = {}
     for node, index in sorted(channel.items()):
-        if node not in nodes:
+        if node not in names:
             raise ManifestError(f"{manifest}: uv_channel names {node!r}, which {glb.name} lacks")
-        attrs = glb_mesh_attributes(glb, node)
+        attrs = glb_mesh_attributes(layout_file, node)
         key = f"TEXCOORD_{index}"
         if key not in attrs:
             raise ManifestError(f"{glb}: node {node!r} has no {key}, as {MANIFEST} records")
         tri = attrs["indices"].reshape(-1, 3)
         uv[node] = attrs[key][tri].astype(np.float64)
-        matrix = _world(nodes, node)
+        moves = vertex_worlds(layout_file, worlds, node, attrs)
         stored[node] = attrs["POSITION"][tri]
-        corners = stored[node].astype(np.float64)
-        positions[node] = corners @ matrix[:3, :3].T + matrix[:3, 3]
-        normals[node] = _world_normals(attrs, tri, matrix, positions[node])
+        positions[node] = in_world(moves, attrs["POSITION"])[tri]
+        normals[node] = _world_normals(attrs, tri, moves, positions[node])
     lights = {light["id"]: light for light in record.get("lights", ())}
     return BakeData(mode=mode, layers=_read_layers(folder, record, files), uv=uv,
                     positions=positions, normals=normals, size=size, unseen=unseen, files=files,
-                    stored=stored, materials=glb_materials(glb),
-                    gltf_materials=gltf_node_materials(read_glb_json(glb)),
+                    stored=stored, materials=glb_materials(layout_file),
+                    gltf_materials=gltf_node_materials(read_glb_json(layout_file)),
                     reflections=_read_reflections(folder, record, files),
                     lights=lights, full_layers=tuple(record.get("full_layers", ())),
-                    left_out=_read_left_out(manifest, record))
+                    left_out=_read_left_out(manifest, record), layout=layout,
+                    live=frozenset(record.get("live", ())), box_off=record.get(BOX_OFF))
 
 
 def _read_left_out(manifest: Path, record: dict) -> dict[str, str] | None:

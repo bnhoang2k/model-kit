@@ -2,9 +2,10 @@
 
 Two rules, over each piece of a kind in `kinds` (assembly). A part with `on` must touch its `on`
 part: the surfaces come within the piece's contact length, or cross. A part with `on: null` must
-rest on the piece's floor, the lowest y of any part, within that same length, or be an anchor: named
-in the piece's `measured.hosts`, a part that stands on
-something outside the piece. A `hosts` name that is no part of the piece raises, and so does an
+rest on the piece's floor within that same length, or be an anchor. The floor is the lowest y of
+the parts that can carry the piece: a cable hangs past the edge of a table and a printed part has
+no thickness, so neither sets it (a cloth does). An anchor is named in the piece's `measured.hosts`, a
+part that stands on something outside the piece. A `hosts` name that is no part of the piece raises, and so does an
 `on` part with no geometry, and so does an `on` cycle (a part on itself, or parts on each
 other), since no chain of touches would then reach the floor.
 
@@ -29,7 +30,7 @@ with no triangles, which has nothing to judge.
 Plants, for each piece of two or more parts, built from the geometry and the manifest only (never
 from the check's own verdict). For each of the three holds, the piece's smallest part held that way
 that a lift can free is lifted in each of six directions in turn, by `CALIBRATION_FAIL` times the
-contact length, away from what holds it. The only part at the lowest y stays the floor when lifted,
+contact length, away from what holds it. The only part at the floor stays the floor when lifted,
 so no lift frees it, and an anchor is never lifted. Where no part can be lifted for a hold, the fault
 goes in the record of a real part: it names a part it does not touch as its `on` part, or as one more
 support, or it loses its hold while it stands clear of the floor. Where no part can carry that fault
@@ -61,9 +62,9 @@ import numpy as np
 
 from model_kit.core import geom
 from model_kit.core.checks import pieces
-from model_kit.core.checks.pieces import PartMesh, PieceView, item_of
+from model_kit.core.checks.pieces import PartMesh, PieceView, Y, item_of, touch_of
 from model_kit.core.errors import ManifestError
-from model_kit.core.geom import nearest_gap
+from model_kit.core.geom import nearest_gap, surface_area
 from model_kit.core.metagate import Finding, Plant, PlantUnit
 from model_kit.core.scene import SceneCtx
 from model_kit.core.tolerances import (
@@ -75,14 +76,6 @@ from model_kit.core.tolerances import (
 NAME = "floaters"
 # Its rules: a part is off its `on` part, off a support it names, over the floor, or has no triangles.
 ON, SUPPORT, FLOOR, EMPTY = "on part", "support", "floor", "empty"
-Y = 1  # the up axis in the piece frame (glTF)
-
-
-def touch_of(view: PieceView) -> float:
-    """The piece's contact length. Only a piece with a `view` reaches here (`contact_pieces`)."""
-    if view.contact is None:
-        raise ValueError(f"{view.key}: no contact length without a view")
-    return view.contact
 
 
 def _check_chains(view: PieceView) -> None:
@@ -128,9 +121,21 @@ def _hosts(view: PieceView) -> frozenset[str]:
     return frozenset(hosts)
 
 
+def _carries(part: PartMesh) -> bool:
+    """Whether the piece can stand on the part: a solid that is no cable. A cable hangs past
+    the edge of what the piece stands on, and a printed part has no thickness."""
+    return part.solid and not part.bends and len(part.tris) > 0
+
+
+def _stands(view: PieceView) -> list[PartMesh]:
+    """The parts whose lowest point is the piece's floor (`_floor`)."""
+    return [p for p in view.parts if _carries(p)] or [p for p in view.parts if len(p.tris)]
+
+
 def _floor(view: PieceView) -> float:
-    """The lowest y of any part; 0 for a piece with no triangles, whose parts are all empty."""
-    return min((float(p.lo[Y]) for p in view.parts if len(p.tris)), default=0.0)
+    """The lowest y of the parts that can carry the piece (`_carries`), or of any part when none
+    can; 0 for a piece with no triangles, whose parts are all empty."""
+    return min((float(p.lo[Y]) for p in _stands(view)), default=0.0)
 
 
 def _gap(part: PartMesh, host: PartMesh, touch: float) -> float:
@@ -209,14 +214,14 @@ LIFTS = (np.array([0.0, 1.0, 0.0]), np.array([1.0, 0.0, 0.0]), np.array([0.0, 0.
 
 def _free_to_lift(view: PieceView, part: PartMesh, hosts: frozenset[str]) -> bool:
     """Whether a lift can float the part: it is no anchor, and it either rests on an `on` part or
-    shares the lowest y with another part. The only part at the floor stays the floor when
-    lifted, so no lift floats it."""
+    leaves the floor where it is. The only part at the floor that sets it stays the floor when
+    lifted, and a cable that hangs below the floor is lifted off nothing."""
     if len(part.tris) == 0 or part.name in hosts:
         return False
     if part.on is not None or part.rests_on:
         return True
-    return any(q is not part and len(q.tris) and float(q.lo[Y]) <= float(part.lo[Y])
-               for q in view.parts)
+    others = [float(q.lo[Y]) for q in _stands(view) if q is not part]
+    return bool(others) and min(others) <= float(part.lo[Y])
 
 
 def _hold(part: PartMesh) -> str:
@@ -351,13 +356,9 @@ def _dummy(ctx: SceneCtx, view: PieceView, rule: str) -> Plant:
         meshes = {host: block(0.0, 0.0, side, side), name: block(0.0, side + gap, side, side)}
         facts = {name: {"on": host}}
     else:
+        lo[Y] = _floor(view)  # not the lowest point of a cable that hangs below it
         meshes, facts = {name: block(0.0, gap, side, side)}, {}
     return Plant(f"dummy: {item}", item, pieces.with_dummy(ctx, view, meshes, facts), rule=rule)
-
-
-def _area(tris: np.ndarray) -> float:
-    return float(0.5 * np.linalg.norm(
-        np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), axis=1).sum())
 
 
 def _contact(part: PartMesh, support: PartMesh, touch: float) -> np.ndarray:
@@ -441,7 +442,7 @@ def _bridge_units(ctx: SceneCtx, view: PieceView) -> list[PlantUnit]:
     # The tilt: lift the part off the support it shares least contact with, about the edge of the
     # support farthest from that one. Areas tie within the float noise along a contact's edge.
     contacts = {s: _contact(part, by_name[s], touch) for s in part.rests_on if s in by_name}
-    areas = {s: _area(t) if len(t) else 0.0 for s, t in contacts.items()}
+    areas = {s: surface_area(t) if len(t) else 0.0 for s, t in contacts.items()}
     target = next(iter(contacts), None)
     for s in contacts:
         a, b = areas[s], areas[target]

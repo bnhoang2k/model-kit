@@ -16,10 +16,12 @@ class FakeUv:
 
     def __init__(self, tools: str = ""):
         self.calls: list[list[str]] = []
+        self.folders: list[Path] = []
         self.tools = tools
 
-    def __call__(self, cmd: list[str]) -> str:
+    def __call__(self, cmd: list[str], folder: Path) -> str:
         self.calls.append(cmd)
+        self.folders.append(folder)
         return self.tools if cmd[:3] == ["uv", "tool", "list"] else ""
 
 
@@ -64,6 +66,33 @@ def test_init_adds_a_dependency_inside_a_python_project(tmp_path, uv):
     init_module.init(tmp_path)
     assert ["uv", "add", SPEC] in uv.calls
     assert not [c for c in uv.calls if c[:2] == ["uv", "tool"]]
+
+
+def test_init_changes_the_project_it_is_given_not_the_current_folder(tmp_path, monkeypatch, capsys):
+    """A stand-in `uv` that writes the folder it runs in: `uv add` changes that folder's project."""
+    game, other, tools = (tmp_path / name for name in ("game", "other", "bin"))
+    for folder in (game, other, tools):
+        folder.mkdir()
+    (game / "pyproject.toml").write_text('[project]\nname = "game"\ndependencies = []\n')
+    fake = tools / "uv"
+    fake.write_text(f'#!/bin/sh\npwd -P > "{tmp_path}/ran_in"\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tools), prepend=":")
+    monkeypatch.chdir(other)
+    assert cli.main(["init", "--dir", str(game)]) == 0
+    assert Path((tmp_path / "ran_in").read_text().strip()) == game.resolve()
+
+
+def test_init_names_the_folder_where_its_printed_command_must_run(tmp_path, uv, monkeypatch, capsys):
+    game = tmp_path / "game"
+    game.mkdir()
+    (game / "pyproject.toml").write_text(BARE.replace("[sheet]", "==0.1.0"))
+    monkeypatch.chdir(tmp_path)
+    init_module.init(game)
+    assert f"run in {game.resolve()}:\n  uv add" in capsys.readouterr().out
+    monkeypatch.chdir(game)
+    init_module.init(game)
+    assert "To use it, run:\n  uv add" in capsys.readouterr().out
 
 
 def test_init_skips_an_install_already_done(tmp_path, uv, capsys):
@@ -172,10 +201,20 @@ def test_guide_says_how_to_iterate_and_where_the_times_go(capsys):
     assert "--timing" in out
 
 
-def test_guide_where_prints_the_bars_kinds_and_reference(capsys):
+def test_the_guides_sheet_command_names_the_bar(capsys):
+    """Without `--bar` the sheet draws the class's default bar, not the bar the piece copied."""
+    assert cli.main(["guide"]) == 0
+    commands = [line for line in capsys.readouterr().out.splitlines()
+                if line.startswith("model-kit sheet ")]
+    assert commands and all(" --bar " in line for line in commands)
+
+
+def test_guide_where_prints_the_bars_kinds_js_and_reference(capsys):
     assert cli.main(["guide", "--where"]) == 0
     lines = dict(line.split(": ", 1) for line in capsys.readouterr().out.splitlines())
-    assert sorted(lines) == ["bars", "kinds", "reference"]
+    assert sorted(lines) == ["bars", "js", "kinds", "reference"]
     assert (Path(lines["bars"]) / "INDEX.md").is_file()
     assert (Path(lines["kinds"]) / "assembly" / "rules.md").is_file()
+    assert (Path(lines["js"]) / "bake-mixer.js").is_file()
+    assert (Path(lines["js"]) / "vendor" / "loaders" / "EXRLoader.js").is_file()
     assert Path(lines["reference"]).name == "REFERENCE.md" and Path(lines["reference"]).is_file()

@@ -12,6 +12,7 @@ import pytest
 from core.test_bake_record import bad_records
 
 from model_kit import compare
+from model_kit.core.manifest.stage import LIGHT_KINDS
 
 pytestmark = pytest.mark.browser
 
@@ -263,6 +264,62 @@ def test_mixer_full_mode_turns_live_light_off_on_still_meshes(page):
     assert indirect["lit"] != indirect["unlit"]
 
 
+COATED = {
+    "a clear coat": "{ clearcoat: 1, clearcoatRoughness: 0.3 }",
+    "a sheen": "{ sheen: 1, sheenRoughness: 0.8, sheenColor: 0xffffff }",
+    "both": "{ clearcoat: 1, clearcoatRoughness: 0.3, sheen: 1, sheenRoughness: 0.8, sheenColor: 0xffffff }",
+}
+
+
+@pytest.mark.parametrize("finish", COATED)
+def test_full_mode_turns_live_light_off_on_a_coat_and_a_sheen(page, finish):
+    """A coat and a sheen gather their direct light in sums of their own. In a `full` bake a live
+    light changes no pixel of such a part, seen head on or from the side (a sheen is close to
+    nothing head on). In an `indirect` bake it does."""
+    got = run_reflect(page, f"""
+      const shade = (mode, from) => {{
+        const part = panel(new THREE.MeshPhysicalMaterial({{ roughness: 0.6, ...{COATED[finish]} }}));
+        const {{ root }} = setup(makeInfo({{ mode }}), [part]);
+        const light = new THREE.DirectionalLight(0xffffff, 3);
+        light.position.set(0.5, 0, 5);
+        root.add(light, light.target);
+        const lit = draw(root, from).all;
+        light.intensity = 0;
+        const unlit = draw(root, from).all;
+        return Math.max(...lit.map((v, i) => Math.abs(v - unlit[i])));
+      }};
+      return [[0, 0, 1], [0.8, 0, 0.6]].map((from) => [shade('full', from), shade('indirect', from)]);""")
+    assert [full for full, _ in got] == [0, 0]
+    assert max(live for _, live in got) > 1e-3
+
+
+def test_a_bake_with_more_layers_than_the_card_reads_is_refused(page):
+    """`maxTextures` layers still sum right; one more would draw a black map and say nothing."""
+    got = page.run_js("""
+      const most = renderer.capabilities.maxTextures;
+      const many = (count) => {
+        const names = Array.from({ length: count }, (_, i) => `l${i}`);
+        const info = makeInfo({ layers: Object.fromEntries(names.map((n) => [n, {}])) });
+        const root = new THREE.Group();
+        root.add(mesh('a/body'));
+        const bake = m.makeBake(info, Object.fromEntries(names.map((n) => [n, pictures.y])), renderer);
+        m.applyBake(root, bake);
+        return m.readTarget(bake, 1)[2] / (0.2 * count * m.UNITS);
+      };
+      const out = { most, sum: many(most) };
+      try { many(most + 1); } catch (e) { out.over = e.message; }
+      return out;""")
+    assert got["sum"] == pytest.approx(1, abs=1e-3)
+    assert f"{got['most'] + 1} layers" in got["over"] and f"reads {got['most']}" in got["over"]
+
+
+def test_a_layer_picture_of_another_size_is_refused(page):
+    got = page.run_js("""
+      try { m.makeBake(makeInfo({ size: 8 }), pictures, renderer); } catch (e) { return e.message; }
+      return 'went on';""")
+    assert 'layer "x" is 4x4, not 8x8' in got
+
+
 def write_exr(path, rows):
     """An uncompressed half-float EXR of `rows` ((h, w, 3) floats, top row first)."""
     height, width, _ = rows.shape
@@ -362,6 +419,12 @@ def test_strength_from_a_three_js_intensity(page):
     assert got["point"] == pytest.approx(8 * np.pi) and got["spot"] == pytest.approx(8 * np.pi)
     assert got["hemisphere"] == pytest.approx(2 / np.pi)
     assert '"area"' in got["area"]
+
+
+def test_the_mixer_knows_every_kind_of_light_a_stage_may_hold(page):
+    """Each kind has a factor from three.js, but for an area light, which has no live stand-in."""
+    assert sorted(page.run_js("return Object.keys(m.STRENGTH_PER_THREE);")) == sorted(
+        set(LIGHT_KINDS) - {"area"})
 
 
 def test_mixer_refuses_a_key_that_is_no_layer(page):
@@ -750,6 +813,20 @@ def test_reflections_in_another_unit_are_refused(page, units):
       return out;""")
     assert "reflection_units" in got["other"] and "radiance" in got["other"], got["other"]
     assert got["radiance"] == "went on"
+
+
+def test_a_file_the_server_lacks_is_named(page, data):
+    good, _ = bad_records()
+    good["layers"]["x"]["picture"] = "gone.exr"
+    (data / "nopicture.json").write_text(json.dumps(good))
+    got = page.run_js("""
+      const said = [];
+      for (const url of ['/data/nopicture.json', '/data/nosuch.json']) {
+        try { await m.loadBake(url, renderer); said.push('went on'); } catch (e) { said.push(e.message); }
+      }
+      return said;""")
+    for name, said in zip(("gone.exr", "nosuch.json"), got, strict=True):
+        assert f"/data/{name}: 404" in said, said
 
 
 def test_every_way_in_refuses_the_records_the_python_reader_refuses(page, data):

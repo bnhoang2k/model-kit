@@ -1,5 +1,6 @@
 """The clip solver on small synthetic chains, and the left/right mirror."""
 
+import math
 import re
 from itertools import pairwise
 
@@ -21,7 +22,7 @@ from model_kit.core.manifest import (
     SitSpec,
     Target,
 )
-from model_kit.core.rig import Pose, RigData, effector, pose_world, reach
+from model_kit.core.rig import AT_REST, Pose, RigData, effector, pose_world, reach
 from model_kit.core.solve import (
     SOLID_STEPS,
     STEPS,
@@ -44,6 +45,7 @@ from model_kit.core.tolerances import (
     SOLVER_REFERENCE_REACH,
     TIP_RETRIES,
     TIP_RETRY_MISS_OF_EFFECTOR,
+    W_AVOID,
     W_SOLID,
 )
 
@@ -315,6 +317,60 @@ def test_avoid_ellipsoid_keeps_the_hand_centre_out():
     k = np.linalg.norm((hand - np.asarray(head.centre)) / np.asarray(head.half))
     assert k > 1.0  # outside the ellipsoid
     assert kept.err > off.err  # the clearance cost some reach
+
+
+@pytest.mark.parametrize("radius", [0.01, 0.04, 0.12])
+def test_an_ellipsoid_and_a_box_at_one_gap_are_as_far(radius):
+    """A sphere and a box whose faces lie the same length from the hand cost the same, whatever
+    their size: `avoid_clearance` is a length."""
+    rig, chain = _planar(), _chain()
+    world = pose_world(rig, {})
+    near = min(world[b][0, 3] for b in chain.bones[1:])  # along x, the first bone to meet a shape
+    gap = 0.01
+    centre = (near - gap - AVOID_ELBOW_OF_EFFECTOR * chain.effector_radius - radius, 0.0, 0.0)
+    costs = []
+    for kind in ("ellipsoid", "box"):
+        shape = Avoid(id="ball", bone="base", kind=kind, centre=centre, half=(radius,) * 3, why="test")
+        term = solve_module._clearance_term(chain, [shape], 0.03, reach(rig, chain))
+        costs.append(term(None, world, effector(rig, {}, chain)))
+    want = W_AVOID * (0.03 - gap)**2 * (SOLVER_REFERENCE_REACH / reach(rig, chain))**2
+    assert costs == pytest.approx([want, want], rel=1e-9)
+
+
+def test_an_ellipsoid_gap_is_below_0_inside_and_finite_at_the_centre():
+    half = np.array([0.03, 0.02, 0.05])
+    gap = solve_module._ellipsoid_gap
+    assert gap(np.zeros(3), half) == -0.02
+    assert gap(np.array([0.0, 0.01, 0.0]), half) == pytest.approx(-0.01)
+    assert gap(np.array([0.03, 0.0, 0.0]), half) == pytest.approx(0.0, abs=1e-15)
+    assert gap(np.array([0.0, 0.05, 0.0]), half) == pytest.approx(0.03)
+
+
+@pytest.mark.parametrize("half", [(0.15, 0.02, 0.15), (0.1, 0.02, 0.05), (0.04, 0.04, 0.04),
+                                  (0.02, 0.02, 0.2)])
+def test_an_ellipsoid_gap_is_the_distance_to_its_nearest_surface_point(half):
+    """Surface points and their outward normals are known, and a step out along the normal is that
+    far from the surface; so is a step in, up to the smallest radius of curvature."""
+    half = np.array(half)
+    way = np.array([[x, y, z] for x in (-1, 0, 0.3, 2) for y in (0, 0.5, -1) for z in (0, 1, -0.2)
+                    if (x, y, z) != (0, 0, 0)], dtype=float)
+    surface = way / np.linalg.norm(way, axis=1)[:, None] * half
+    normal = surface / half**2
+    normal /= np.linalg.norm(normal, axis=1)[:, None]
+    curl = half.min()**2 / half.max()
+    for step in (0.001, 0.03, 0.4, -0.5 * curl, 0.0):
+        got = [solve_module._ellipsoid_gap(p, half) for p in surface + step * normal]
+        assert got == pytest.approx([step] * len(got), abs=1e-12)
+
+
+def test_an_ellipsoid_gap_has_no_jump_across_its_middle():
+    """Near the plane across the smallest axis, the nearest point is above it or below it."""
+    half = np.array([0.15, 0.02, 0.15])
+    gap = solve_module._ellipsoid_gap
+    want = -math.sqrt((0.05 * half[0]**2 / (half[0]**2 - half[1]**2) - 0.05)**2 + half[1]**2
+                      * (1 - (0.05 * half[0] / (half[0]**2 - half[1]**2))**2))
+    for y in (0.0, 1e-20, 1e-12, 1e-9, -1e-9):
+        assert gap(np.array([0.05, y, 0.0]), half) == pytest.approx(want, abs=2e-9)
 
 
 HAND_PLATE = [(0.04, 0.01, 0.0), (-0.04, 0.01, 0.0), (0.04, -0.01, 0.0), (-0.04, -0.01, 0.0)]
@@ -689,17 +745,17 @@ def _target(key: int, chain: str, tool: str | None = None) -> Target:
                   why=None, baked=None, tool=tool)
 
 
-def _clip(targets, loop: bool = False) -> Clip:
+def _clip(targets, loop: bool = False, loop_from: int | None = None) -> Clip:
     return Clip(name="c", frames=(1, 9), fps=24.0, authoring="solved", seat=None, holds=(),
                 targets=tuple(targets), floor_gear=FloorGear({}), props={}, mirror_of=None,
-                loop=loop)
+                loop=loop, loop_from=loop_from)
 
 
-def _run(rig, chains, targets, points, *, loop=False, args=None, base=None, **kw):
+def _run(rig, chains, targets, points, *, loop=False, args=None, base=None, loop_from=None, **kw):
     """`points` maps (key, chain) to the world target; `args` maps the same to a ChainArgs."""
     spec = _spec(chains)
     return solve_clip(
-        rig, spec, _clip(targets, loop), lambda t, pose: np.asarray(points[(t.key, t.chain)]),
+        rig, spec, _clip(targets, loop, loop_from), lambda t, pose: np.asarray(points[(t.key, t.chain)]),
         base=base or (lambda frame: {}), args=lambda t, pose: (args or {}).get((t.key, t.chain), PLAIN),
         solids=kw.get("solids", ()), skin=kw.get("skin"), chunks=kw.get("chunks", ()))
 
@@ -891,6 +947,59 @@ def test_shapes_need_rigid_bone_matrices(make):
         solve_chain(make(), {}, _chain(), REACH_TARGET, args=args, avoid=(shape,))
     # With nothing posed by a bone, a scaled world is fine: the plain reach is unchanged.
     solve_chain(make(), {}, _chain(), REACH_TARGET * 2.0, args=PLAIN)
+
+
+def test_a_solids_offset_may_turn_and_shift_but_not_scale():
+    """The depths are read as world lengths, so a tenth-size box scaled up by its offset would read a
+    tenth of its depth."""
+    index = SurfaceIndex(box((0, 0, 0), (1, 1, 1)))
+    turn = np.array([[0.0, -1, 0, 3], [1, 0, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]])
+    assert Solid(name="s", index=index, margins={}, offset=turn).offset is not None
+    for bad in (np.diag([10.0, 10, 10, 1]), np.diag([1.0, 2, 1, 1])):
+        with pytest.raises(ManifestError, match="scale the mesh instead"):
+            Solid(name="s", index=index, margins={}, offset=bad)
+
+
+# A loop: key 3 and key 9 ask for one point, keys 1 and 6 for others.
+LOOPING = {1: [0.02, 0.19, 0.0], 3: [0.12, 0.05, 0.0], 6: [0.1, 0.12, 0.0], 9: [0.12, 0.05, 0.0]}
+
+
+def test_a_loop_ends_on_the_pose_it_loops_from():
+    points = {(f, "R"): p for f, p in LOOPING.items()}
+    out = _run(_two_arms(), ARM_R, [_target(f, "R") for f in LOOPING], points, loop=True,
+               loop_from=3)
+    ends, begins = (_angles(out[(f, "R")].pose, ARM_R["R"].bones) for f in (9, 3))
+    assert np.array_equal(ends, begins)
+    assert not np.allclose(ends, _angles(out[(1, "R")].pose, ARM_R["R"].bones))
+
+
+def test_a_chains_own_last_key_closes_the_loop_though_another_chain_ends_later():
+    chains = {"R": _arm_chain("R"), "L": _arm_chain("L")}
+    points = {(f, "R"): LOOPING[f] for f in (3, 6, 9)}
+    points |= {(f, "L"): [-x, y, z] for f, (x, y, z) in
+               ((1, LOOPING[1]), (5, LOOPING[6]), (9, LOOPING[3]), (8, LOOPING[1]))}
+    del points[(9, "L")]  # the arms do not share R's first or last key
+    points[(10, "L")] = [-0.1, 0.12, 0.0]
+    out = _run(_two_arms(), chains, [_target(f, c) for f, c in points], points, loop=True)
+    assert np.array_equal(_angles(out[(9, "R")].pose, chains["R"].bones),
+                          _angles(out[(3, "R")].pose, chains["R"].bones))
+
+
+def test_the_tool_tip_keeps_its_nearest_try(monkeypatch):
+    """The tries miss by 0.02, 0.005, 0.009 and 0.007: the second is the one kept."""
+    misses = iter([0.02, 0.005, 0.009, 0.007, 0.0065, 0.006, 0.0062])
+    aim = np.array([0.12, 0.05, 0.0])
+
+    def tried(rig, pose, chain, target, **kw):
+        miss = next(misses)
+        return solve_module.SolveResult(pose={"haR": (np.zeros(3), np.zeros(3))}, err=miss,
+                                        point=aim + [miss, 0.0, 0.0])
+
+    monkeypatch.setattr(solve_module, "solve_chain", tried)
+    monkeypatch.setattr(solve_module.tol, "TIP_RETRIES", 3)
+    args = {(1, "R"): ChainArgs(tool=(0.0, 0.05, 0.0))}
+    out = _run(_two_arms(), ARM_R, [_target(1, "R", "stick")], {(1, "R"): aim}, args=args)
+    assert out[(1, "R")].err == pytest.approx(0.005)
 
 
 def test_keep_last(monkeypatch):
@@ -1095,6 +1204,134 @@ def test_mid_keys_clear_the_sweeps_they_can():
              for fa, fb in pairwise(frames)}
     assert sum(not d for d in dense.values()) >= len(dense) - 1
     assert all(out[(fa, "R")].sweep_to_next > 0.0 for fa, d in dense.items() if d)
+
+
+# --- two arms, one carrying a solid ------------------------------------------------------------
+
+PLATE_HALF = 0.03
+
+
+def _carried_plate(order, right_keys=(1, 9), lands=(0.2, 0.02, 0.0)):
+    """L carries a plate through the place where R holds its hand: at frame 5 only. The two arms are
+    0.4 apart at their shoulders. `order` is the order the chains solve in at a shared key,
+    and `lands` where L is at frame 5."""
+    held = [0.17, 0.02, 0.0]
+    points = {(f, "R"): held for f in right_keys}
+    points |= {(1, "L"): [0.26, 0.12, 0.0], (5, "L"): list(lands), (9, "L"): [0.26, -0.1, 0.0]}
+    return _plate_in_l(points, order)
+
+
+def _plate_in_l(points, order="RL", half: float = PLATE_HALF):
+    """The two arms go through `points`, with a plate in L's hand that R's hand must keep out of."""
+    rig = _two_arms()
+    rig.rest["upL"], rig.rest["loL"], rig.rest["haL"] = (
+        _translate(0.4 - x, 0.0, 0.0) for x in (0.0, BONE, 2 * BONE))
+    chains = {"R": _arm_chain("R"), "L": _arm_chain("L")}
+    plate = Solid(name="plate", index=SurfaceIndex(box((-half,) * 3, (half,) * 3)),
+                  margins={"haR": 0.0}, bone="haL")
+    targets = sorted((_target(f, c) for f, c in points), key=lambda t: (t.key, order.index(t.chain)))
+    out = _run(rig, chains, targets, points, solids=(plate,), skin=_skin(haR=[(0, 0, 0)]))
+    return rig, chains, out
+
+
+def _shown(out, chains, frame: int) -> Pose:
+    """The pose the player shows at a frame: each arm blended between its own two keys."""
+    pose = {}
+    for name, chain in chains.items():
+        keys = _frames(out, name)
+        a, b = max(k for k in keys if k <= frame), min(k for k in keys if k >= frame)
+        t = 0.0 if a == b else (frame - a) / (b - a)
+        pose |= _between(*({bone: out[(k, name)].pose.get(bone, AT_REST) for bone in chain.bones}
+                           for k in (a, b)), t)
+    return pose
+
+
+def _hand_in_plate(rig, pose) -> bool:
+    """Whether R's hand lies in L's plate, by the plate's own box in L's hand."""
+    world = pose_world(rig, pose)
+    p = np.linalg.inv(world["haL"]) @ world["haR"][:, 3]
+    return bool((np.abs(p[:3]) < PLATE_HALF - 1e-6).all())
+
+
+@pytest.mark.parametrize(("order", "right_keys"), [("RL", (1, 9)), ("RL", (1, 5, 9)),
+                                                   ("LR", (1, 5, 9))])
+def test_a_hand_that_meets_what_the_other_arm_carries_is_cleared_or_reported(order, right_keys):
+    """R's keys do not say where L is at frame 5: L's own key there does."""
+    rig, chains, out = _carried_plate(order, right_keys)
+    met = [f for f in range(1, 10) if _hand_in_plate(rig, _shown(out, chains, f))]
+    for frame in met:
+        key = max(k for k in _frames(out) if k <= frame)
+        assert out[(key, "R")].sweep_to_next > 0.0, (met, _frames(out))
+    assert met or len(_frames(out)) > len(right_keys)  # the plate is in the way
+
+
+def test_mid_keys_that_free_the_hand_are_kept_though_they_leave_more_sweeps():
+    """The arms cross. The mid-keys leave two shallow sweeps between whole frames where the straight
+    blend had one, through the plate. The player shows the whole frames: the hand is out at each."""
+    points = {(2, "R"): [0.2319, -0.0825, 0.0], (8, "R"): [0.2242, 0.1259, 0.0],
+              (1, "L"): [0.1992, 0.1115, 0.0], (11, "L"): [0.1789, -0.1261, 0.0]}
+    half = 0.023
+    rig, chains, out = _plate_in_l(points, half=half)
+    for frame in range(2, 9):
+        world = pose_world(rig, _shown(out, chains, frame))
+        hand = np.linalg.inv(world["haL"]) @ world["haR"][:, 3]
+        assert (half - np.abs(hand[:3])).min() < 1e-3, frame
+
+
+def test_a_clip_reports_the_key_that_a_later_arm_lands_on():
+    """R has one key, at frame 5. L's key there, solved after it, puts its plate on R's hand. With
+    no second key there is no blend to read, so only a second look at the key itself finds it."""
+    rig, chains, out = _carried_plate("RL", (5,), lands=(0.17, 0.02, 0.0))
+    assert _hand_in_plate(rig, _shown(out, chains, 5))
+    assert out[(5, "R")].sweep_to_next > 0.005
+
+
+@pytest.mark.parametrize(("turn", "deep"), [(0.0, 0.03), (1.5, 0.0)], ids=["onto it", "clear of it"])
+def test_a_key_that_a_later_arm_moves_into_is_reported(turn, deep):
+    """R was solved with L away. L's own solve then leaves its plate on R's hand, or beside it."""
+    rig = _two_arms()
+    spec = _spec({"R": _arm_chain("R"), "L": _arm_chain("L")})
+    away, at = ({"upL": (np.array([0.0, 0.0, a]), np.zeros(3))} for a in (3.0, turn))
+    plate = Solid(name="plate", index=SurfaceIndex(box((0.4 - PLATE_HALF, -PLATE_HALF, -PLATE_HALF),
+                                                       (0.4 + PLATE_HALF, PLATE_HALF, PLATE_HALF))),
+                  margins={"haR": 0.0}, bone="haL")
+    rest = {b: AT_REST for b in ("upR", "loR", "haR")}
+    results = {(5, "R"): solve_module.SolveResult({**away, **rest}, 0.0, np.zeros(3)),
+               (5, "L"): solve_module.SolveResult({**at, **rest}, 0.0, np.zeros(3))}
+    solve_module._report_moved(rig, solve_module._Track(spec, results), (plate,),
+                               _skin(haR=[(0, 0, 0)]), ())
+    assert results[(5, "R")].sweep_to_next == pytest.approx(deep, abs=1e-9)
+
+
+def test_a_mid_key_that_ends_a_hair_past_a_surface_stays():
+    """The hand slides along a block with no margin, so a mid-key's solve ends at the surface, give or
+    take a hair. That hair is no reason to drop every mid-key and send the hand through the block."""
+    centre, half = np.array([-0.11846651, 0.01207017, 0.0]), np.array([0.04889185, 0.02893209, 0.1])
+    points = {(8, "R"): [-0.16658587, 0.0582654, 0.0], (18, "R"): [0.07421233, -0.01233464, 0.0],
+              (30, "R"): [-0.16521043, -0.08922009, 0.0]}
+    block = Solid(name="block", index=SurfaceIndex(box(tuple(centre - half), tuple(centre + half))),
+                  margins={"haR": 0.0})
+    rig = _two_arms()
+    out = _run(rig, ARM_R, [_target(f, "R") for f, _ in points], points, solids=(block,),
+               skin=_skin(haR=[(0, 0, 0), (-0.01, 0.008, 0), (-0.01, -0.008, 0)]))
+    for fa, fb in pairwise(_frames(out)):
+        for f in range(fa, fb + 1):
+            hand = _posed(rig, _between(out[(fa, "R")].pose, out[(fb, "R")].pose, (f - fa) / (fb - fa)),
+                          "haR")
+            assert (half - np.abs(hand - centre)).min() < 1e-4, f
+
+
+def test_a_nearer_try_that_is_deeper_in_a_solid_is_not_taken():
+    rig, aim = _two_arms(), np.array([0.2, 0.0, 0.0])
+    tries = []
+    for turn in (0.0, 0.5):  # the hand on the aim and in the torso; then clear of it, further away
+        pose = {"upR": (np.array([0.0, 0.0, turn]), np.zeros(3))}
+        point = _posed(rig, pose, "haR")
+        tries.append(solve_module.SolveResult(pose, float(np.linalg.norm(point - aim)), point))
+    skin = _skin(haR=[(0, 0, 0)])
+    best = solve_module._best_try(rig, ARM_R["R"], aim, tries, (_torso(0.2),), skin, ())
+    assert best is tries[1]
+    assert solve_module._best_try(rig, ARM_R["R"], aim, tries, (_torso(1.0),), skin, ()) is tries[0]
 
 
 def test_a_clean_in_between_gets_no_mid_key():

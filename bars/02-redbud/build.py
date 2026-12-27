@@ -24,6 +24,7 @@ from pathlib import Path
 
 import model_kit
 from model_kit.bars_build import BuildFailed, install_bar
+from model_kit.core.errors import ManifestError
 from model_kit.core.grow.buds import grow_buds
 from model_kit.core.grow.rules import KIT_RULES, load_rules
 from model_kit.core.grow.skeleton import save_skeleton
@@ -145,5 +146,5 @@ def build() -> None:
 if __name__ == "__main__":
     try:
         build()
-    except BuildFailed as exc:
+    except (BuildFailed, ManifestError) as exc:
         sys.exit(str(exc))

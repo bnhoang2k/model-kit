@@ -247,6 +247,13 @@ def test_flatten_eases_past_start():
     assert np.array_equal(out[:, [0, 2]], verts[:, [0, 2]])
 
 
+def test_a_flatten_past_the_shape_raises():
+    verts = np.array([[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]])
+    for flat in (Flatten("y", 1.5, 1.6), Flatten("-y", 1.0, 1.1)):
+        with pytest.raises(ManifestError, match="would change nothing"):
+            apply_deforms(verts, (flat,))
+
+
 def test_deforms_apply_in_order():
     a, b = Flatten("y", 0.4, 0.5), Push("x", ((0.0, 1.0), (1.0, 1.0)), "y", 0.0, 1.0, 1.0)
     verts = np.array([[0.0, 0.2, 0.0], [0.0, 1.0, 0.0]])
@@ -348,10 +355,6 @@ def test_read_seat_and_deform_directly():
         "x", 0.0, 1.0)
 
 
-def _drop(raw: dict, *keys: str) -> dict:
-    return {k: v for k, v in raw.items() if k not in keys}
-
-
 def _stations(*rows) -> dict:
     return {"stations": [{"u": u, "half_side": hs, "half_depth": hd} for u, hs, hd in rows]}
 
@@ -401,6 +404,12 @@ REJECTS = [
     ("mirror with a seat", "blob",
      {"mirror_of": "arm_l", "seat": {"on": "t", "at": [0, 0], "sink": 0}}, "form"),
     ("mirror with deforms", "blob", {"mirror_of": "arm_l", "deforms": []}, "form"),
+    ("flatten that ends before it starts", "blob",
+     blob_raw(deforms=[{"kind": "flatten", "axis": "y", "start": 0.5, "end": -0.9}]),
+     "deforms[0].end"),
+    ("flatten that ends before it starts on a minus axis", "blob",
+     blob_raw(deforms=[{"kind": "flatten", "axis": "-y", "start": -0.8, "end": -0.85}]),
+     "deforms[0].end"),
     ("bad deform axis", "blob",
      blob_raw(deforms=[{"kind": "flatten", "axis": "w", "start": 0, "end": 1}]),
      "deforms[0].axis"),

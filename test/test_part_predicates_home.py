@@ -50,18 +50,99 @@ def _vocabulary(node: ast.expr, inside: bool = False) -> bool:
     return False
 
 
+def _held(tree: ast.AST) -> set[str]:
+    """The local names that hold a `.role` or a `.shape`, however they were assigned."""
+    found: set[str] = set()
+
+    def bind(target: ast.expr, value: ast.expr | None) -> None:
+        if isinstance(target, ast.Name) and value is not None and _field(value):
+            found.add(target.id)
+        elif (isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List))
+                and len(target.elts) == len(value.elts)):
+            for t, v in zip(target.elts, value.elts, strict=True):
+                bind(t, v)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                bind(target, node.value)
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)):
+            bind(node.target, node.value)
+    return found
+
+
 def role_or_shape_comparisons_in(source: str) -> list[int]:
     """The line of each comparison of a `.role` or `.shape` attribute with a vocabulary word."""
     found = []
-    for node in ast.walk(ast.parse(source)):
+    tree = ast.parse(source)
+    # `s = part.shape`: a compare of `s` is one of the attribute. An array's shape is held in a
+    # name too, so beside such a name only an upper-case name or a string is a word.
+    held = _held(tree)
+    for node in ast.walk(tree):
         if not isinstance(node, ast.Compare):
             continue
         operands = [node.left, *node.comparators]
-        reads = [o for o in operands if isinstance(o, ast.Attribute) and o.attr in FIELDS]
-        others = [o for o in operands if o not in reads]
-        if reads and any(_vocabulary(o) for o in others):
+        reads = [o for o in operands
+                 if _field(o) or isinstance(o, ast.NamedExpr) and _field(o.value)]
+        names = [o for o in operands if isinstance(o, ast.Name) and o.id in held]
+        others = [o for o in operands if o not in reads and o not in names]
+        if ((reads and any(_vocabulary(o) for o in others))
+                or (names and any(_vocabulary(o, True) for o in others))):
             found.append(node.lineno)
     return found
+
+
+# Modules that read `.role` and compare it with nothing: they carry it into a record, a key or a
+# printed line. In every other module of the checks a read of `.role` fails, however it is used.
+ROLE_CARRIERS = frozenset({"_piece_key.py", "pieces.py", "topology.py", "pattern_blank.py"})
+_TEXT_METHODS = frozenset(m for m in dir(str) if not hasattr(tuple, m))
+
+
+def _field(node: ast.expr) -> bool:
+    return isinstance(node, ast.Attribute) and node.attr in FIELDS
+
+
+def _word(node: ast.expr) -> bool:
+    """A string, or a collection holding one."""
+    return any(isinstance(n, ast.Constant) and isinstance(n.value, str) for n in ast.walk(node))
+
+
+def disguised_reads_in(source: str) -> list[int]:
+    """The line of each read of `.role` or `.shape` that decides on the word without comparing the
+    attribute itself: a `match` on it, a `case` that names it, a string method of it, a lookup by it, `getattr` with its
+    name, or a local name that holds it and is compared with a string. An array has a `.shape` too,
+    so a plain read of `.shape` is no fault. A lookup by an array's shape does fail: nothing in the
+    source tells it from a part's. Key such a table by `np.shape(array)`."""
+    tree = ast.parse(source)
+    held = _held(tree)
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Match):
+            hit = _field(node.subject)
+        elif isinstance(node, ast.MatchClass):
+            hit = not FIELDS.isdisjoint(node.kwd_attrs)
+        elif isinstance(node, ast.Subscript):
+            hit = _field(node.slice)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            hit = (_field(node.func.value) and node.func.attr in _TEXT_METHODS
+                   or node.func.attr == "get" and any(_field(a) for a in node.args[:1]))
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            hit = (node.func.id == "getattr" and len(node.args) > 1
+                   and isinstance(node.args[1], ast.Constant) and node.args[1].value in FIELDS)
+        elif isinstance(node, ast.Compare):
+            sides = [node.left, *node.comparators]
+            hit = (any(isinstance(s, ast.Name) and s.id in held for s in sides)
+                   and any(_word(s) for s in sides))
+        else:
+            continue
+        if hit:
+            found.append(getattr(node, "lineno", 0))
+    return sorted(found)
+
+
+def role_reads_in(source: str) -> list[int]:
+    return [n.lineno for n in ast.walk(ast.parse(source))
+            if isinstance(n, ast.Attribute) and n.attr == "role" and isinstance(n.ctx, ast.Load)]
 
 
 def role_or_shape_comparisons(exempt: frozenset[str] = EXEMPT) -> list[str]:
@@ -70,7 +151,11 @@ def role_or_shape_comparisons(exempt: frozenset[str] = EXEMPT) -> list[str]:
         if path.name in exempt:
             continue
         rel = path.relative_to(REPO)
-        out += [f"{rel}:{line}" for line in role_or_shape_comparisons_in(path.read_text())]
+        source = path.read_text()
+        lines = {*role_or_shape_comparisons_in(source), *disguised_reads_in(source)}
+        if path.name not in ROLE_CARRIERS:
+            lines |= set(role_reads_in(source))
+        out += [f"{rel}:{line}" for line in sorted(lines)]
     return out
 
 
@@ -82,6 +167,7 @@ def test_role_and_shape_are_read_only_through_predicates():
     'if p.role != "decal": pass',
     'x = part.shape == "cable"',
     "ok = part.role in THICKNESS_ROLES",
+    "s = p.shape\ns == CABLE_SHAPE",
     'ok = record.shape in ("cable", "decal")',
     'ok = "eyes" == part.role',
     "ok = part.shape not in EXEMPT_SHAPES",
@@ -90,9 +176,26 @@ def test_role_and_shape_are_read_only_through_predicates():
     'ok = p.role in frozenset({"eyes", "decal"})',
     'ok = p.shape in set(("cable", "decal"))',
     "ok = p.shape in (TUBE, LEAF)",
+    'ok = (shape := p.shape) == "decal"',
 ])
 def test_planted_role_comparison_fails(source):
     assert role_or_shape_comparisons_in(source) != []
+
+
+@pytest.mark.parametrize("source", [
+    'shape = p.shape\nif shape == "decal": pass',
+    'shape: str = p.shape\nif shape == "decal": pass',
+    'name, shape = p.name, p.shape\nif shape == "decal": pass',
+    'if (shape := p.shape) and shape == "decal": pass',
+    'match part:\n    case Part(shape="decal"): pass',
+    'match part.shape:\n    case "cable": pass',
+    "limit = LIMITS.get(part.shape)",
+    "limit = LIMITS[part.shape]",
+    'ok = part.shape.startswith("cab")',
+    'ok = getattr(p, "role") == "decal"',
+])
+def test_a_disguised_read_fails(source):
+    assert disguised_reads_in(source) != []
 
 
 @pytest.mark.parametrize("source", [
@@ -106,7 +209,12 @@ def test_planted_role_comparison_fails(source):
     'item = f"{p.role} {p.shape}"',
 ])
 def test_array_shape_comparison_is_not_matched(source):
-    assert role_or_shape_comparisons_in(source) == []
+    assert role_or_shape_comparisons_in(source) == [] == disguised_reads_in(source)
+
+
+def test_an_arrays_shape_held_in_a_name_is_not_matched():
+    source = "n, k = tris.shape\nshape = tris.shape\nshape == (n, 3)\nshape == want"
+    assert role_or_shape_comparisons_in(source) == [] == disguised_reads_in(source)
 
 
 def test_markings_is_the_only_exempt_module_and_still_reads_raw():

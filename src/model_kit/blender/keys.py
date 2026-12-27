@@ -19,7 +19,8 @@ length; `key_action` sets the new action's range to it. `fps` is the scene rate 
 were read; `key_action` does not change the scene rate and raises when the scene runs at another
 rate, so the caller sets it first. A kept curve with an F-modifier or an
 extrapolation other than CONSTANT raises, because its keys alone would not reproduce it, and
-so does a kept key outside the frame range. Curve groups and mute flags are not stored. Needs
+so does a kept key outside the frame range, or one before a curve's last with ELASTIC or BACK
+interpolation, whose amplitude, period and overshoot are not stored. Curve groups and mute flags are not stored. Needs
 Blender 4.4 or later (action slots).
 """
 
@@ -34,6 +35,7 @@ import bpy
 
 from model_kit.core.errors import ManifestError
 
+UNSTORED = ("ELASTIC", "BACK")  # their amplitude, period and overshoot are in no key row
 PATHS = ("location", "rotation_euler", "scale")
 _POSE_PATH = re.compile(r'pose\.bones\["([^"]+)"\]\.(\w+)')
 
@@ -62,6 +64,20 @@ def _key_row(kp) -> list:
             kp.handle_right_type, float(kp.handle_right[0]), float(kp.handle_right[1])]
 
 
+def _whole_rate(render) -> int | None:
+    """The scene's frames per second, or None when it is no whole number."""
+    rate = render.fps / render.fps_base
+    return int(rate) if rate.is_integer() else None
+
+
+def _check_stored(where: str, frame: float, interpolation: str, last: bool) -> None:
+    """Raise for a key whose shape its row does not hold. A curve's `last` key has no shape: there
+    is no key after it to move to."""
+    if interpolation in UNSTORED and not last:
+        raise ManifestError(f"{where}: the key at frame {_number(frame)} is {interpolation}, whose shape "
+                            "a key row does not hold; bake it to BEZIER keys first")
+
+
 def action_keys(action, bones: Collection[str], *,
                 leave_out: Collection[tuple[str, str]] = ()) -> tuple[dict, list[str]]:
     """The keys of `action`'s OBJECT-slot curves for `bones`, and the curves left out.
@@ -70,8 +86,15 @@ def action_keys(action, bones: Collection[str], *,
     (bone, path) pairs in `leave_out`. The list holds the data path of every other curve:
     other slots, other bones, other paths, and `leave_out`, each path once. A kept curve with
     an F-modifier or an extrapolation other than CONSTANT raises `ManifestError` naming its data
-    path. `frames` is the action's frame range; a kept key outside it raises too.
+    path. `frames` is the action's frame range; a kept key outside it raises too, and so does a key
+    whose interpolation holds more than its row does, or a scene rate that is no whole number.
     """
+    render = bpy.context.scene.render
+    rate = _whole_rate(render)
+    if rate is None:
+        raise ManifestError(f"action {action.name!r}: the scene runs at {render.fps} / "
+                            f"{render.fps_base:g} fps, and a key file holds a whole rate: set "
+                            "fps and fps_base to one first")
     wanted = set(bones)
     skipped = set(leave_out)
     curves, left_out = [], []
@@ -96,6 +119,10 @@ def action_keys(action, bones: Collection[str], *,
                         f"action {action.name!r}: curve {fc.data_path!r} [{fc.array_index}] "
                         f"extrapolates {fc.extrapolation}; keyed back it would hold constant, "
                         f"so set its extrapolation to CONSTANT first")
+                final = len(fc.keyframe_points) - 1
+                for at, kp in enumerate(fc.keyframe_points):
+                    _check_stored(f"action {action.name!r}: curve {fc.data_path!r} [{fc.array_index}]",
+                                  kp.co[0], kp.interpolation, at == final)
                 curves.append({"bone": match[1], "path": match[2], "index": fc.array_index,
                                "keys": [_key_row(kp) for kp in fc.keyframe_points]})
     curves.sort(key=lambda c: (c["bone"], c["path"], c["index"]))
@@ -107,7 +134,7 @@ def action_keys(action, bones: Collection[str], *,
                     f"action {action.name!r}: curve {_bone_path(c['bone'], c['path'])!r} "
                     f"[{c['index']}] has a key at frame {row[0]}, outside the frame range "
                     f"{span}")
-    return ({"frames": span, "fps": int(bpy.context.scene.render.fps), "curves": curves},
+    return ({"frames": span, "fps": rate, "curves": curves},
             left_out)
 
 
@@ -115,7 +142,7 @@ def key_action(armature, name: str, keys: dict):
     """Key `keys` (the dict `action_keys` returns) into a new action called `name`.
 
     The action gets a new OBJECT slot and is assigned to `armature`. It also gets a manual frame
-    range, `keys["frames"]`. The scene rate (with `fps_base` 1.0) must equal `keys["fps"]`: the
+    range, `keys["frames"]`. The scene rate (`fps` over `fps_base`) must equal `keys["fps"]`: the
     keys are in frames, so a scene at another rate would play the clip at the wrong speed. A
     scene at another rate raises `ManifestError` naming both rates, and so does a curve for a
     bone the armature lacks (naming its data path), each before anything is made.
@@ -123,7 +150,7 @@ def key_action(armature, name: str, keys: dict):
     if armature.pose is None:
         raise ManifestError(f"{armature.name!r} has no pose; it is not an armature")
     render = bpy.context.scene.render
-    if render.fps_base != 1.0 or render.fps != keys["fps"]:
+    if _whole_rate(render) != keys["fps"]:
         raise ManifestError(
             f"the scene runs at {render.fps} fps (fps_base {render.fps_base}) but the keys "
             f"are for {keys['fps']} fps; set scene.render.fps to {keys['fps']} and fps_base "
@@ -133,6 +160,10 @@ def key_action(armature, name: str, keys: dict):
             raise ManifestError(
                 f"curve {_bone_path(curve['bone'], curve['path'])!r} [{curve['index']}]: "
                 f"armature {armature.name!r} has no bone {curve['bone']!r}")
+        final = len(curve["keys"]) - 1
+        for at, row in enumerate(curve["keys"]):
+            _check_stored(f"curve {_bone_path(curve['bone'], curve['path'])!r} [{curve['index']}]",
+                          row[0], row[2], at == final)
     action = bpy.data.actions.new(name)
     action.use_frame_range = True
     action.frame_start, action.frame_end = keys["frames"]

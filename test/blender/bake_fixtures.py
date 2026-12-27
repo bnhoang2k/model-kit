@@ -64,11 +64,9 @@ Each folder has the bar's layout: `<name>/scene/` (the scene folder), `<name>/<p
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import math
 import re
-import shutil
 import zlib
 from pathlib import Path
 
@@ -78,10 +76,7 @@ from run_limits import HANG
 from model_kit import bake
 from model_kit.bars_build import install_bar
 from model_kit.blender import runner
-from model_kit.core.bake_data import load_bake
-from model_kit.core.checks.lightmap_density import LightmapDensity
 from model_kit.core.glb import glb_mesh_attributes
-from model_kit.core.scene import load_scene
 
 FIXTURES = Path(__file__).resolve().parent.parent / "core" / "fixtures"
 
@@ -1131,24 +1126,3 @@ def groups(corners: np.ndarray, grid: float) -> int:
             else:
                 owner[k] = i
     return len({find(i) for i in range(len(corners))})
-
-
-def swatch_floor_findings(tmp_path: Path, skip: tuple) -> list[str]:
-    """Bake bar 08 with `skip` set and return the items `lightmap-density` finds. The board stands
-    on the floor, and the floor's loss sits at its contact edge unless the bake cuts away the
-    hidden area under it."""
-    bar = Path(__file__).resolve().parents[2] / "bars" / "08-swatches"
-    copy = tmp_path / "swatches"
-    shutil.copytree(bar, copy, ignore=shutil.ignore_patterns("bake", "bake.partial"))
-    plan = bake.plan_bake(copy / "scene", copy / "stage.json")
-    ctx = load_scene(copy / "scene", bake=False)
-    spec = plan.spec()
-    spec["out"] = str(tmp_path / f"out-{'-'.join(skip) or 'cut'}" / "bake")
-    if skip:
-        spec["skip"] = list(skip)
-    result = runner.run_blender(bake.SCRIPT, [json.dumps(spec)], timeout=HANG)
-    assert result.ok, result.log[-2000:]
-    data = load_bake(tmp_path / f"out-{'-'.join(skip) or 'cut'}")
-    findings = LightmapDensity().run(dataclasses.replace(ctx, bake=data))
-    print(f"skip={skip}: {[f.line() for f in findings]}")
-    return [f.item for f in findings]

@@ -31,7 +31,8 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 from model_kit.blender import bake_cut, runner
-from model_kit.core.checks.seam_jump import F32_EPS, WELD
+from model_kit.core.islands import WELD
+from model_kit.core.tolerances import FLOAT32_EPS
 
 BACK = 5e-4  # CHOICE: half a millimetre, less than any wall of the test's parts (1 mm and more)
 NEAR = 1e-5  # CHOICE: how far from a corner the source polygons are looked for; the derived
@@ -74,9 +75,9 @@ for ob in objs:
         for p in o.data.polygons:
             cs = [o.data.vertices[i].co for i in p.vertices]
             # each corner, and the surface point it lies on, as float32 holds them: within
-            # `F32_EPS / 2 x |x|` of its place per rounding, rounded as a stored corner (once,
+            # `FLOAT32_EPS / 2 x |x|` of its place per rounding, rounded as a stored corner (once,
             # plus up to sqrt(3) more for an object's rotation) and once more in world space
-            hits = [tree.find_nearest(c, tol + F32_EPS * (2.0 + math.sqrt(3.0)) * c.length)
+            hits = [tree.find_nearest(c, tol + FLOAT32_EPS * (2.0 + math.sqrt(3.0)) * c.length)
                     for c in cs]
             if all(h[0] is not None and h[1].dot(p.normal) < 0 for h in hits):
                 area += p.area

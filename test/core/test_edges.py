@@ -205,23 +205,23 @@ def test_band_capped_and_reported_as_sliver():
 def test_draco_step_from_part_box():
     points = np.array([[0.0, 0.0, 0.0], [2.0, 1.0, 0.5], [1.0, 0.5, 0.25]])
     piece = SimpleNamespace(measured={"export": {"position_bits": 10}})
-    step = E.position_step(piece, points, None)
+    step = E.position_step(piece, points)
     assert step.shape == (3,) and step == pytest.approx(2.0 / 2**10)  # the longest side of the box
     wider = E.position_step(SimpleNamespace(measured={"export": {"position_bits": 14}}),
-                            points * 2, None)
+                            points * 2)
     assert wider[0] == pytest.approx(4.0 / 2**14)
 
 
 def test_float32_step_is_the_spacing_at_the_coordinate():
     piece = SimpleNamespace(measured={"export": {"position_bits": None}})
     points = np.array([[1.0, 0.0, 0.0], [1000.0, 1.0, 0.5]])
-    step = E.position_step(piece, points, None)
+    step = E.position_step(piece, points)
     assert step[0] == pytest.approx(np.spacing(np.float32(1.0)))
     assert step[1] == pytest.approx(np.spacing(np.float32(1000.0)))  # the largest of the three
 
 
 def test_an_unknown_precision_gives_no_step():
-    assert E.position_step(SimpleNamespace(measured={}), np.zeros((3, 3)), None) is None
+    assert E.position_step(SimpleNamespace(measured={}), np.zeros((3, 3))) is None
 
 
 def test_closed_rim_has_no_dangling_end():

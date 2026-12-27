@@ -5,7 +5,7 @@ import ast
 from pathlib import Path
 
 CHECKS = Path(__file__).resolve().parents[3] / "src" / "model_kit" / "core" / "checks"
-PRIMITIVES = {"shortest_exit", "Exit", "exits", "overlap_depth"}
+PRIMITIVES = {"shortest_exit", "Exit", "exits"}
 
 
 def used(source: str) -> set[str]:

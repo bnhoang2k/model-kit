@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Collection
 
-from model_kit.core.checks.branching._pairs import CROSSING, classify_gap, limb_pairs, pair_units
+from model_kit.core.checks.branching._pairs import CROSSING, classify_gap, near_pairs, pair_units
 from model_kit.core.checks.branching._pieces import KINDS, Grown, coverage, grown, pairs_named
 from model_kit.core.metagate import Finding, PlantUnit
 from model_kit.core.scene import SceneCtx
@@ -33,8 +33,7 @@ NAME = "crossing-organic"
 
 def _findings(g: Grown, only) -> list[Finding]:
     found = []
-    for i, j, gap, r in limb_pairs(g.skeleton, pairs_named(g, only), reach=0.0,
-                                   opens=SEAT_ZONE_OPENS_OF_RADIUS):
+    for i, j, gap, r in near_pairs(g.skeleton, pairs_named(g, only)):
         if classify_gap(gap, r) == CROSSING:
             found.append(Finding(NAME, g.pair(i, j), f"overlap {-gap:.4f}, over "
                                                      f"{CROSS_OF_RADIUS * r:.4f} (the thinner "

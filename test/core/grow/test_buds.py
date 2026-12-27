@@ -12,10 +12,8 @@ import pytest
 
 from model_kit.core.checks.branching._pairs import limb_pairs
 from model_kit.core.errors import ManifestError
-from model_kit.core.grow import buds
+from model_kit.core.grow import buds, segments
 from model_kit.core.grow.buds import (
-    MESH_V1,
-    MESH_VERSION,
     _bend_to_gsa,
     _blade_angle,
     _flat_weight,
@@ -29,11 +27,18 @@ from model_kit.core.grow.buds import (
     grow_buds,
     years_for_height,
 )
+from model_kit.core.grow.leaf import polygon_area
 from model_kit.core.grow.mesh import all_leaf_tris, grown_parts, leaf_tris
 from model_kit.core.grow.rules import KIT_RULES, RuleReader, load_rules
-from model_kit.core.grow.segments import Limb
+from model_kit.core.grow.segments import Limb, gap_shares
 from model_kit.core.grow.shape import FLAT_EPS, HALF_TURN_DEG, SCALE_MAX, SCALE_MIN
-from model_kit.core.grow.skeleton import arc_lengths, check_skeleton, ring_lows, same_skeleton
+from model_kit.core.grow.skeleton import (
+    MESH_VERSION,
+    arc_lengths,
+    check_skeleton,
+    ring_lows,
+    same_skeleton,
+)
 from model_kit.core.sight import Sight
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -422,7 +427,7 @@ def test_info_keys(buds_rules):
     assert info["rules_sha256"] == buds_rules.sha256
     assert info["kit_sha256"] == buds_rules.kit_sha256
     assert info["fitted"] == {"apical.control": 0.5}
-    assert info["mesh"] == MESH_V1 == "buds-v1"
+    assert info["mesh"] == MESH_VERSION == "buds-v2"
     assert info["counts"]["leaves"] == len(sk.host) > 0
     assert sum(v for k, v in info["counts"].items() if k != "leaves") == len(sk.limb_id)
 
@@ -616,56 +621,41 @@ def test_level_is_the_chain_order(spiral_rules):
     assert sk.level.max() >= 2
 
 
-def test_lite_changes_only_the_tube_sides(buds_rules):
+@pytest.mark.parametrize("thin", [1, 2])
+def test_a_lite_tree_keeps_the_full_trees_leaf_area(thin):
+    """Lite's outline has fewer corners and less area, so its leaves are drawn larger: also where it
+    keeps every leaf."""
+    rules = load(TINY_SPIRAL)
+    row = rules.params["lite.leaf_thin"]
+    rules = dataclasses.replace(rules, params={
+        **rules.params, "lite.leaf_thin": dataclasses.replace(row, value=thin)})
+    full, lite = (skeleton(rules, height_m=1.0, lite=lite) for lite in (False, True))
+
+    def area(sk) -> float:  # the blades alone: a lite leaf has no stalk
+        outline = np.array(rules.params["lite.leaf_outline" if sk.lite else "leaves.outline"].value)
+        return polygon_area(outline) * float(np.sum(sk.length ** 2))
+
+    if thin == 1:
+        assert len(lite.length) == len(full.length)
+    assert area(lite) == pytest.approx(area(full), rel=1e-9)
+
+
+def test_lite_grows_the_same_wood(buds_rules):
     full, lite = skeleton(buds_rules), skeleton(buds_rules, lite=True)
     assert np.array_equal(full.pts, lite.pts) and np.array_equal(full.parent, lite.parent)
-    assert full.sides.tolist() == [12, 9, 7, 5, 4] and lite.sides.tolist() == [8, 6, 5, 3, 3]
     assert lite.lite and lite.info["lite"] is True
 
 
-# ------------------------------------------------------------------------- buds-v2: no tube sides
-
-def without_tube_sides(tmp_path, source):
-    """A copy of a species file without `tubes.sides` and `lite.tube_sides`, or the rows only they
-    cite: the rules of a tree whose tube sides come from the view when it is meshed."""
-    data = json.loads(Path(source).read_text())
-    for key in ("tubes.sides", "lite.tube_sides"):
-        del data["params"][key]
-    data["rows"] = [r for r in data["rows"] if r["id"] not in ("tubes.sides", "lite.tree-line")]
-    path = tmp_path / "v2.rules.json"
-    path.write_text(json.dumps(data))
-    return path
-
-
 @pytest.mark.parametrize("lite", [False, True])
-def test_rules_without_tube_sides_grow_a_buds_v2_skeleton(tmp_path, lite):
-    """The mesh version follows the rules: a file with `tubes.sides` grows a buds-v1 skeleton and
-    keeps its sides (rules files written for that mesh), one without grows buds-v2,
-    which holds no sides because the mesh reads the view."""
-    old = skeleton(load(), lite=lite)
-    assert old.info["mesh"] == MESH_V1 and old.sides.tolist() == ([8, 6, 5, 3, 3] if lite else
-                                                                   [12, 9, 7, 5, 4])
-    new = skeleton(load(without_tube_sides(tmp_path, TINY_BUDS)), lite=lite)
-    assert new.info["mesh"] == MESH_VERSION == "buds-v2"
-    assert new.sides.tolist() == [0, 0, 0, 0, 0]
-    assert np.array_equal(new.pts, old.pts) and np.array_equal(new.parent, old.parent)
+def test_a_grown_skeleton_holds_no_tube_sides(lite):
+    """The mesh reads them from the piece's view."""
+    grown = skeleton(load(), lite=lite)
+    assert grown.info["mesh"] == MESH_VERSION
+    assert grown.sides.tolist() == [0, 0, 0, 0, 0]
 
 
-@pytest.mark.parametrize("path", [TINY_BUDS, TINY_SPIRAL])
-def test_every_param_of_a_buds_v2_rules_file_is_read(tmp_path, path):
-    """Without the tube sides there is no exemption: after a full and a lite grow, every param of
-    the species and the kit has been read."""
-    rules = load(without_tube_sides(tmp_path, path))
-    seen = set()
-    for lite in (False, True):
-        reader = RuleReader(rules)
-        _read(reader, lite)
-        seen |= reader.read
-    assert set(rules.params) - seen == set()
-
-
-def test_a_buds_v2_skeleton_meshes_with_a_sight_and_not_without(tmp_path):
-    sk = skeleton(load(without_tube_sides(tmp_path, TINY_SPIRAL)), height_m=0.5)
+def test_a_grown_skeleton_meshes_with_a_sight_and_not_without():
+    sk = skeleton(load(TINY_SPIRAL), height_m=0.5)
     with pytest.raises(ManifestError, match="sight"):
         grown_parts(sk, None)
     parts = grown_parts(sk, Sight(gap=1e-3, crease_deg=35.0))
@@ -1275,15 +1265,14 @@ def test_lite_keeps_leaf_area(path):
 
 @pytest.mark.parametrize("path", BOTH)
 def test_every_param_is_read(path):
-    """After a full and a lite grow, every species and kit param has been read; the tube sides are
-    the budget params the mesh reads, and they are exempt."""
+    """After a full and a lite grow, every species and kit param has been read."""
     rules = load(path)
     seen = set()
     for lite in (False, True):
         reader = RuleReader(rules)
         _read(reader, lite)
         seen |= reader.read
-    assert set(rules.params) - seen - {"tubes.sides", "lite.tube_sides"} == set()
+    assert set(rules.params) - seen == set()
 
 
 @pytest.mark.parametrize("lite", [False, True])
@@ -1302,5 +1291,27 @@ def test_a_small_tree_has_leaves_and_roots():
         sk = skeleton(load(path), height_m=0.5)
         check_skeleton(sk)
         assert len(sk.host) > 0 and sk.buried.any()
-        parts = grown_parts(sk, None)
+        parts = grown_parts(sk, Sight(gap=1e-3, crease_deg=35.0))
         assert all(np.isfinite(t).all() for t in parts.values())
+
+
+@pytest.mark.parametrize("path", [TINY_BUDS, TINY_SPIRAL], ids=["buds", "spiral"])
+def test_the_stop_short_rule_measures_only_pieces_whose_boxes_meet(path, monkeypatch):
+    """Leaving out the pieces that stand apart changes no byte of the tree, and leaves out most."""
+    def grown():
+        measured = []
+
+        def counted(p1, *rest):
+            measured.append(len(p1))
+            return gap_shares(p1, *rest)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(segments, "gap_shares", counted)
+            return skeleton(load(path)), sum(measured)
+
+    tree, near = grown()
+    monkeypatch.setattr(segments, "_meeting",
+                        lambda a_lo, a_hi, b_lo, b_hi: np.ones((len(a_lo), len(b_lo)), dtype=bool))
+    every_pair, every = grown()
+    assert same_skeleton(tree, every_pair)
+    assert 0 < near < every / 20  # 1 in 24 and 1 in 29 here, and fewer on a larger tree

@@ -1,5 +1,6 @@
 import dataclasses
 import itertools
+import re
 from itertools import pairwise
 from types import SimpleNamespace
 
@@ -1099,9 +1100,9 @@ def test_a_ring_sunk_past_half_the_cloth_fails():
 
 
 def test_measurable_says_before_any_point_is_made_whether_a_pair_passes_the_cap():
-    big = _contact.solid_of(cloth(), capped=False)
-    small = _contact.solid_of(ring(0.2, 0.4, CALIBRATION_PASS), capped=False)
-    over = _contact.solid_of(cloth() + np.array([0.0, CLOTH / 4, 0.0]), capped=False)
+    big = _contact.solid_of(cloth())
+    small = _contact.solid_of(ring(0.2, 0.4, CALIBRATION_PASS))
+    over = _contact.solid_of(cloth() + np.array([0.0, CLOTH / 4, 0.0]))
     assert not big.whole and small.whole
     assert _contact.measurable(big, small) and _contact.measurable(small, big)
     _contact.measure(big, small)  # reads
@@ -1226,3 +1227,39 @@ def test_a_ring_is_planted_into_a_folded_cloth():
     assert unit.item == "kit:Thing cloth x ring_plant"
     assert plants_caught(Crossings(), ctx)
     assert run_gate([Crossings()], ctx, None).status == "passed"
+
+
+# --- a part exported as two closed shells that overlap ----------------------------------------
+
+BAR = box((-0.5, 0.0, -0.1), (0.5, 0.2, 0.1))
+
+
+def lapped(grow=0.0):
+    """The bar as two boxes that share the span x = -0.1 to 0.1, the second `grow` larger all round."""
+    return np.concatenate([box((-0.5, 0.0, -0.1), (0.1, 0.2, 0.1)),
+                           box((-0.1, -grow, -0.1 - grow), (0.5, 0.2 + grow, 0.1 + grow))])
+
+
+def shares(host, guest):
+    """The depth the finding gives, None when there is none."""
+    found = findings(make_ctx({"host": host, "pin": guest}))
+    return float(re.search(r"share ([\d.]+)", found[0].detail)[1]) if found else None
+
+
+@pytest.mark.parametrize("host", [lapped(), lapped(0.001), np.concatenate(
+    [BAR, box((-0.05, 0.05, -0.05), (0.05, 0.15, 0.05))])], ids=["flush", "larger", "nested"])
+def test_a_pin_sunk_where_two_shells_overlap_is_as_deep_as_in_one_box(host):
+    pin = box((-0.02, 0.1, -0.02), (0.02, 0.4, 0.02))  # half through the bar
+    whole = shares(BAR, pin)
+    assert whole == pytest.approx(0.1, abs=1e-3)
+    assert shares(host, pin) == pytest.approx(whole, abs=2e-3)
+
+
+def test_a_block_wholly_in_the_overlap_is_found():
+    assert shares(lapped(), box((-0.04, 0.05, -0.04), (0.04, 0.15, 0.04))) is not None
+
+
+def test_a_pin_in_a_hollow_shares_nothing():
+    """A shell that faces in, within one that faces out, is air."""
+    hollow = np.concatenate([BAR, box((-0.4, 0.05, -0.05), (0.4, 0.15, 0.05))[:, ::-1]])
+    assert shares(hollow, box((-0.04, 0.06, -0.04), (0.04, 0.14, 0.04))) is None

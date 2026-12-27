@@ -12,7 +12,7 @@ import weakref
 import numpy as np
 import pytest
 
-from model_kit.core import gate, lamp_light
+from model_kit.core import gate, islands, lamp_light, memo
 from model_kit.core.bake_data import no_light_map
 from model_kit.core.checks import seam_jump
 from model_kit.core.checks.seam_jump import SeamJump
@@ -95,12 +95,12 @@ def test_normal_noise_is_the_float32_step_over_the_shortest_corner_gap():
     direction and an unbounded noise."""
     tri = np.array([[[0.6, 0.0, 0.0], [0.6002, 0.0, 0.0], [0.6, 0.0002, 0.0]]])
     want = 3 * np.sqrt(3) / 2 * 2.0 ** -23 * 0.6002 / 0.0002
-    assert seam_jump.normal_noise(tri) == pytest.approx([want])
+    assert islands.normal_noise(tri) == pytest.approx([want])
     rhombus = np.array([[[0, 0, 0], [1, 0, 0], [1.5, 0.1, 0], [0.5, 0.1, 0]]], float)
     short_diag = np.hypot(0.5, 0.1)  # shorter than the unit sides
-    assert seam_jump.normal_noise(rhombus) == pytest.approx(
+    assert islands.normal_noise(rhombus) == pytest.approx(
         [4 * np.sqrt(3) / 2 * 2.0 ** -23 * 1.5 / short_diag])
-    assert seam_jump.normal_noise(np.zeros((1, 3, 3))) == [np.inf]
+    assert islands.normal_noise(np.zeros((1, 3, 3))) == [np.inf]
 
 
 def unit(v) -> np.ndarray:
@@ -123,7 +123,7 @@ def test_a_real_crease_beside_a_sliver_is_not_joined():
     n_a, n_b = unit(np.cross(a, side_a)), unit(np.cross(a, side_b))
 
     def exported(n):
-        r = np.round(n, seam_jump.NORMAL_DIGITS)
+        r = np.round(n, islands.NORMAL_DIGITS)
         return r / np.linalg.norm(r)
 
     normals = np.array([np.tile(exported(n_a), (3, 1)), np.tile(exported(n_b), (3, 1))])
@@ -208,15 +208,15 @@ def test_float32_facets_of_one_plane_are_one_surface():
     face = np.cross((tris[:, 1] - tris[:, 0]).astype(np.float64),
                     (tris[:, 2] - tris[:, 0]).astype(np.float64))
     face /= np.linalg.norm(face, axis=1, keepdims=True)
-    exported = np.round(face, seam_jump.NORMAL_DIGITS)
+    exported = np.round(face, islands.NORMAL_DIGITS)
     exported /= np.linalg.norm(exported, axis=1, keepdims=True)
-    noise = seam_jump.normal_noise(tris)
+    noise = islands.normal_noise(tris)
     pairs = [(a, a + 1) for a in range(len(tris) - 1)]
-    assert not all(seam_jump.same_normal(exported[a], exported[b]) for a, b in pairs)
-    assert all(seam_jump.same_normal(exported[a], exported[b], noise[a], noise[b])
+    assert not all(islands.same_normal(exported[a], exported[b]) for a, b in pairs)
+    assert all(islands.same_normal(exported[a], exported[b], noise[a], noise[b])
                for a, b in pairs)
     bent = exported[1] + 1e-2 * u
-    assert not seam_jump.same_normal(exported[0], bent / np.linalg.norm(bent), noise[0], noise[1])
+    assert not islands.same_normal(exported[0], bent / np.linalg.norm(bent), noise[0], noise[1])
 
 
 def test_a_step_under_the_noise_is_quiet():
@@ -342,15 +342,15 @@ def test_normals_one_rounding_apart_are_one_normal():
     true[2] = np.sqrt(1.0 - true[0] ** 2 - true[1] ** 2)
 
     def exported(n):
-        r = np.round(n, seam_jump.NORMAL_DIGITS)
+        r = np.round(n, islands.NORMAL_DIGITS)
         return r / np.linalg.norm(r)
     a = exported(true - 1e-9)
     b = exported(true + 1e-9)
     assert not np.array_equal(a, b)  # the rounding split them
-    assert seam_jump.same_normal(a, b)
+    assert islands.same_normal(a, b)
     across = np.cross(true, [0.0, 0.0, 1.0])
     turned = true + 4e-4 * across / np.linalg.norm(across)
-    assert not seam_jump.same_normal(exported(true), exported(turned / np.linalg.norm(turned)))
+    assert not islands.same_normal(exported(true), exported(turned / np.linalg.norm(turned)))
 
 
 def test_unseen_seam_skipped():
@@ -744,9 +744,9 @@ def test_strip_texels_reads_at_every_landing():
     from model_kit.core import strips
 
     wide = strips.strip_texels()
-    quarter = seam_jump.INSETS[1] - seam_jump.INSETS[0]
-    landings = [(i / seam_jump.LANDINGS, j / seam_jump.LANDINGS)
-                for i in range(seam_jump.LANDINGS) for j in range(seam_jump.LANDINGS)]
+    quarter = islands.INSETS[1] - islands.INSETS[0]
+    landings = [(i / islands.LANDINGS, j / islands.LANDINGS)
+                for i in range(islands.LANDINGS) for j in range(islands.LANDINGS)]
     assert all(_band_reads(wide, gx, gy) for gx, gy in landings)
     assert not all(_band_reads(wide - quarter, gx, gy) for gx, gy in landings)
     assert wide == 3.0
@@ -755,7 +755,7 @@ def test_strip_texels_reads_at_every_landing():
 def test_least_readable_width_is_2_96_texels():
     """The search, replayed through the check's own read points, gives 2.96 texels (the same at
     edges 0.5, 1, 3 and 25 texels long)."""
-    assert seam_jump.least_readable_width() == pytest.approx(2.96)
+    assert islands.least_readable_width() == pytest.approx(2.96)
 
 
 def _near_case(points: int):
@@ -920,10 +920,10 @@ def test_a_flat_seam_under_the_lamp_keeps_todays_smallest_step():
     light, baked = area_lamp(81.0, strength=300.0)
 
     def exported(n):
-        r = np.round(n, seam_jump.NORMAL_DIGITS)
+        r = np.round(n, islands.NORMAL_DIGITS)
         return r / np.linalg.norm(r)
     near = exported(unit(N_A + [1.5e-4, 0.0, 0.0]))
-    assert seam_jump.same_normal(exported(N_A), near)
+    assert islands.same_normal(exported(N_A), near)
     base = lambert(light, baked, N_A) + SKY
     noise_line = seam_jump.SEAM_JUMP_SIGMAS * np.sqrt(
         5 * 2 * (LAMP_NOISE / 2) ** 2 + 2 * LAMP_NOISE ** 2)
@@ -1047,17 +1047,23 @@ def most_by_duality(gain: np.ndarray, cost: np.ndarray, limit: float) -> float:
     return min(dual(lo), dual(hi), dual(0.0))
 
 
-def test_the_knapsack_is_the_linear_programmes_most():
-    """The greedy fill against the dual of the linear programme, on random pieces with some of no
-    cost and some of no gain."""
+def test_the_lamp_bound_is_the_linear_programmes_most():
+    """The check's own bound, its order of pieces included, against the dual of the linear
+    programme, on random pieces: some reach one side only (no cost there), some are dark."""
     rng = np.random.default_rng(3)
     for _ in range(50):
         n = int(rng.integers(1, 400))
-        gain = rng.exponential(1.0, n) * (rng.random(n) > 0.1)
-        cost = rng.exponential(1.0, n) * (rng.random(n) > 0.1)
-        limit = float(rng.uniform(0.0, 1.2) * cost.sum())
-        assert seam_jump._knapsack(gain, cost, limit) == pytest.approx(
-            most_by_duality(gain, cost, limit), rel=1e-9, abs=1e-12)
+        c = rng.random((n, 2)) * (rng.random((n, 2)) > 0.1)
+        light = rng.exponential(1.0, (n, 3)) * (rng.random((n, 3)) > 0.1)
+        bend, threshold = float(rng.uniform(0.0, 1.0)), float(rng.uniform(0.0, 0.1))
+        sides = rng.uniform(0.0, 1.2, (2, 3)) * (light[:, None] * c[:, :, None]).sum(axis=0)
+        got = seam_jump._lamp_bound(seam_jump._Pieces.of(c, light, bend), bend, sides, threshold)
+        gain = [np.maximum(0.0, np.abs(c[:, 0] - c[:, 1]) - bend * c[:, s]) for s in (0, 1)]
+        want = [max(bend * sides[s, ch] + min(
+            most_by_duality(light[:, ch] * gain[s], light[:, ch] * c[:, k],
+                            sides[k, ch] + threshold) for k in (0, 1)) for s in (0, 1))
+            for ch in range(3)]
+        assert got == pytest.approx(want, rel=1e-9, abs=1e-12)
 
 
 def explained(ctx, part: str, lamp) -> float:
@@ -1331,3 +1337,29 @@ def test_an_indirect_bake_leaves_the_part_out_too():
     ctx = pair(vase=GLASS)
     ctx = dataclasses.replace(ctx, bake=dataclasses.replace(ctx.bake, mode="indirect"))
     assert items(ctx) == ["seam tray/body jump"]
+
+
+def test_a_gate_run_reads_each_part_once_and_reads_a_changed_part_again(monkeypatch):
+    """The run, the coverage and the plants read the same seams. A plant that changes one part's
+    arrays must not get the reads of the part as it was."""
+    ctx = beside(bent_strip("strip"), seamed(1, "slab"))
+    read, real = [], seam_jump._read_seams
+    monkeypatch.setattr(seam_jump, "_read_seams",
+                        lambda bake, part: read.append(part) or real(bake, part))
+
+    def said(ctx):
+        return (CHECK.run(ctx), CHECK.coverage(ctx), [u.item for u in CHECK.plants(ctx)])
+
+    alone = said(ctx)
+    assert len(read) > 2  # with no session, every phase reads again
+    read.clear()
+    with memo.session():
+        assert said(ctx) == alone
+        assert sorted(read) == ["slab/body", "strip/body"]
+        for table in ("uv", "positions", "normals"):
+            read.clear()
+            arrays = getattr(ctx.bake, table)
+            bake = dataclasses.replace(ctx.bake, **{table: {
+                **arrays, "slab/body": arrays["slab/body"].copy()}})
+            CHECK.run(dataclasses.replace(ctx, bake=bake))
+            assert read == ["slab/body"]

@@ -18,6 +18,7 @@ and its bind, and the registration.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 
 import bmesh
@@ -27,19 +28,37 @@ from mathutils import Matrix, Quaternion, Vector
 from mathutils.bvhtree import BVHTree
 
 from model_kit.blender.bind import bind_part, make_armature
-from model_kit.blender.build import G3, B, PackBuilder, mesh_obj, object_name
+from model_kit.blender.build import (
+    G3,
+    PART_PROPS,
+    PIECE_RECORDS,
+    B,
+    PackBuilder,
+    mesh_obj,
+    object_name,
+)
 from model_kit.blender.build import piece as piece_root
 from model_kit.core import forms, geom
 from model_kit.core.errors import ManifestError
+from model_kit.core.joined import root_of
 from model_kit.core.manifest import Part, Piece
-from model_kit.core.manifest.forms import BlobForm, DecalForm, MetaForm, RingForm, SeatOn
+from model_kit.core.manifest.forms import (
+    META_FIELD_PEAK,
+    BlobForm,
+    DecalForm,
+    MetaForm,
+    RingForm,
+    SeatOn,
+)
 from model_kit.core.sight import DecalLift, decal_lift
 from model_kit.core.units import Style
 
 # A metaball ball of element radius r has a surface radius of r * this.
-META_SURFACE_PER_RADIUS = 0.575  # measured 0.5748 in Blender
-# The element radius of every ellipsoid; its size triple carries the half-extents.
+META_SURFACE_PER_RADIUS = 0.575  # measured 0.5748 in Blender, at META_THRESHOLD
+META_THRESHOLD = 0.6  # the threshold the share above was measured at
+# The element radius of an ellipsoid, larger where a size would pass META_SIZE_LIMIT; its size triple carries the half-extents.
 META_ELLIPSOID_RADIUS = 0.1  # the chibi build passes r = 0.1 * META_SURFACE_PER_RADIUS
+META_SIZE_LIMIT = 20.0  # Blender cuts an element's size to this without a word (its RNA range)
 # The ray starts this far in front of the host's frontmost vertex.
 SEAT_RAY_MARGIN = 1.0
 # The temporary metaball's name. Metaballs that share a name before the first '.' fuse into one
@@ -104,16 +123,10 @@ def _check_surface(name: str, verts: np.ndarray, faces, closed: bool = True, hos
                             "on winding")
     parent = list(range(n))
 
-    def find(a: int) -> int:
-        while parent[a] != a:
-            parent[a] = parent[parent[a]]
-            a = parent[a]
-        return a
-
     for f in faces:
         for a in f[1:]:
-            parent[find(a)] = find(f[0])
-    used = {find(a) for f in faces for a in f}
+            parent[root_of(parent, a)] = root_of(parent, f[0])
+    used = {root_of(parent, a) for f in faces for a in f}
     if len(used) != 1:
         raise ManifestError(f"part {name!r}: the mesh has {len(used)} separate pieces; "
                             "a part is one mesh")
@@ -178,6 +191,26 @@ def _check_facing(name: str, verts: np.ndarray, faces, host) -> None:
 # --- the metaball --------------------------------------------------------------------------
 
 
+def _size_element(e, el, share: float) -> None:
+    """Give the metaball element `e` the half-extents of `el`."""
+    if el.kind == "ball":
+        e.radius = el.half[0] / share
+        return
+    hx, hy, hz = el.half
+    radius = max(META_ELLIPSOID_RADIUS, max(el.half) / (share * META_SIZE_LIMIT))
+    e.radius = radius
+    scale = share * radius  # not of `e.radius`: Blender gives back a 32-bit number
+    e.size_x, e.size_y, e.size_z = hx / scale, hz / scale, hy / scale  # glTF -> Blender
+
+
+def _surface_per_radius(threshold: float) -> float:
+    """How far a lone element's surface stands from its middle, in its radii. Blender's field is
+    2 (1 - d^2)^3 at d radii from the middle, and the surface is where that is the threshold."""
+    def at(t: float) -> float:
+        return math.sqrt(1.0 - (t / META_FIELD_PEAK) ** (1.0 / 3.0))
+    return META_SURFACE_PER_RADIUS * (at(threshold) / at(META_THRESHOLD))
+
+
 def _meta_mesh(name: str, meta: MetaForm) -> tuple[np.ndarray, list[tuple[int, ...]]]:
     """Polygonise `meta`'s elements, then smooth, then decimate. Returns glTF verts and faces."""
     stale = [o.name for o in bpy.data.objects if o.name.split(".")[0] == _META_TMP]
@@ -186,16 +219,11 @@ def _meta_mesh(name: str, meta: MetaForm) -> tuple[np.ndarray, list[tuple[int, .
                             "earlier build")
     mb = bpy.data.metaballs.new(_META_TMP)
     mb.resolution, mb.threshold = meta.resolution, meta.threshold
+    share = _surface_per_radius(meta.threshold)
     for el in meta.elements:
         e = mb.elements.new(type=el.kind.upper())
         e.co = B(*el.centre)
-        if el.kind == "ball":
-            e.radius = el.half[0] / META_SURFACE_PER_RADIUS
-        else:
-            e.radius = META_ELLIPSOID_RADIUS
-            hx, hy, hz = el.half
-            scale = META_SURFACE_PER_RADIUS * META_ELLIPSOID_RADIUS
-            e.size_x, e.size_y, e.size_z = hx / scale, hz / scale, hy / scale  # glTF -> Blender
+        _size_element(e, el, share)
     ob = bpy.data.objects.new(_META_TMP, mb)
     bpy.context.scene.collection.objects.link(ob)
     made = []
@@ -255,9 +283,7 @@ def _object(part: Part, verts: np.ndarray, faces, mat, parent):
     made = [bm.verts.new(B(*map(float, v))) for v in verts]
     for f in faces:
         bm.faces.new([made[i] for i in f])
-    props = {"listed": part.listed, "group": part.group, "shape": part.shape, "role": part.role}
-    if part.on is not None:
-        props["on"] = part.on
+    props = {key: getattr(part, key) for key in PART_PROPS}  # tag() writes no default
     return mesh_obj(part.name, bm, mat, parent, props=props)
 
 
@@ -303,7 +329,10 @@ def soft_part(part: Part, mat, parent, host=None, lift: DecalLift | None = None)
         verts, faces = _meta_mesh(part.name, body)
     else:
         raise ManifestError(f"part {part.name!r}: unknown form body {type(body).__name__}")
-    verts = forms.apply_deforms(verts, form.deforms)
+    try:
+        verts = forms.apply_deforms(verts, form.deforms)
+    except ManifestError as e:
+        raise ManifestError(f"part {part.name!r}: {e}") from e
     _check_surface(part.name, verts, faces)
     ob = _object(part, verts, faces, mat, parent)
     if form.seat is not None:
@@ -485,8 +514,9 @@ def build_piece(builder: PackBuilder, piece: Piece, mats: Mapping[str, bpy.types
     each part in order: `soft_part` (seated on the part its form's seat names; a decal cast onto
     its `on` part, lifted by the piece's contact length) or `mirror_part`,
     parented to the armature, and bound by `rig.bind[part]`. Last, the piece is registered as a
-    `character` with its rig and every part's form, so the written pack.json holds the authored
-    fields unchanged, the piece's `view` too.
+    `character` with its rig and every part's form, and with every record it holds (`PIECE_RECORDS`), so
+    the written pack.json holds the authored fields unchanged. A part that names materials must be
+    given that one.
 
     A piece with a decal needs `style` (its depth camera): the decal's lift is the piece's
     contact length, and the build raises, naming the piece, the lift and the gap, when that is
@@ -496,7 +526,7 @@ def build_piece(builder: PackBuilder, piece: Piece, mats: Mapping[str, bpy.types
     raises before it makes an object. A piece with no rig, a part with no form or no material,
     or a seat or mirror source that is not built yet raises too.
     """
-    builder.check_registration(name=piece.name, view=piece.view)
+    builder.check_registration(name=piece.name, view=piece.view, outlined=piece.outlined)
     lift = None
     if any(isinstance(p.form.body, DecalForm) for p in piece.parts if p.form is not None):
         if style is None:
@@ -509,6 +539,10 @@ def build_piece(builder: PackBuilder, piece: Piece, mats: Mapping[str, bpy.types
     missing = [p.name for p in piece.parts if p.name not in mats]
     if missing:
         raise ManifestError(f"piece {piece.name!r}: no material for parts {missing}")
+    for p in piece.parts:
+        if p.materials and p.materials != (mats[p.name].name,):
+            raise ManifestError(f"piece {piece.name!r}: part {p.name!r} names materials "
+                                f"{list(p.materials)}, and it is given {mats[p.name].name!r}")
     bare = [p.name for p in piece.parts if p.form is None]
     if bare:
         raise ManifestError(f"piece {piece.name!r}: parts {bare} have no soft form")
@@ -540,5 +574,10 @@ def build_piece(builder: PackBuilder, piece: Piece, mats: Mapping[str, bpy.types
         built[part.name] = ob
     builder.register(root, origin=piece.frame.origin, recipe=piece.recipe, listed=piece.listed,
                      done=piece.done, size_class=piece.size_class, kind="character", rig=rig,
-                     forms={p.name: p.form for p in piece.parts}, view=piece.view)
+                     forms={p.name: p.form for p in piece.parts}, view=piece.view,
+                     outlined=piece.outlined, outlined_why=piece.outlined_why,
+                     cards_of=piece.cards_of)
+    for name in PIECE_RECORDS:
+        for record in getattr(piece, name):
+            builder.add_record(root, name, record)
     return root, armature

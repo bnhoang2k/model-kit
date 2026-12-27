@@ -290,3 +290,80 @@ def test_a_gap_is_followed_past_the_first_polygon_and_no_further_than_it_is_seen
     assert json.loads(out.read_text()) == {
         name: [True, True, True, True, False, False] for name in ("level", "leaning")}
     assert "SEE ring added 1 polygons beside seen ones, 2 more by aimed rays" in result.log
+
+
+# The rule `see` had when it cast each ray through Blender's own scene, one call a ray.
+SCENE_RAYS = """
+import json, sys
+from pathlib import Path
+import bpy
+import numpy as np
+from mathutils import Vector
+from model_kit.blender import runner
+
+source, *specs = runner.script_args()
+code = Path(source).read_text().rstrip()
+ns = {"__name__": "bake_render_under_test", "__file__": source}
+exec(compile(code[: -len("main()")], source, "exec"), ns)
+
+def by_scene_rays(spec, still):
+    objs = {ob.name: ob for obs in still.values() for ob in obs}
+    seen = {name: np.zeros(len(ob.data.polygons), dtype=bool) for name, ob in objs.items()}
+    scene, graph = bpy.context.scene, bpy.context.evaluated_depsgraph_get()
+    for cam in spec["cameras"]:
+        origin, dirs = ns["camera_rays"](cam)
+        for d in dirs:
+            hit, _loc, _nrm, index, ob, _mat = scene.ray_cast(graph, origin, Vector(d))
+            if hit and ob.name in seen:
+                seen[ob.name][index] = True
+    for name, ob in objs.items():
+        for index in np.nonzero(~seen[name])[0]:
+            centre = ob.matrix_world @ ob.data.polygons[int(index)].center
+            for cam in spec["cameras"]:
+                if not ns["in_frustum"](cam, ns["camera_frame"](cam), centre):
+                    continue
+                origin = ns["to_blender"](cam["position"])
+                hit, _loc, _nrm, at, ob_hit, _mat = scene.ray_cast(
+                    graph, origin, (centre - origin).normalized())
+                if hit and ob_hit.name == name and at == index:
+                    seen[name][index] = True
+                    break
+    return seen
+
+for path in specs:
+    spec = json.loads(Path(path).read_text())
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    still = {key: obs for key, obs in ns["place"](spec).items() if key not in spec["live"]}
+    want, got = by_scene_rays(spec, still), ns["see"](spec, still)
+    print("FLAGS " + json.dumps({
+        "same": all(np.array_equal(want[k], got[k]) for k in want) and want.keys() == got.keys(),
+        "seen": int(sum(v.sum() for v in got.values())),
+        "extra": int(sum((got[k] & ~want[k]).sum() for k in want)),
+        "missing": int(sum((want[k] & ~got[k]).sum() for k in want)),
+        "unseen": int(sum((~v).sum() for v in got.values()))}), flush=True)
+runner.done()
+"""
+
+
+def test_the_camera_pass_marks_what_a_ray_through_the_scene_meets(tmp_path):
+    """`see` casts at a tree of the still parts' triangles. On a scene of a slotted wall, one of a
+    block on a slab and one with a live piece in front of the still ones, it marks the polygons
+    that rays through Blender's scene mark, and leaves some unseen. From over the
+    middle of the slab, rays meet the blocks' upright edges exactly: which of an edge's two faces
+    is first is then a rounding, and the scene's answer is kept."""
+    paths = []
+    for name, live in (("slots", []), ("box_on_slab", []), ("mixed", ["ball"])):
+        bar = make_scene(tmp_path, name)
+        stage = write_stage(bar / "stage.json", name, lights=SUN, layers=("sun",),
+                            cameras=CAMERAS[name], texels_per_m=16, live=live)
+        paths.append(tmp_path / f"{name}.json")
+        paths[-1].write_text(json.dumps(bake.plan_bake(bar / "scene", stage).spec()))
+    script = tmp_path / "scene_rays.py"
+    script.write_text(SCENE_RAYS)
+    result = runner.run_blender(script, [str(bake.SCRIPT), *map(str, paths)], timeout=HANG)
+    assert result.ok, result.log[-3000:]
+    rows = [json.loads(line[len("FLAGS "):]) for line in result.log.splitlines()
+            if line.startswith("FLAGS ")]
+    assert len(rows) == 3
+    assert all(row["same"] and row["seen"] for row in rows), rows
+    assert sum(row["unseen"] for row in rows)

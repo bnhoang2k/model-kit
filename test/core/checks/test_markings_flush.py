@@ -17,15 +17,16 @@ from model_kit.core import gate, sight
 from model_kit.core.checks import pieces
 from model_kit.core.checks.markings_flush import MarkingsFlush, _host_of, _marked
 from model_kit.core.checks.pieces import PartMesh
+from model_kit.core.geom import is_closed
 from model_kit.core.manifest import View
 from model_kit.core.metagate import Unmeasured, run_gate
-from model_kit.core.scene import PieceGeom, load_scene, piece_key
+from model_kit.core.scene import PieceGeom, load_scene, piece_key, save_scene
 from model_kit.core.tolerances import EYE_RESOLUTION_ARCMIN
 
 from ..bodies.bar03 import bar03_scene
 from ..bodies.humanoid import humanoid_scene
 from ..shapes import box
-from .piece_scenes import make_ctx, refuses_the_core
+from .piece_scenes import caught, make_ctx, refuses_the_core
 from .sight_scenes import unviewed
 
 CHECK = MarkingsFlush()
@@ -120,6 +121,19 @@ def sheet(y=0.1, half=0.1):
     """An open host: a single upward-facing square, with no inside."""
     a, b, c, d = ((-half, y, -half), (half, y, -half), (half, y, half), (-half, y, half))
     return np.array([[a, c, b], [a, d, c]], dtype=float)
+
+
+@pytest.mark.parametrize("apart", [0.0, 1e-9, 1e-7])
+def test_a_saved_host_with_rounded_seam_copies_is_still_a_closed_host(tmp_path, apart):
+    """Topology welds these corners and calls the host clean, so this check must read it as closed
+    too: as an open sheet it would hide the cap, and no line would say so."""
+    ctx = base_and_cap(0.0)
+    base = ctx.pieces["kit:Thing"].parts["base"]
+    base[0] += [apart, 0.0, 0.0]
+    save_scene(ctx, tmp_path / "scene")
+    loaded = load_scene(tmp_path / "scene")
+    assert is_closed(loaded.pieces["kit:Thing"].parts["base"])
+    assert items(loaded) == [ITEM]
 
 
 def test_a_part_far_behind_an_open_host_is_far_from_it_not_flush():
@@ -234,13 +248,9 @@ def test_the_same_part_in_other_units_gives_the_same_verdict():
 # --- plants -----------------------------------------------------------------------------------
 
 
-def caught(plant) -> bool:
-    return any(f.item == plant.item for f in CHECK.run(plant.ctx, only=plant.scope))
-
-
 def first_caught(unit):
     """The candidate the gate would accept: the first the check catches."""
-    return next((p for p in unit.candidates if caught(p)), None)
+    return next((p for p in unit.candidates if caught(CHECK, p)), None)
 
 
 def test_the_flush_plant_pushes_a_part_in_as_a_rigid_body():
@@ -353,7 +363,7 @@ def test_markings_flush_plants_never_call_the_core(monkeypatch):
     from model_kit.core.checks import markings_flush
 
     ctx = base_and_cap(5 * MM)
-    refuses_the_core(monkeypatch, markings_flush, "_findings", "_is_flush", "standoff")
+    refuses_the_core(monkeypatch, markings_flush, "_findings", "_is_flush")
     monkeypatch.setattr(markings_flush.MarkingsFlush, "run", lambda *a, **k: 1 / 0)
     assert [u.item for u in MarkingsFlush().plants(ctx)] == [ITEM]
 

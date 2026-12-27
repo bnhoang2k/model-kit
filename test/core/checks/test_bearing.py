@@ -10,7 +10,7 @@ import pytest
 
 from model_kit.core import cloth, gate, geom
 from model_kit.core.allow import Allowlist
-from model_kit.core.checks import bearing, pieces
+from model_kit.core.checks import _faces, bearing, pieces
 from model_kit.core.checks.bearing import Bearing, depth_in, hull_2d
 from model_kit.core.checks.crossings import Crossings
 from model_kit.core.checks.detail import Detail
@@ -64,6 +64,7 @@ from .piece_scenes import (
     plants_caught,
     refuses_the_core,
     tried_and_caught,
+    with_parts,
 )
 from .sight_scenes import unviewed, viewed
 from .support_scenes import (
@@ -2103,9 +2104,9 @@ def test_a_face_is_read_by_the_piece_and_by_the_run():
     turn = 2.0 * np.pi * np.arange(401) / 400
     disc = [[(0, 0, 0), (np.cos(a), np.sin(a), 0), (np.cos(b), np.sin(b), 0)]
             for a, b in itertools.pairwise(turn)]
-    assert bearing.has_face(patch(square, line), noise)
-    assert bearing.has_face(patch(*disc), noise)
-    assert not bearing.has_face(patch(line, line), noise)
+    assert _faces.has_face(patch(square, line), noise)
+    assert _faces.has_face(patch(*disc), noise)
+    assert not _faces.has_face(patch(line, line), noise)
 
 
 def _sign_past_its_beams():
@@ -2266,3 +2267,33 @@ def test_the_overlap_of_many_faces_is_the_same_by_either_route(monkeypatch):
     assert asked and len(dense[0]) > 256
     for one, other in zip(dense, searched, strict=True):
         np.testing.assert_array_equal(one, other)
+
+
+# --- a fastener in an open host -----------------------------------------------------------------
+
+
+def opened(ctx, row=2):
+    """The scene with one triangle of the post's underside gone."""
+    post = ctx.pieces["kit:Thing"].parts["post"]
+    assert np.ptp(post[row][:, 1]) == 0.0 and post[row][0, 1] == 0.0
+    return with_parts(ctx, post=np.delete(post, row, axis=0))
+
+
+def test_a_bolt_in_an_open_post_is_unmeasured_and_not_a_loose_bolt():
+    sound = bolted_post(0.02)
+    assert findings(sound) == []
+    ctx = opened(sound)
+    assert findings(ctx) == []
+    (line,) = [x for x in Bearing().coverage(ctx) if "whether bolt lies in it" in x]
+    assert isinstance(line, Unmeasured) and "post is an open mesh" in line
+    assert run_gate([Bearing()], ctx, None).status == "partial"  # and no BlindCheck: the dummy is caught
+
+
+def test_a_bored_open_post_that_rings_the_bolt_still_holds_it():
+    # a hole down from the top, and a triangle gone from the outer wall
+    bored = (cap(0.05, 0.0055, -0.4, -0.34, 0.0) * [1.0, -1.0, 1.0])[:, ::-1]
+    ctx = with_parts(bolted_post(0.05), post=bored)
+    assert findings(ctx) == []
+    open_post = with_parts(ctx, post=bored[1:])
+    assert findings(open_post) == []
+    assert not [x for x in Bearing().coverage(open_post) if "bolt lies in it" in x]

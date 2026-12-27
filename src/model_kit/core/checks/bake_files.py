@@ -2,7 +2,7 @@
 
 A bake (`core.bake_data`) is a record, `bake.json`, and the files it describes. Each layer in the
 record names its picture, and each reflection point in the record names one picture per layer
-(`reflect-<point>-<layer>.exr`). Nine rules, each with items of its own:
+(`reflect-<point>-<layer>.exr`). Eleven rules, each with items of its own:
 
 - **missing** `bake <layer> missing`. The record lists the layer's picture, and the folder does
   not hold it. A reader that opens the picture finds nothing.
@@ -35,6 +35,24 @@ record names its picture, and each reflection point in the record names one pict
 - **error** `bake <layer> error <placement> missing`. The same for the layer's `error`, which the
   density check compares with the noise: with none, or none finite, it would judge nothing.
 
+- **placement** `bake placement <id> missing`. The layout that was baked holds the placement, the record
+  does not list it as `live` (a placement that moves is left out by design), and the baked .glb has
+  no part of it: the layout changed after the bake, or the bake lost it. Every other check of the bake
+  reads what the .glb holds, so none of them sees it. A record whose layout the scene does not hold
+  has the item `bake layout <name> missing`.
+
+- **stale** `bake part <placement>/<part> stale`. The scene as it is now does not put the part where
+  the bake lit it: the box round its baked triangles and the box round the piece's triangles, placed
+  by the layout that was baked, differ by more than float32 rounding (`box_rounding`) and what the
+  bake recorded they already differed by then (`box_off`: a compressed .glb, or a pack built far from
+  the origin), or the piece has no such part, or it has one the baked .glb lacks. The layout or the piece changed after the
+  bake, so the page shows the light and the contact shadows of the old place.
+  A record with no `box_off` was made before it was written: a part that stands off is then said to be
+  not compared (`Unmeasured`), not stale. A part no camera sees
+  carries no light map and is not compared, nor is a placement listed as `live`. A change that keeps
+  the box is not seen here: a half turn of a piece where it stands, or a move of a corner inside the
+  box. Nor is a change of a material or of a light (`model-kit bake --compare` compares the lights).
+
 - **left out** `bake left_out <part>`. The record's `left_out` names a part whose texels the bake
   left out of its placement's `noise` and `error`, because no pixel of it shows its light map. The
   seam and density checks trust that list: a part named there wrongly loses its density reading
@@ -52,7 +70,8 @@ first seen placement taken out, and the first seen part (sorted) that shows its 
 not already left out named in `left_out`. When the record has reflections, three more: the first listed
 reflection picture taken out of `files`, a `reflect-*.exr` no point lists put into `files`, and the
 first loaded reflection picture cut one pixel short on each side. A picture's first pixel made not
-a number, and the first seen placement's error entry taken out, are two more. A rule with nothing in the record
+a number, and the first seen placement's error entry taken out, are two more. When the scene holds
+the baked layout, the first baked part's placement (sorted) is moved by the size of that part. A rule with nothing in the record
 to plant on (no reflections, no loaded picture, no seen placement,
 no part that shows its light map) is not applicable, and a line
 says why.
@@ -67,21 +86,30 @@ from collections.abc import Collection
 import numpy as np
 
 from model_kit.core import memo
-from model_kit.core.bake_data import BakeData, any_texel, no_light_map
+from model_kit.core.bake_data import (
+    BakeData,
+    any_texel,
+    box_of,
+    box_rounding,
+    no_light_map,
+    placement_of,
+)
 from model_kit.core.checks.entries import unit
-from model_kit.core.metagate import Finding, PlantUnit
-from model_kit.core.scene import SceneCtx
+from model_kit.core.checks.pieces import free_name
+from model_kit.core.metagate import Finding, PlantUnit, Unmeasured
+from model_kit.core.scene import SceneCtx, piece_key
 
 NAME = "bake-files"
 MISSING, EXTRA, SIZE = "missing", "extra", "size"
 NOT_FINITE, NOISE, ERROR, LEFT_OUT = "not finite", "noise", "error", "left out"
+PLACEMENT, STALE = "placement", "stale"
 REFLECTION_MISSING, REFLECTION_SIZE = "reflection missing", "reflection size"
 PRINCIPLE = ("A record and the files it describes must agree, or a reader trusts a picture "
              "that is not the one the record names.")
 SOURCE = ("The files are what `model-kit bake` writes (a design of this kit). Pictures: "
           "https://openexr.com/en/latest/OpenEXRFileLayout.html. Parts left out: a diffuse share "
           "of 0 by glTF 2.0 Appendix B.3.5 and KHR_materials_transmission "
-          "(core/bake_data.py, diffuse_free).")
+          "(core/bake_data.py, diffuse_free). Rounding of a placed part: IEEE 754 single precision.")
 PLANTED_REASON = "Planted metal 1"  # the reason the left-out plant records for a matt part
 STRAY = "unlisted.exr"  # the name the extra-picture plant uses, when no real file has it
 STRAY_REFLECTION = "reflect-unlisted-unlisted.exr"  # the same, for a reflection picture
@@ -140,7 +168,7 @@ def _seen(bake: BakeData) -> list[str]:
     (`_seen_parts`) that the record does not name in `left_out`. A placement whose every seen part
     is left out is measured over no texel, so it gets no entry."""
     left = bake.left_out or {}
-    return sorted({part.rsplit("/", 1)[0] for part in _seen_parts(bake) if part not in left})
+    return sorted({placement_of(part) for part in _seen_parts(bake) if part not in left})
 
 
 def _unrecorded(bake: BakeData, what: str) -> list[tuple[str, str]]:
@@ -182,6 +210,123 @@ def _wrongly_left_out(bake: BakeData) -> list[tuple[str, str]]:
                    "of exactly 0, so it shows its light map")
             out.append((part, why))
     return out
+
+
+def _unbaked(ctx: SceneCtx) -> list[str]:
+    """The placements of the baked layout that neither move nor have a part in the baked .glb."""
+    layout = ctx.layouts.get(ctx.bake.layout)
+    held = {placement_of(node) for node in (*ctx.bake.materials, *ctx.bake.uv)}
+    return [] if layout is None else sorted(set(layout.placements) - ctx.bake.live - held)
+
+
+def _placed_box(tris: np.ndarray, place) -> np.ndarray:
+    """The box round `tris` where `place` puts them, worked out once a gate run (`core.memo`)."""
+    return memo.cached("bake-files-placed", (id(tris), place.position, place.quaternion),
+                       lambda: box_of(place.placement().to_world(tris)), hold=(tris,))
+
+
+def _stale(ctx: SceneCtx) -> list[tuple[str, str]]:
+    """(part, what changed) for each part of a still placement of the baked layout that the scene
+    does not hold where the bake lit it. A part whose place cannot be judged is `_unjudged`'s."""
+    return _changed(ctx) + ([] if ctx.bake.box_off is None else _moved(ctx))
+
+
+def _unjudged(ctx: SceneCtx) -> list[str]:
+    """The parts that stand elsewhere than the bake lit them, by a record that does not say how far
+    they stood off when it was made (`box_off`): the scene may have changed since, or the .glb may
+    have held them there then."""
+    return [] if ctx.bake.box_off is not None else [part for part, _ in _moved(ctx)]
+
+
+def _moved(ctx: SceneCtx) -> list[tuple[str, str]]:
+    """(part, how far) for each part that stands off its baked place by more than a rounding and
+    what the record gives (`box_off`)."""
+    bake, layout = ctx.bake, ctx.layouts.get(ctx.bake.layout)
+    known = bake.box_off or {}
+    out = []
+    for node in sorted(bake.positions):
+        pid = placement_of(node)
+        part = node[len(pid) + 1:]
+        place = None if layout is None else layout.placements.get(pid)
+        if place is None or pid in bake.live or not len(bake.positions[node]):
+            continue
+        now = ctx.pieces[piece_key(place.pack, place.piece)].stored()  # as the bake read it
+        if part not in now:
+            continue
+        baked = memo.cached("bake-files-baked", id(bake.positions[node]),
+                            lambda node=node: box_of(bake.positions[node]),
+                            hold=(bake.positions[node],))
+        off = float(np.abs(_placed_box(now[part], place) - baked).max())
+        if off > box_rounding(now[part], place.position) + known.get(pid, 0.0):
+            out.append((node, f"its box now stands {off:.3g} off the place it was baked at"))
+    return out
+
+
+def _changed(ctx: SceneCtx) -> list[tuple[str, str]]:
+    """(part, what changed) for each part that only the bake or only the scene has."""
+    bake, layout = ctx.bake, ctx.layouts.get(ctx.bake.layout)
+    if layout is None:
+        return []
+    lit: dict[str, list[str]] = {}
+    for node in sorted({*bake.materials, *bake.positions}):
+        lit.setdefault(placement_of(node), []).append(node[len(placement_of(node)) + 1:])
+    out = []
+    for pid, parts in lit.items():
+        place = layout.placements.get(pid)
+        if pid in bake.live:
+            continue
+        if place is None:
+            out += [(f"{pid}/{part}", f"layout {layout.name!r} no longer places {pid!r}")
+                    for part in parts]
+            continue
+        now = ctx.pieces[piece_key(place.pack, place.piece)].stored()  # as the bake read it
+        out += [(f"{pid}/{part}", f"piece {place.piece!r} has no such part") for part in parts
+                if part not in now]
+        out += [(f"{pid}/{part}", f"piece {place.piece!r} has this part and the baked .glb lacks it")
+                for part in sorted(now) if part not in parts]
+    return out
+
+
+def _stale_plant(ctx: SceneCtx) -> PlantUnit:
+    """The first baked part (sorted) whose placement the layout still holds, that placement moved by
+    the part's own size: far more than rounding, and no more than the piece. With a record that
+    judges no move (`_unjudged`), that placement taken out of the layout."""
+    bake, layout = ctx.bake, ctx.layouts.get(ctx.bake.layout)
+    for node in sorted(bake.positions):
+        pid = placement_of(node)
+        if layout is None or pid not in layout.placements or not len(bake.positions[node]):
+            continue
+        place = layout.placements[pid]
+        if bake.box_off is None:
+            fewer = dataclasses.replace(layout, placements={
+                k: v for k, v in layout.placements.items() if k != pid})
+            return unit(f"bake part {node} stale", [
+                ("its placement was taken out after the bake",
+                 dataclasses.replace(ctx, layouts={**ctx.layouts, layout.name: fewer}))], rule=STALE)
+        size = float(np.ptp(box_of(bake.positions[node]), axis=0).max())
+        x, y, z = place.position
+        moved = dataclasses.replace(layout, placements={
+            **layout.placements, pid: dataclasses.replace(place, position=(x + size, y, z))})
+        return unit(f"bake part {node} stale", [
+            ("its placement moved after the bake",
+             dataclasses.replace(ctx, layouts={**ctx.layouts, layout.name: moved}))], rule=STALE)
+    return PlantUnit("bake stale", (), rules=(STALE,), not_applicable=(
+        "the scene holds no baked layout that places a baked part"))
+
+
+def _placement_plant(ctx: SceneCtx) -> PlantUnit:
+    """A copy of the baked layout's first placement under a new id, added after the bake."""
+    layout = ctx.layouts.get(ctx.bake.layout)
+    if layout is None or not layout.placements:
+        return PlantUnit("bake placement", (), rules=(PLACEMENT,), not_applicable=(
+            "the scene holds no baked layout with a placement to copy"))
+    first = next(iter(layout.placements.values()))
+    id = free_name({*layout.placements, *ctx.bake.live}, first.id)
+    more = dataclasses.replace(layout, placements={
+        **layout.placements, id: dataclasses.replace(first, id=id)})
+    return unit(f"bake placement {id} missing", [
+        ("the layout has one placement more than the bake",
+         dataclasses.replace(ctx, layouts={**ctx.layouts, layout.name: more}))], rule=PLACEMENT)
 
 
 def _left_out_plant(ctx: SceneCtx) -> PlantUnit:
@@ -238,7 +383,7 @@ class BakeFiles:
     kinds: frozenset[str] = frozenset()  # a scene check: it measures no piece's recipe
     reads = "bake"
     rules = (MISSING, EXTRA, SIZE, REFLECTION_MISSING, REFLECTION_SIZE, NOT_FINITE, NOISE, ERROR,
-             LEFT_OUT)
+             LEFT_OUT, PLACEMENT, STALE)
     principle = PRINCIPLE
     source = SOURCE
 
@@ -322,7 +467,7 @@ class BakeFiles:
                 (f"its {what} entry is not recorded",
                  dataclasses.replace(ctx, bake=dataclasses.replace(bake, layers=layers)))],
                 rule=rule))
-        units.append(_left_out_plant(ctx))
+        units += [_placement_plant(ctx), _stale_plant(ctx), _left_out_plant(ctx)]
         return units
 
     def run(self, ctx: SceneCtx, only: Collection[str] | None = None,
@@ -362,10 +507,30 @@ class BakeFiles:
                 for what, rule in (("noise", NOISE), ("error", ERROR)) for layer, p in _unrecorded(bake, what)]
         out += [Finding(NAME, f"bake left_out {part}",
                         f"bake.json's left_out names {part!r} ({bake.left_out[part]}), but "
-                        f"{wrong}: the bake measured placement {part.rsplit('/', 1)[0]!r}'s noise "
+                        f"{wrong}: the bake measured placement {placement_of(part)!r}'s noise "
                         "and error without its texels, so a fault there is not measured", LEFT_OUT)
                 for part, wrong in _wrongly_left_out(bake)]
+        out += [Finding(NAME, f"bake placement {id} missing",
+                        f"layout {bake.layout!r} places {id!r}, and the baked .glb holds no part of it "
+                        "and bake.json does not list it as live: bake again", PLACEMENT)
+                for id in _unbaked(ctx)]
+        out += [Finding(NAME, f"bake part {part} stale",
+                        f"{why}: the scene changed after the bake, so the light map holds the old "
+                        "place's light; bake again", STALE)
+                for part, why in _stale(ctx)]
+        if bake.layout and bake.layout not in ctx.layouts:
+            out.append(Finding(NAME, f"bake layout {bake.layout} missing",
+                               f"bake.json names layout {bake.layout!r}; the scene holds "
+                               f"{sorted(ctx.layouts)}", PLACEMENT))
         return [f for f in out if only is None or f.item in only]
 
     def coverage(self, ctx: SceneCtx) -> list[str]:
-        return []
+        if ctx.bake is None:
+            return []
+        placements: dict[str, list[str]] = {}
+        for part in _unjudged(ctx):
+            placements.setdefault(placement_of(part), []).append(part)
+        return [Unmeasured(
+            f"{NAME}: placement {pid} not compared: {len(parts)} of its parts, {parts[0]} the first, "
+            "stand off the place they were baked at, and bake.json has no box_off, so they may have "
+            "stood so then: bake again to know") for pid, parts in sorted(placements.items())]

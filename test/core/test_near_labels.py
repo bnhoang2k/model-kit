@@ -77,7 +77,7 @@ def test_the_parts_of_a_real_redbud_at_the_weld_and_around_it():
     every = np.concatenate([t.reshape(-1, 3) for t in parts.values()])
     size = float(np.linalg.norm(every.max(axis=0) - every.min(axis=0)))
     merged = 0
-    for name, tris in parts.items():
+    for tris in parts.values():
         pts = distinct(tris.reshape(-1, 3))
         for factor in (0.01, 1.0, 30.0):
             seed = same(pts, WELD_OF_PIECE_SIZE * size * factor)
@@ -114,16 +114,15 @@ def test_edge_cases():
 
 
 def test_no_points_still_raise():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="no points"):
         _near_labels(np.zeros((0, 3)), 0.1)
 
 
-def test_cells_too_many_to_rank_use_the_row_form(monkeypatch):
-    rng = np.random.default_rng(1)
-    pts = distinct(rng.integers(-4, 5, (200, 3)) * 0.01)
-    keys = []
-    monkeypatch.setattr(geom, "_near_labels_by_rows",
-                        lambda p, t: keys.append(1) or by_rows(p, t))
+@pytest.mark.parametrize("seed", range(20))
+def test_cells_too_many_for_one_key_give_the_same_seeds(monkeypatch, seed):
+    """Past the limit the (x, y) pair is ranked first. The keys step to the same neighbours."""
+    rng = np.random.default_rng(seed)
+    pts = distinct(rng.integers(-4, 5, (200, 3)) * 0.01 + rng.integers(0, 2, (200, 1)) * 0.004)
     monkeypatch.setattr(geom, "_RANK_KEY_LIMIT", 1.0)
-    assert np.array_equal(_near_labels(pts, 0.01), by_rows(pts, 0.01))
-    assert keys == [1]
+    seeds = same(pts, 0.01)
+    assert (seeds != np.arange(len(pts))).any()  # points merged across cells

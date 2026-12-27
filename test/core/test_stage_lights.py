@@ -2,11 +2,14 @@ import json
 import math
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
+from model_kit.core import stage_lights
 from model_kit.core.errors import ManifestError
 from model_kit.core.manifest import Layout, LayoutPlacement, PieceLight, load_stage
-from model_kit.core.stage_lights import lights_spec, resolve_lights
+from model_kit.core.manifest.stage import LIGHT_KINDS
+from model_kit.core.stage_lights import lights_spec, record_differences, resolve_lights
 
 Q = (0.0, 0.0, 0.0, 1.0)
 TURN_Y90 = (0.0, 0.70710678, 0.0, 0.70710678)  # a quarter turn about y: +x goes to -z
@@ -100,6 +103,13 @@ def test_point_spot_and_area_lights_take_the_square_of_the_scale(tmp_path):
     for lid in ("point", "spot", "area", "lamp.bulb", "lamp.beam", "talk"):
         assert out[lid].scale == pytest.approx(U ** 2)
     assert out["sun"].scale == 1.0 and out["hemi"].scale == 1.0
+
+
+def test_every_kind_of_light_has_a_scale_and_no_other_word_has_one():
+    """A kind missing here would be baked at the wrong strength in a scene at another scale."""
+    assert all(stage_lights._scale(kind, U) in (1.0, U ** 2) for kind in LIGHT_KINDS)
+    with pytest.raises(ManifestError, match="'disk' has no known scale"):
+        stage_lights._scale("disk", U)
 
 
 def test_a_version_2_stage_at_scale_1_has_factor_1(tmp_path):
@@ -208,6 +218,37 @@ def test_a_work_area_with_no_reach_is_refused(tmp_path):
         lit(stage, hosts())
 
 
+def risers(low: float, high: float) -> Layout:
+    return layout(("host", "Box", (-2.0, low, 0.0), Q), ("guest", "Box", (2.0, high, 0.5), Q))
+
+
+@pytest.mark.parametrize("direction", [[0, -1, 0], [1, -1, 0], [-0.4, -1, 0.7], [0, -1, 1e-9]])
+@pytest.mark.parametrize("heights", [(0.0, 0.0), (0.0, 1.2), (0.6, -0.3)])
+@pytest.mark.parametrize("margin", [0.0, 0.3])
+def test_a_work_areas_cone_holds_every_subject_and_its_margin(tmp_path, direction, heights,
+                                                              margin):
+    """Every subject, and every point `margin` away from one on its own level, lies inside the
+    cone, whatever their heights and the light's tilt; and the cone is no wider than that."""
+    stage = work_stage(tmp_path, direction=direction, height=3.0, margin=margin)
+    light = lit(stage, risers(*heights))["talk"]
+    turn = np.linspace(0, 2 * np.pi, 7201)
+    ring = margin * np.stack([np.cos(turn), 0 * turn, np.sin(turn)], axis=1)
+    lines = np.concatenate([np.array(p.position) + ring for p in risers(*heights).placements.values()])
+    lines -= light.position
+    along = lines @ np.array(light.direction) / np.linalg.norm(lines, axis=1)
+    widest = math.degrees(math.acos(along.min()))
+    assert widest - 1e-6 <= light.cone_deg <= widest + 1e-4
+
+
+@pytest.mark.parametrize("area, says", [
+    ({"height": 0.5}, r"talk.*not above guest"),
+    ({"height": 0.7, "direction": [-1, -1, 0]}, r"talk.*needs a cone of"),
+])
+def test_a_work_area_no_spot_can_light_is_refused(tmp_path, area, says):
+    with pytest.raises(ManifestError, match=says):
+        lit(work_stage(tmp_path, **area), risers(0.0, 1.2))
+
+
 def test_a_work_area_subject_must_be_a_placement(tmp_path):
     stage = work_stage(tmp_path, subjects=["nobody"])
     with pytest.raises(ManifestError, match="nobody"):
@@ -237,3 +278,55 @@ def test_lights_spec_carries_glow_and_scale(tmp_path):
                                                    units_per_metre=U))}
     assert spec["lamp.bulb"]["glow"] == ["lamp/shade"]
     assert spec["lamp.bulb"]["scale"] == pytest.approx(U ** 2) and spec["sun"]["scale"] == 1.0
+
+
+def recorded(stage, lights) -> dict:
+    """What `bake.json` keeps of a stage, as it reads back from the file."""
+    return json.loads(json.dumps({
+        "mode": stage.mode, "live": sorted(stage.live), "full_layers": sorted(stage.full_layers),
+        "layers": {name: {} for name in stage.layers}, "lights": lights}))
+
+
+def test_a_bakes_own_stage_has_no_differences(tmp_path):
+    """Its last bits may differ: another machine turned the piece light. So may its camera."""
+    stage = stage_of(tmp_path)
+    lights = lights_spec(lit(stage, layout(lamp())))
+    record = recorded(stage, lights)
+    record["lights"][1]["position"][0] *= 1 + 1e-15
+    assert record_differences(record, stage, lights) == []
+
+
+@pytest.mark.parametrize("change, says", [
+    ({"lights": {"sun": LIGHTS["sun"] | {"direction": [1, -1, 0]}}},
+     "light 'sun' has another direction"),
+    ({"mode": "full"}, "the bake's mode is 'indirect', the stage's 'full'"),
+    ({"full_layers": ["lamp"]}, "the bake's full_layers are [], the stage's ['lamp']"),
+    ({"layers": ["window", "lamp", "more"], "lights": {
+        "sun": LIGHTS["sun"], "extra": LIGHTS["sun"] | {"layer": "more"}}},
+     "the stage has light 'extra', which the bake lacks"),
+    ({"live": ["chair"]}, "the bake's live placements are [], the stage's ['chair']"),
+])
+def test_a_stage_edited_after_the_bake_is_named(tmp_path, change, says):
+    was = stage_of(tmp_path)
+    record = recorded(was, lights_spec(lit(was, layout(lamp()))))
+    now = stage_of(tmp_path, **change)
+    assert says in record_differences(record, now, lights_spec(lit(now, layout(lamp()))))
+
+
+@pytest.mark.parametrize("kind", ["sun", "hemisphere", "point"])
+def test_only_what_changes_the_light_is_a_difference(tmp_path, kind):
+    """A sun or a sky shines from everywhere, whatever its place; a glow list has no order; and a
+    light under another name is the same light. A lamp's place is another matter."""
+    stage = stage_of(tmp_path)
+    light = {"id": "a", "kind": kind, "position": [0, 5, 0], "layer": "window", "glow": ["x", "y"]}
+    record = recorded(stage, [light])
+    assert record_differences(record, stage, [light | {"id": "b", "glow": ["y", "x"]}]) == []
+    assert record_differences(record, stage, [light | {"position": [1, 5, 0]}]) == (
+        ["light 'a' has another position"] if kind == "point" else [])
+
+
+def test_a_record_with_no_lights_says_so(tmp_path):
+    stage = stage_of(tmp_path)
+    record = recorded(stage, [])
+    del record["lights"]
+    assert record_differences(record, stage, []) == ["it does not say which lights it holds"]

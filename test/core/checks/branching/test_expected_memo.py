@@ -8,7 +8,6 @@ import numpy as np
 from model_kit.core import memo
 from model_kit.core.checks.branching._pieces import Grown, grown
 from model_kit.core.checks.branching.skeleton_match import SkeletonMatch, _expected, _grow_expected
-
 from model_kit.core.manifest import View
 
 from .branching_scene import (

@@ -68,9 +68,9 @@ def place(entry: dict, index: int, pivot: bpy.types.Object) -> list[bpy.types.Ob
     return new
 
 
-def shift_clip(objects: list[bpy.types.Object], shift: int, length: int) -> None:
+def shift_clip(objects: list[bpy.types.Object], shift: int) -> None:
     """Play the first action on an NLA strip that starts `shift` frames early and repeats, so the
-    loop of `length` frames has no seam."""
+    loop has no seam."""
     for obj in objects:
         anim = obj.animation_data
         if anim is None or anim.action is None:
@@ -186,7 +186,7 @@ def main() -> None:
         objects = place(entry, i, pivot)
         placed += objects
         if spec["mode"] == "clip":
-            shift_clip(objects, entry.get("shift", 0), spec["frames"])
+            shift_clip(objects, entry.get("shift", 0))
     bpy.context.scene.frame_set(1)
     pts = points(placed)
     camera(pts, spec)

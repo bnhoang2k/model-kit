@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "model-kit"
-version = "0.3.0"
+version = "0.4.0"
 description = "Build 3D models for games in Blender, and check them against real-world rules."
 readme = "README.md"
 license = "MIT"
@@ -49,9 +49,20 @@ addopts = "-ra --strict-markers --strict-config"
 markers = [
     "blender: needs Blender; skipped unless MODEL_KIT_BLENDER is set",
     "browser: needs Playwright's Chromium; skipped unless installed",
+    "spread_by(*params): the cases of this file share nothing, so each may run on its own worker; the parameters that name a case",
+    "xdist_group(name): the tests that --dist loadgroup keeps on one worker (set in test/conftest.py)",
     "held(*paths): needs files that not every copy of this repository has; skipped where one is missing",
 ]
 
 [tool.ruff]
 target-version = "py312"
 line-length = 100
+
+[tool.ruff.lint]
+# An unread parameter of a function. Methods and lambdas are left out: most of theirs belong to a
+# shared interface (every check's `run` takes `samples`).
+extend-select = ["ARG001"]
+
+[tool.ruff.lint.per-file-ignores]
+"test/**" = ["ARG001"]  # stand-ins and fixtures take what the real one takes
+"src/model_kit/core/solve.py" = ["ARG001"]  # every cost term takes (x, world, mid)

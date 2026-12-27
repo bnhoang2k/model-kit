@@ -282,6 +282,53 @@ def test_non_constant_extrapolation_raises(tmp_path):
     assert "hand.R" not in result.log.split("ManifestError")[-1]
 
 
+UNSTORED = HELPERS + '''
+from model_kit.core.errors import ManifestError
+arm = build_rig("Src")
+told = {}
+def tell(name, call):
+    try:
+        call()
+        told[name] = None
+    except ManifestError as exc:
+        told[name] = str(exc)
+bpy.context.scene.render.fps, bpy.context.scene.render.fps_base = 24, 1.0
+for shape in ("ELASTIC", "BACK", "BOUNCE", "SINE"):
+    act = make_action(arm, shape, [('pose.bones["body"].location', 0,
+                      [{"f": 1, "v": 0.0, "interp": shape}, {"f": 9, "v": 1.0}])])
+    tell("read " + shape, lambda: K.action_keys(act, ["body"]))
+act = make_action(arm, "Plain", [('pose.bones["body"].location', 0,
+                  [{"f": 1, "v": 0.0}, {"f": 9, "v": 1.0}])])
+keys, _ = K.action_keys(act, ["body"])
+for shape in ("BACK", "SINE"):
+    keys["curves"][0]["keys"][0][2] = shape
+    tell("write " + shape, lambda: K.key_action(arm, "New" + shape, keys))
+for shape in ("BACK", "ELASTIC"):
+    act = make_action(arm, "Last" + shape, [('pose.bones["body"].location', 0,
+                      [{"f": 1, "v": 0.0}, {"f": 9, "v": 1.0, "interp": shape}])])
+    tell("last " + shape, lambda: K.key_action(arm, "NewLast", K.action_keys(act, ["body"])[0]))
+bpy.context.scene.render.fps, bpy.context.scene.render.fps_base = 48, 2.0
+tell("48 / 2", lambda: K.key_action(arm, "Halved", K.action_keys(act, ["body"])[0]))
+told["halved fps"] = K.action_keys(act, ["body"])[0]["fps"]
+bpy.context.scene.render.fps_base = 1.001
+tell("broken rate", lambda: K.action_keys(act, ["body"]))
+json.dump(told, open(sys.argv[sys.argv.index("--") + 1] + "/told.json", "w"))
+runner.done()
+'''
+
+
+def test_a_key_or_a_rate_the_rows_cannot_hold_raises(tmp_path):
+    result = _run(tmp_path, UNSTORED)
+    assert result.ok, result.log
+    told = json.loads((tmp_path / "told.json").read_text())
+    for name in ("read ELASTIC", "read BACK", "write BACK"):
+        assert name.split()[1] in told[name] and "body" in told[name], told
+    assert "1.001" in told["broken rate"]
+    for name in ("read BOUNCE", "read SINE", "write SINE", "last BACK", "last ELASTIC", "48 / 2"):
+        assert told[name] is None, told
+    assert told["halved fps"] == 24
+
+
 WRONG_RATE = HELPERS + '''
 arm = build_rig("Dst")
 keys = {"frames": [1, 9], "fps": 30, "curves": []}

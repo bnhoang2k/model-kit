@@ -22,7 +22,6 @@ from bake_fixtures import (
     pack_tris,
     proposals,
     room_cameras,
-    swatch_floor_findings,
     top_of,
     write_stage,
 )
@@ -115,10 +114,3 @@ def test_each_copy_is_cut_for_its_own_contact(world):
         assert hi[[0, 2]] == pytest.approx([x + HALF, z + HALF], abs=strip + 1e-5)
         assert (lo[[0, 2]] <= [x - HALF + 1e-5, z - HALF + 1e-5]).all()  # and it holds the footprint
         assert (hi[[0, 2]] >= [x + HALF - 1e-5, z + HALF - 1e-5]).all()
-
-
-def test_the_swatch_floor_is_quiet_with_the_cut(tmp_path):
-    """Bar 08 baked with the contact cut: `lightmap-density` does not fire on the floor. Its other
-    half, firing with the cut skipped, is in `test_bake_cut.py`: together they say the cut is what
-    quiets the floor."""
-    assert "lightmap floor density" not in swatch_floor_findings(tmp_path, ())

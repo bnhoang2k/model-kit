@@ -33,6 +33,7 @@ import numpy as np
 
 from model_kit.core.errors import ManifestError
 from model_kit.core.grow.card_image import PAINTED_SHARE, coverage, paint_cells
+from model_kit.core.grow.leaf import polygon_area
 from model_kit.core.grow.mesh import LeafLean, limb_tris, tube_tris
 from model_kit.core.grow.skeleton import Skeleton
 from model_kit.core.sight import Sight
@@ -156,18 +157,13 @@ def balls(sk: Skeleton, ball_r: float) -> list[Ball]:
     return out
 
 
-def _blade_area_per_length2(outline: np.ndarray) -> float:
-    x, y = outline[:, 0], outline[:, 1]
-    return 0.5 * abs(float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))))
-
-
 def ball_cards(ball: Ball, sk: Skeleton, coverage: float) -> tuple[int, float]:
     """(cards before the cull, mean card side) of a ball: the side is the mean blade length over
     the painted share, and the count makes the cards' painted area (side^2 x coverage each) match
     the ball's real blade area, at least 1."""
     lengths = sk.length[ball.leaves]
     side = float(lengths.mean()) / PAINTED_SHARE
-    area = _blade_area_per_length2(sk.outline) * float((lengths**2).sum())
+    area = polygon_area(sk.outline) * float((lengths**2).sum())
     return max(1, round(area / (side**2 * coverage))), side
 
 

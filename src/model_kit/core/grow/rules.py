@@ -55,10 +55,9 @@ FIT_SEEDS = (1, 2, 3, 4)
 DIVERGENCE_KEY = "leaves.divergence_deg"
 # The tags whose rows must cite a source.
 CITED_TAGS = ("measured", "fact")
-# The buds-v1 tube sides. A rules file without `tubes.sides` grows buds-v2, whose sides come from
-# the piece's view when the tree is meshed, so it may hold none of these.
-TUBE_SIDES_KEY = "tubes.sides"
-LITE_TUBE_SIDES_KEY = "lite.tube_sides"
+# The params and rows of the retired "buds-v1" mesh, refused by name: a tree's tube sides come from
+# the piece's view when it is meshed.
+TUBE_SIDES_KEYS = ("tubes.sides", "lite.tube_sides")
 TUBE_SIDES_ROWS = ("tubes.sides", "lite.tree-line")
 KIT_SPECIES = "kit"
 
@@ -214,10 +213,10 @@ def _fit(at: _At, raw: Any) -> Fit:
     names = tuple(_name(rat.index(i), v) for i, v in enumerate(_list(rat, fields["ranges"], nonempty=True)))
     _unique(rat, list(names), "fit ranges")
     sat = at.key("seeds")
-    seeds = tuple(int(_num(sat.index(i), v)) for i, v in enumerate(_list(sat, fields["seeds"])))
+    seeds = tuple(_num(sat.index(i), v) for i, v in enumerate(_list(sat, fields["seeds"])))
     if seeds != FIT_SEEDS:
         sat.fail(f"must be {', '.join(map(str, FIT_SEEDS))}, got {list(seeds)}")
-    return Fit(names, seeds)
+    return Fit(names, FIT_SEEDS)
 
 
 def _check_row_ids(at: _At, raw: Any, rows: dict[str, RuleRow], notes: tuple[str, ...]) -> tuple[str, ...]:
@@ -332,15 +331,14 @@ def _parse(path: Path, *, is_kit: bool, kit_keys: frozenset[str]) -> GrowthRules
     if not params:
         pat.fail("must not be empty")
 
-    if not is_kit and TUBE_SIDES_KEY not in params:
-        stranded = [k for k in (LITE_TUBE_SIDES_KEY,) if k in params]
-        stranded += [r for r in TUBE_SIDES_ROWS if r in rows or r in notes]
-        if stranded:
-            at.fail(
-                f"{', '.join(map(repr, stranded))}: buds-v1 tube-sides keys, but this file has no "
-                f"{TUBE_SIDES_KEY!r}, so it is a buds-v2 file: its tube sides come from the "
-                "piece's view when it is meshed. Drop it, or add 'tubes.sides' for buds-v1"
-            )
+    gone = [k for k in TUBE_SIDES_KEYS if k in params]
+    gone += [r for r in TUBE_SIDES_ROWS if (r in rows or r in notes) and r not in gone]
+    if gone:
+        at.fail(
+            f"{', '.join(map(repr, gone))}: the 'buds-v1' mesh, which read tube sides from the rules "
+            "file, is gone. A tree's tube sides come from the piece's view when it is meshed: "
+            "drop these params and the rows that only they cite"
+        )
 
     fitted = [k for k, p in params.items() if p.tag == "fitted"]
     if len(fitted) > len(ranges):
@@ -446,15 +444,8 @@ class RuleReader:
             self._fail(key, f"is not a [lo, hi] range, got {list(value)!r}")
         return float(value[0]), float(value[1])
 
-    def int_range(self, key: str) -> tuple[int, int]:
-        lo, hi = self.range(key)
-        return self._whole(key, lo), self._whole(key, hi)
-
     def choices(self, key: str) -> tuple[float, ...]:
         return tuple(float(v) for v in self._numbers(key, "a list of numbers"))
-
-    def int_choices(self, key: str) -> tuple[int, ...]:
-        return tuple(self._whole(key, v) for v in self._numbers(key, "a list of numbers"))
 
     def names(self, key: str) -> tuple[str, ...]:
         value = self._get(key)
@@ -469,11 +460,3 @@ class RuleReader:
         ):
             self._fail(key, f"is not a list of [x, y] points, got {value!r}")
         return np.array(value, dtype=float)
-
-    def metres(self, key: str, upm: float) -> float:
-        """A value in metres, as project units: `upm` is the style's units per metre."""
-        return self.num(key) * upm
-
-    def metres_range(self, key: str, upm: float) -> tuple[float, float]:
-        lo, hi = self.range(key)
-        return lo * upm, hi * upm

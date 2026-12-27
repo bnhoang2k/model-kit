@@ -23,7 +23,7 @@ from run_limits import HANG
 
 from model_kit import bake
 from model_kit.blender import runner
-from model_kit.core.checks.seam_jump import F32_EPS
+from model_kit.core.tolerances import FLOAT32_EPS
 
 pytestmark = pytest.mark.blender
 
@@ -167,9 +167,9 @@ def drift(laid: dict, mesh: dict) -> float:
 @pytest.mark.parametrize("mesh", MESHES, ids=[m["name"] for m in MESHES])
 def test_a_contact_edge_round_a_turned_part_lies_on_one_texel_row(laid, mesh):
     """The ring's points lie on one row of the atlas, to within one float32 step of a UV (which
-    lies in [0, 1]) in texels: `F32_EPS x size`. Unrolled as a sector, the cone's ring spans tens
+    lies in [0, 1]) in texels: `FLOAT32_EPS x size`. Unrolled as a sector, the cone's ring spans tens
     of texels across the rows; a free turn in the packer tilts even a straight one."""
-    bound = F32_EPS * laid["size"]
+    bound = FLOAT32_EPS * laid["size"]
     assert drift(laid, mesh) <= bound, (drift(laid, mesh), bound, laid["lines"])
     assert any(ln.startswith(f"ROWS {mesh['name']} ") and "laid straight" in ln
                for ln in laid["lines"]), laid["lines"]

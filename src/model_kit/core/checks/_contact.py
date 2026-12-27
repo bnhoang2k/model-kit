@@ -9,7 +9,7 @@ so the caller chooses which it takes the facets for, by the function it calls:
 - **For the curve: `measure`** (crossings, take-apart). They look for a part sunk past half its
   thickness, a limit far over the facets' own error, so two surfaces that cross by no more than
   that error are let go as contact.
-- **As drawn: `exit_as_drawn` (bearing's sink rule) and `extent_as_drawn` (clearance's seated
+- **As drawn: `exit_as_drawn` (bearing's sink rule) and `depth_as_drawn` (clearance's seated
   plug).** They judge by the contact length, which the facets' error can be over, and an excuse
   would hide a real fault of that size. They excuse nothing. So a cap, a ring or a sleeve that fits
   a faceted round post exactly reads as deep as it must be pulled to come off.
@@ -98,13 +98,13 @@ from model_kit.core.geom import (
     Exit,
     Nearest,
     SurfaceIndex,
-    check_sample_budget,
     exits,
     is_closed,
+    lapped_shells,
     lattice_bound,
     local_thickness,
-    overlap_depth,
     shortest_exit,
+    signed_volume,
     surface_area,
     surface_samples,
     thinner_thickness,
@@ -117,6 +117,14 @@ from model_kit.core.tolerances import (
     MAX_SURFACE_SAMPLES,
     WELD_OF_PIECE_SIZE,
 )
+
+# CHOICE: how many times float noise `under_skin` goes in: past 1, so rounding cannot put a sample
+# back on the surface, and few, so the depth read is right to a hair.
+SKIN_OF_NOISE = 4.0
+
+# CHOICE: how many faces of each part `depth_as_drawn` tries a way straight out of, besides the 26.
+# A box has 6; a finely faceted round would otherwise add a way for each facet.
+FACE_WAYS = 12
 
 
 @dataclass(frozen=True, eq=False)
@@ -229,6 +237,12 @@ class Solid:
         return self._root_made("index").along(points - self.shift, way)
 
     @property
+    def lapped(self) -> bool:
+        """Whether closed shells of the part overlap or nest, so that some of its faces are buried in
+        its own stuff (`geom.SurfaceIndex.lapped`)."""
+        return self._root_made("index").lapped is not None
+
+    @property
     def index(self) -> SurfaceIndex:
         if "own" not in self._made:
             self._made["own"] = SurfaceIndex(self.tris)
@@ -273,8 +287,7 @@ def _near(x: Solid, y: Solid) -> np.ndarray:
         raise TooManySamples(e.points, e.spacing, e.cap,
                              lead=f"{x.name}: {_reading(x)}, and in {y.name}'s box ",
                              note="its triangles there are large for a part this thin, or its "
-                                  "centre reads a thin spot or a shell sunk inside another "
-                                  "shell of the part") from e
+                                  "centre reads a thin spot or the thin wall of a hollow") from e
     return _in_box(points + x.shift, y)
 
 
@@ -286,19 +299,15 @@ def measurable(a: Solid, b: Solid) -> bool:
     return all(x.whole or fits(x, y) for x, y in ((a, b), (b, a)))
 
 
-def solid_of(tris: np.ndarray, facets: Facets | None = None, capped: bool = True,
-             name: str = "the part") -> Solid:
+def solid_of(tris: np.ndarray, facets: Facets | None = None, name: str = "the part") -> Solid:
     """The part ready to measure. Its thickness is `geom.local_thickness` at its own centre; the
     samples of its surface are spaced from it. `facets` is `facets_of` the part; with None no
     pair of it is read as contact on its facets. That centre thickness is not the thinner thickness
     at the overlap of a pair (`measure` reads that), so a thin place away from the centre is
     sampled no finer. Raises `ValueError` for an open mesh, or one with no
-    thickness at its centre, and, when `capped`, `TooManySamples` when that thickness is so thin
-    that its whole surface's samples would pass the kit's cap (`geom.check_sample_budget`: a shell
-    sunk a hair inside another shell of the same part reads as the hair); each message reads as
-    the reason in a coverage line. Crossings and take-apart do not cap the whole part: each caps
-    the samples of a pair instead (`Solid.samples_in`), take-apart for each pair at each share
-    of a sweep, on the part moved there. `name` names the part in a pair's line."""
+    thickness at its centre; the message reads as the reason in a coverage line. The whole part's
+    samples are not capped here: crossings caps those of a pair (`Solid.samples_in`), and
+    take-apart those of each pair at each share of a sweep, on the part moved there. `name` names the part in a pair's line."""
     if not is_closed(tris):
         raise ValueError("open part")
     centre = pieces.centroid(tris)
@@ -308,15 +317,7 @@ def solid_of(tris: np.ndarray, facets: Facets | None = None, capped: bool = True
         raise ValueError("no thickness at its centre") from e
     if not thickness > 0.0:
         raise ValueError("no thickness at its centre")
-    solid = Solid(tris, thickness, facets=facets, name=name)
-    if capped:
-        try:
-            check_sample_budget(tris, solid.spacing)
-        except TooManySamples as e:
-            raise TooManySamples(e.points, e.spacing, e.cap, lead=f"{_reading(solid)}, and ",
-                                 note="a thin spot there, or a shell sunk inside another shell "
-                                      "of the part") from e
-    return solid
+    return Solid(tris, thickness, facets=facets, name=name)
 
 
 class Cross(NamedTuple):
@@ -369,6 +370,8 @@ def _facet_band(sides: Sequence[tuple[Solid, Solid, np.ndarray]],
     live = [(x, y, held, near) for (x, y, held), near in zip(sides, nears, strict=True)
             if near is not None]
     if any(x.facets is None or y.facets is None for x, y, _, _ in live):
+        return None
+    if any(y.lapped for _, y, _, _ in live):  # the nearest face may be buried, and no surface
         return None
     # A sample deeper than its band under the sample's coarsest face is deeper under its own, so
     # that sample decides before any face of its own part is searched for.
@@ -447,7 +450,11 @@ def measure(a: Solid, b: Solid) -> Cross:
         # A point inside by no more than float noise lies on the other part's surface, and it
         # leaves at once along a way that looks out of it (one the surface's normal faces).
         leaves = held.on[:, None] & (held.normal @ dirs.T > 0.0)
-        exits.append(Exit(y.tris, held.points, dirs, leaves, y.along))
+        if y.lapped and held.on.any():  # it may lie on a wall buried in the part's own stuff
+            rows = np.flatnonzero(held.on)
+            for k, way in enumerate(dirs):
+                leaves[rows, k] &= ~y.contains(held.points[rows] + 2.0 * TIE_DISTANCE * way)
+        exits.append(Exit(y.tris, held.points, dirs, leaves, y.along, y.lapped))
     if _all_leave(exits):
         return Cross(0.0, 0.0, 0.0)
     middle = points[np.linalg.norm(points - points.mean(axis=0), axis=1).argmin()]
@@ -478,6 +485,22 @@ def measure(a: Solid, b: Solid) -> Cross:
                  min(a.spacing, b.spacing))
 
 
+def at_rest(read: Callable[[Solid, Solid], Cross], a: Solid, b: Solid) -> Cross:
+    """`read(a, b)` (the caller's `measure`) for two parts where they stand, read once per gate run
+    for the same two Solids in the same order. Crossings and take-apart both read a piece's pairs at
+    rest. An answer that could not be read is kept too, and raised again."""
+    def answer() -> Cross | Unmeasurable:
+        try:
+            return read(a, b)
+        except Unmeasurable as err:
+            return err
+
+    got = memo.cached("contact.at_rest", (id(a), id(b)), answer, hold=(a, b))
+    if isinstance(got, Unmeasurable):
+        raise got.with_traceback(None)
+    return got
+
+
 def exit_as_drawn(host: np.ndarray, points: np.ndarray, depth: np.ndarray, into: np.ndarray,
                   n: np.ndarray, noise: float, touch: float) -> float:
     """How far a part has gone into its host, both as their facets are drawn, from its `points`
@@ -491,15 +514,110 @@ def exit_as_drawn(host: np.ndarray, points: np.ndarray, depth: np.ndarray, into:
     # A point inside the host by no more than float noise lies on its surface, and it leaves at
     # once along a way out through the face it lies on (one that looks out of the host there).
     leaves = (depth <= noise)[:, None] & (-into @ ways.T > 0.0)
-    return shortest_exit([Exit(host, points, ways, leaves)], max(2.0 * float(depth.max()), touch))
+    index = SurfaceIndex(host) if lapped_shells(host) is not None else None
+    side = Exit(host, points, ways, leaves, index and index.along, index is not None)
+    return shortest_exit([side], max(2.0 * float(depth.max()), touch))
 
 
-def extent_as_drawn(sides: Sequence[tuple[np.ndarray, SurfaceIndex]]) -> float:
-    """How far two parts share space, both as their facets are drawn (0 for none): the thinnest
-    extent of the surface samples of each that lie inside the other (`geom.overlap_depth`). A side is
-    the samples of one part and the index of the other, which must be closed."""
-    inside = [points[index.inside(points)] for points, index in sides]
-    return overlap_depth(np.concatenate(inside)) if inside else 0.0
+def under_skin(tris: np.ndarray, noise: float) -> np.ndarray:
+    """The part's triangles just inside its own surface: each drawn in from its edges and moved
+    in along its normal by `SKIN_OF_NOISE` times the float `noise`. A sample of these lies in the
+    part's stuff and never on its surface. So a face that lies on the other part is out of it, and
+    a wall the two parts share, each filling the same side of it, is in both."""
+    across = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    double = np.linalg.norm(across, axis=1)
+    tris, across, double = (x[double > 0.0] for x in (tris, across, double))
+    if not len(tris):
+        return tris
+    skin = SKIN_OF_NOISE * noise
+    longest = np.linalg.norm(np.roll(tris, -1, axis=1) - tris, axis=2).max(axis=1)
+    # The centre of a triangle is a third of its least height from the nearest edge.
+    share = np.minimum(0.5, 3.0 * skin * longest / double)[:, None, None]
+    normal = (across / double[:, None])[:, None] * (1.0 if signed_volume(tris) > 0.0 else -1.0)
+    return tris + share * (tris.mean(axis=1, keepdims=True) - tris) - skin * normal
+
+
+class Side(NamedTuple):
+    """One of the two parts `depth_as_drawn` reads."""
+
+    tris: np.ndarray  # (N, 3, 3) the part's triangles
+    index: SurfaceIndex  # of the same triangles
+    closed: bool  # an open part holds nothing: only its points inside the other count
+    points: np.ndarray  # (M, 3) samples of `under_skin`
+
+    @property
+    def lo(self) -> np.ndarray:
+        return self.tris.min(axis=(0, 1))
+
+    @property
+    def hi(self) -> np.ndarray:
+        return self.tris.max(axis=(0, 1))
+
+
+def depth_as_drawn(sides: Sequence[Side]) -> float:
+    """How far one part has gone into another, both as their facets are drawn (0 when they share no
+    space): the shortest move that takes them apart, the penetration depth of collision detection.
+    The `sides` are the two parts.
+
+    Along a way, take the line through a point that lies in both parts. The first part must move
+    until its stuff behind the point has passed the end of the other's stuff ahead of it. The
+    furthest any line asks is the move, and the least over the ways is the depth. Reading the
+    whole line, and not the point alone, makes up for most of the samples' spacing. But nothing looks
+    whether the parts are apart after the move. So where the shared space is thinner than the spacing,
+    as of a thin blade through a thin lid, few points or none lie in it, and the depth can read far
+    short, down to 0: a plug that is sunk can pass. Two parts that press on each other
+    all round, a peg a hair too big for its hole, come apart only along the hole, so their depth is the
+    hole's. The ways are
+    `geom.DEPTH_WAYS` and straight out of the largest faces near the other part (`_face_ways`),
+    because a turned plug comes out along its own axis.
+
+    Only `points` in both parts count, and those lie just under the skin of the part they are taken
+    from (`under_skin`). So a plug that touches a floor and a wall is not sunk, one pressed a hair into
+    both leaves by that hair, and one that fills a hole-less block of its own section is found."""
+    first, second = sides
+    both = []
+    for held, holder in ((first, second), (second, first)):
+        if not holder.closed or not len(held.points):
+            continue
+        points = held.points[((held.points >= holder.lo) & (held.points <= holder.hi)).all(axis=1)]
+        points = points[holder.index.inside(points)]
+        both.append(points[held.index.inside(points)] if held.closed else points)
+    points = np.concatenate(both) if both else np.zeros((0, 3))
+    if not len(points):
+        return 0.0
+    ways = np.vstack([DEPTH_WAYS, _face_ways(first, second), -_face_ways(second, first)])
+
+    def asked(at: np.ndarray, way: np.ndarray) -> float:
+        behind, ahead = (side.index.along(at, d) if side.closed else np.zeros(len(at))
+                         for side, d in ((first, -way), (second, way)))
+        return float((behind + ahead).max())
+
+    # A few points show which ways lose: a way asks no less than any one of its points does.
+    reach = points @ DEPTH_WAYS.T
+    few = points[np.unique(reach.argmax(axis=0))]
+    least = np.array([asked(few, way) for way in ways])
+    best = np.inf
+    for k in np.argsort(least, kind="stable"):
+        if least[k] >= best:
+            break
+        best = min(best, asked(points, ways[k]))
+    return best
+
+
+def _face_ways(side: Side, other: Side) -> np.ndarray:
+    """The ways straight into the part from its largest flat faces whose box meets the other
+    part's, at most `FACE_WAYS`: moving along one takes that face straight back out."""
+    near = ((side.tris.min(axis=1) <= other.hi) & (side.tris.max(axis=1) >= other.lo)).all(axis=1)
+    tris = side.tris[near]
+    across = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    double = np.linalg.norm(across, axis=1)
+    across, double = across[double > 0.0], double[double > 0.0]
+    if not len(across):
+        return np.zeros((0, 3))
+    normal = across / double[:, None]
+    _, first, face = np.unique(np.round(normal, 6), axis=0, return_index=True, return_inverse=True)
+    size = np.bincount(face.reshape(-1), weights=double)
+    return -normal[first[np.argsort(-size, kind="stable")[:FACE_WAYS]]]
 
 
 def fit_of(a: np.ndarray, b: np.ndarray, declared: bool, crease_deg: float | None, noise: float
@@ -520,30 +638,29 @@ class Made:
     skipped: dict[str, str]  # part name -> why it cannot be measured
 
 
-def _part_made(tris: np.ndarray, weld: float, crease: float | None, capped: bool, name: str
+def _part_made(tris: np.ndarray, weld: float, crease: float | None, name: str
                ) -> tuple[Solid | None, str | None]:
     """`(solid, None)` for a measurable part, `(None, why)` for one `solid_of` refuses."""
     facets = facets_of(tris, weld, crease)
     try:
-        return solid_of(tris, facets, capped, name), None
-    except (ValueError, TooManySamples) as e:
+        return solid_of(tris, facets, name), None
+    except ValueError as e:
         return None, str(e)
 
 
-def made_of(view: PieceView, crease: float | None, capped: bool = True) -> Made:
+def made_of(view: PieceView, crease: float | None) -> Made:
     """The piece's measurable solid parts. `crease` is the style's crease angle, which says which
     edges are smooth for each face's sagitta (`facets_of`); with None no pair is read as contact
-    on its facets. `capped` is `solid_of`'s. Each part is made once per gate run (`memo`), keyed on
-    its array's identity, its name (a Solid carries it), the weld, the crease and `capped`; a Solid
-    depends on nothing else, so the runs that share it agree."""
+    on its facets. Each part is made once per gate run (`memo`), keyed on its array's identity, its
+    name (a Solid carries it), the weld and the crease; a Solid depends on nothing else, so the runs that share it agree."""
     parts, solids, skipped = [], {}, {}
     weld = WELD_OF_PIECE_SIZE * view.size
     for part in view.solids():
         if len(part.tris) == 0:
             continue
         solid, why = memo.cached(
-            "contact.part", (id(part.tris), part.name, weld, crease, capped),
-            lambda tris=part.tris, name=part.name: _part_made(tris, weld, crease, capped, name),
+            "contact.part", (id(part.tris), part.name, weld, crease),
+            lambda tris=part.tris, name=part.name: _part_made(tris, weld, crease, name),
             hold=(part.tris,))
         if why is not None:
             skipped[part.name] = why

@@ -81,11 +81,14 @@ class Style:
 
     @property
     def draws_outline(self) -> bool:
-        """Whether the style draws an outline: false when `dials.edges.outline` is "none" or
-        null."""
-        edges = (self.dials or {}).get("edges")
-        outline = edges.get("outline") if isinstance(edges, dict) else None
-        return outline is not None and outline != "none"
+        """Whether the style draws an outline: false when `dials.edges.outline` is "none" or null,
+        and when the style leaves the key out (`names_outline` tells the two apart)."""
+        return self._edges().get("outline") not in (None, "none")
+
+    @property
+    def names_outline(self) -> bool:
+        """Whether the style says if it draws an outline at all."""
+        return "outline" in self._edges()
 
 
 # The page-camera keys that declare the reference camera's depth buffer. They come together.
@@ -140,15 +143,22 @@ def _depth_fault(page_camera: object) -> tuple[str, str] | None:
     return None
 
 
+# What `dials.edges.outline` may say: the page draws an outline, or it draws none.
+OUTLINES = ("runtime", "none", None)
+
+
 def _edges_fault(dials: dict) -> tuple[str, str] | None:
-    """(dial, why) of the first fault in `dials.edges`, or None. It holds `crease_deg` with a
-    `crease_why`, or `borders_only: true` with a `borders_why`, never both; `borders_why` with no
+    """(dial, why) of the first fault in `dials.edges`, or None. `outline` is one of
+    `OUTLINES`. The dial holds `crease_deg` with a `crease_why`, or `borders_only: true` with a `borders_why`, never both; `borders_why` with no
     `borders_only` is refused, so a stale reason does not outlive its flag."""
     edges = (dials or {}).get("edges")
     if edges is None:
         return None
     if not isinstance(edges, dict):
         return "dials.edges", "must be an object"
+    if edges.get("outline") not in OUTLINES:
+        return ("dials.edges.outline",
+                f'must be "runtime", or "none" or null for no outline, got {edges["outline"]!r}')
     angle = "crease_deg" in edges
     if angle:
         if not _is_crease_deg(edges["crease_deg"]):

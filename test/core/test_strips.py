@@ -5,15 +5,15 @@ import itertools
 import numpy as np
 import pytest
 
-from model_kit.core import strips
-from model_kit.core.checks import seam_jump
+from model_kit.core import islands, strips
+from model_kit.core.tolerances import FLOAT32_EPS
 
 
 def test_strip_texels_is_the_least_width_rounded_up_to_the_check_step():
-    step = seam_jump.INSETS[1] - seam_jump.INSETS[0]
+    step = islands.INSETS[1] - islands.INSETS[0]
     got = strips.strip_texels()
-    assert got >= seam_jump.least_readable_width()
-    assert got - seam_jump.least_readable_width() < step
+    assert got >= islands.least_readable_width()
+    assert got - islands.least_readable_width() < step
     assert got / step == round(got / step)
 
 
@@ -104,7 +104,7 @@ def outline(tris):
 
 
 def test_noise_height_is_twice_a_corners_float32_reach():
-    assert strips.noise_height(1.0) == pytest.approx(np.sqrt(3.0) * seam_jump.F32_EPS)
+    assert strips.noise_height(1.0) == pytest.approx(np.sqrt(3.0) * FLOAT32_EPS)
     assert strips.noise_height(4.0) == pytest.approx(4.0 * strips.noise_height(1.0))
 
 
@@ -112,7 +112,7 @@ def test_a_triangle_is_flat_only_under_the_noise_line():
     """At 1.5 times the line a triangle has area: a line doubled by mistake would call it flat.
     The line is stated here from float32 itself (twice a corner's reach, sqrt(3)/2 eps m, at the
     largest coordinate m = 0.46 m), not read from `noise_height`, so a wrong line cannot move it."""
-    line = np.sqrt(3.0) * seam_jump.F32_EPS * (AT + 0.01)
+    line = np.sqrt(3.0) * FLOAT32_EPS * (AT + 0.01)
     corners = np.array([[[AT, 0, 0], [AT + 0.01, 0, 0], [AT + 0.004, h, 0]]
                         for h in (0.0, 0.5 * line, 1.5 * line, 3.0 * line)])
     assert strips.flat_triangles(corners).tolist() == [True, True, False, False]

@@ -12,9 +12,11 @@ from model_kit.core.tolerances import UNIT_LENGTH_SLACK
 from .fields import (
     _At,
     _choice,
+    _count,
     _fields,
     _list,
     _name,
+    _non_negative,
     _num,
     _obj,
     _positive,
@@ -37,6 +39,7 @@ FORM_SHAPES = ("blob", "ring", "meta", "decal")
 FALLOFF_AXES = get_args(Axis)
 
 MIN_RINGS = 3
+META_FIELD_PEAK = 2.0  # Blender's metaball field at an element's middle, at the stiffness it has
 MIN_SEGMENTS = 3
 # A ring axis within this sine of glTF X or Z has no side or depth direction to build.
 AXIS_PARALLEL_SINE = 1e-9
@@ -182,28 +185,13 @@ class Falloff:
     bands: tuple[tuple[float, float], ...]
 
 
-def _count(at: _At, raw: Any, minimum: int) -> int:
-    if isinstance(raw, bool) or not isinstance(raw, int):
-        at.fail(f"must be a whole number, got {raw!r}")
-    if raw < minimum:
-        at.fail(f"must be at least {minimum}, got {raw!r}")
-    return raw
-
-
-def _non_negative(at: _At, raw: Any) -> float:
-    value = _num(at, raw)
-    if value < 0:
-        at.fail(f"must be 0 or more, got {raw!r}")
-    return value
-
-
 def read_smooth(at: _At, raw: Any) -> Smooth:
     f = _fields(at, raw, ("passes", "factor"), ("below",))
     factor = _num(at.key("factor"), f["factor"])
     if not 0 < factor <= 1:
         at.key("factor").fail(f"must be above 0 and at most 1, got {f['factor']!r}")
     below = _num(at.key("below"), f["below"]) if "below" in f else None
-    return Smooth(_count(at.key("passes"), f["passes"], 1), factor, below)
+    return Smooth(_count(at.key("passes"), f["passes"], minimum=1), factor, below)
 
 
 def read_falloff(at: _At, raw: Any) -> Falloff:
@@ -235,8 +223,11 @@ def read_deform(at: _At, raw: Any) -> Push | Flatten:
     kind = _choice(at.key("kind"), _obj(at, raw).get("kind"), DEFORM_KINDS)
     if kind == "flatten":
         f = _fields(at, raw, ("kind", "axis", "start", "end"))
-        return Flatten(_choice(at.key("axis"), f["axis"], DEFORM_AXES),
-                       _num(at.key("start"), f["start"]), _num(at.key("end"), f["end"]))
+        start, end = _num(at.key("start"), f["start"]), _num(at.key("end"), f["end"])
+        if end < start:
+            at.key("end").fail(f"{end!r} lies before start {start!r} along {f['axis']}: the part "
+                               "would fold through itself (both count along the signed axis)")
+        return Flatten(_choice(at.key("axis"), f["axis"], DEFORM_AXES), start, end)
     f = _fields(at, raw, ("kind", "axis", "amount", "along", "ramp_from", "ramp_to",
                           "ramp_max"))
     amount_at = at.key("amount")
@@ -269,8 +260,8 @@ def _blob(at: _At, f: dict) -> BlobForm:
         power_side=_positive(at.key("power_side"), f["power_side"]),
         power_up=_positive(at.key("power_up"), f["power_up"]),
         power_down=_positive(at.key("power_down"), f["power_down"]),
-        segments=_count(at.key("segments"), f["segments"], MIN_SEGMENTS),
-        rings=_count(at.key("rings"), f["rings"], MIN_RINGS),
+        segments=_count(at.key("segments"), f["segments"], minimum=MIN_SEGMENTS),
+        rings=_count(at.key("rings"), f["rings"], minimum=MIN_RINGS),
     )
 
 
@@ -373,8 +364,8 @@ def _ring(at: _At, f: dict) -> RingForm:
     return RingForm(
         top=top,
         bottom=bottom,
-        rings=_count(at.key("rings"), f["rings"], MIN_RINGS),
-        segments=_count(at.key("segments"), f["segments"], MIN_SEGMENTS),
+        rings=_count(at.key("rings"), f["rings"], minimum=MIN_RINGS),
+        segments=_count(at.key("segments"), f["segments"], minimum=MIN_SEGMENTS),
         stations=_stations(at.key("stations"), f["stations"]),
         blend=_choice(at.key("blend"), f.get("blend", "linear"), BLENDS),
         caps=caps,
@@ -404,10 +395,14 @@ def _meta(at: _At, f: dict) -> MetaForm:
         decimate = _num(at.key("decimate"), f["decimate"])
         if not 0 < decimate <= 1:
             at.key("decimate").fail(f"must be above 0 and at most 1, got {f['decimate']!r}")
+    threshold = _positive(at.key("threshold"), f["threshold"])
+    if not threshold < META_FIELD_PEAK:
+        at.key("threshold").fail(f"must be under {META_FIELD_PEAK:g}, the most one element's field "
+                                 f"reaches, or it has no surface, got {f['threshold']!r}")
     return MetaForm(
         elements=elements,
         resolution=_positive(at.key("resolution"), f["resolution"]),
-        threshold=_positive(at.key("threshold"), f["threshold"]),
+        threshold=threshold,
         smooth=read_smooth(at.key("smooth"), f["smooth"]),
         decimate=decimate,
     )
@@ -424,8 +419,8 @@ def _decal(at: _At, f: dict) -> DecalForm:
             at.key("along").fail(f"must be a unit vector, got {list(along)}")
     return DecalForm(
         half=half,
-        segments=_count(at.key("segments"), f["segments"], MIN_SEGMENTS),
-        rings=_count(at.key("rings"), f["rings"], 1),
+        segments=_count(at.key("segments"), f["segments"], minimum=MIN_SEGMENTS),
+        rings=_count(at.key("rings"), f["rings"], minimum=1),
         at=_vec(at.key("at"), f["at"], 3),
         along=along,
     )

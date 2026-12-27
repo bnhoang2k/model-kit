@@ -19,12 +19,12 @@ from run_limits import HANG
 
 from model_kit.blender.runner import run_blender
 from model_kit.core.checks.branching.skeleton_match import SkeletonMatch
-from model_kit.core.grow.buds import MESH_V1, MESH_VERSION, _read
+from model_kit.core.grow.buds import _read
 from model_kit.core.grow.card_image import paint_cells
 from model_kit.core.grow.cards import CardDials, card_parts
 from model_kit.core.grow.mesh import crown_normals, grown_parts, leaf_lean
 from model_kit.core.grow.rules import RuleReader, load_rules
-from model_kit.core.grow.skeleton import load_skeleton, save_skeleton
+from model_kit.core.grow.skeleton import MESH_VERSION, load_skeleton, save_skeleton
 from model_kit.core.manifest import View, load_pack
 from model_kit.core.scene import SKELETON_SUFFIX, load_scene, stage_manifests
 from model_kit.core.sight import Sight, view_floor
@@ -216,17 +216,17 @@ def test_grown_pack_loads(tmp_path):
 
 
 def test_a_buds_v2_tree_is_meshed_from_the_view_the_pack_declares(tmp_path):
-    """`add_grown` meshes a buds-v2 skeleton (bar 02's, grown from a rules file without
-    `tubes.sides`) with the sight of the piece's view (5 m, here) and the pack's crease angle (35):
+    """`add_grown` meshes a buds-v2 skeleton (bar 02's) with the sight of the piece's view (5 m, here) and the pack's crease angle (35):
     the triangles in the pack are those of `grown_parts` for that sight, and not those of the same
-    tree meshed the buds-v1 way with fixed sides."""
+    tree meshed the original way with fixed sides."""
     v2 = _redbud()
     assert v2.info["mesh"] == MESH_VERSION and not v2.sides.any()
-    v1 = dataclasses.replace(v2, sides=np.array([12, 9, 7, 5, 4]), info={**v2.info, "mesh": MESH_V1})
+    fixed = dataclasses.replace(v2, sides=np.array([12, 9, 7, 5, 4]),
+                                info={k: v for k, v in v2.info.items() if k != "mesh"})
     out, _, _ = _build(tmp_path, draco=False, sk=v2)
     piece = load_pack(out / "grove.pack.json", STYLE).pieces[PIECE]
     assert piece.measured["tris"] == sum(len(t) for t in grown_parts(v2, SIGHT).values())
-    assert piece.measured["tris"] != sum(len(t) for t in grown_parts(v1, None).values())
+    assert piece.measured["tris"] != sum(len(t) for t in grown_parts(fixed, None).values())
 
 
 def test_exported_parts_match_skeleton(plain, tmp_path):
@@ -287,7 +287,8 @@ import bpy
 from model_kit.blender import build, grow, runner
 from model_kit.core.errors import ManifestError
 from model_kit.core.grow.mesh import LeafLean
-from model_kit.core.grow.buds import MESH_VERSION, _read
+from model_kit.core.grow.skeleton import MESH_VERSION
+from model_kit.core.grow.buds import _read
 from model_kit.core.grow.rules import RuleReader, load_rules
 from model_kit.core.grow.skeleton import load_skeleton
 from model_kit.core.manifest import View

@@ -14,11 +14,20 @@ reference rig they give those lengths back.
 - **slide**: a clip's supports do not slide while it stands. A standing sample is one outside the
   clip's seat windows (`seat_windows`: the `seat_when` windows, the whole clip when there are
   none); a clip with no `seat` stands at every sample. Only pairs of consecutive samples that both
-  stand are measured. Per sample the support's lowest point (by y) is followed, the first
-  of them where several are lowest within `COMPARE_TOL` (a flat sole); a support is
-  planted at a standing sample when that point is within `FLOOR_OF_EFFECTOR` times its `r`.
-  Between two consecutive planted samples the lowest point may move at most `SLIDE_OF_EFFECTOR`
-  times `r` across the floor (x and z).
+  stand are measured. A support is planted at a standing sample when its lowest point is within
+  `FLOOR_OF_EFFECTOR` times its `r` of y 0, and each of its points that low is on the floor. Friction
+  holds a planted foot, so between two planted samples some place of the patch that is on the
+  floor at both stays where it is: the heel or the toe of a foot that rocks or rolls, the ball of
+  one that pivots. The slide is the travel across the floor (x and z) of the place that moves
+  least, and it may be at most `SLIDE_OF_EFFECTOR` times `r`. The place may lie between the mesh's
+  points, so the answer does not hang on how the sole is cut: a patch that moves as one flat body
+  carries a mix of its points by the same mix of their steps, so the slide is the distance from no
+  step at all to the convex hull of the points' steps. A foot that turns about a place inside its own
+  patch, its middle too, is therefore no slide, nor is a small slide made in the same step as a
+  turn about such a place. Points that do not move as one flat body, to within the slide limit (the
+  two feet of one support, a heel and a toe that part), have no place between them: there the point
+  that moves least is read. A pair with no point on the floor at both samples (a roll faster than the
+  samples) shows neither a slide nor its absence, so it is `Unmeasured`: sample the clip finer.
 - **stand**: gravity loads a standing body's supports, so one off the ground is held up by effort
   and lifts only on purpose. In a `stand` clip, at each sample
   outside the support's `lifts` windows (a step, a hop, with a why), the support's lowest point is
@@ -31,8 +40,9 @@ reference rig they give those lengths back.
   windows. The samples hold no show flag (a player may hide a prop by visibility, and the kit
   writes every prop pose at every sample), so the rule reads what the clip asks of the prop. A
   sample uses the prop when a clip hold names it (its `ref` is on the prop, or its `who` is the
-  prop), a target names it (its `ref` is on the prop, or it is the target's `tool`): a hold at
-  the samples of its `when` windows, a target at the sample nearest its `key`. Every using sample
+  prop), a target names it (its `ref` is on the prop, or it is the target's `tool`), or the body sits on
+  it (the clip's `seat` is on the prop): a hold at the samples of its `when` windows, a target at
+  the sample nearest its `key`, a seat at the samples of its seat windows. Every using sample
   must lie in a show window. Being shown while unused is not a finding.
 
 The floor, slide and pop rules are judged only as they will be seen (a design call of this kit),
@@ -45,7 +55,9 @@ nothing here. A piece with no `view` is judged as before, with no floor and no l
 
 Plants, one unit per measured item, built from the clip's samples and manifest alone (never from a
 rule's verdict): sink one body vertex `CALIBRATION_FAIL` floor tolerances under y 0; slide one
-planted support sample by `CALIBRATION_FAIL` slide tolerances (away from the slide it already has);
+planted support sample by `CALIBRATION_FAIL` slide tolerances (away from the slide it already has),
+or, for a support that turns so fast that this leaves a place still, set it down as it stood a
+sample before and slide that;
 lift one support by `CALIBRATION_FAIL` times its stand band at its first judged sample (a support
 sunk too far for that is set that high above the floor instead); move one vertex of the last sample
 `CALIBRATION_FAIL` pop tolerances from its start (away from where it is); narrow the prop's show
@@ -60,10 +72,11 @@ candidate makes fail stops the run (`BlindCheck`).
 Coverage. A rule with nothing to measure in a clip is a plain `not applicable` line: no loop, no
 props, a clip seated at every sample for the slide rule, a rig that names no supports, a support
 never planted in two consecutive samples, a clip whose posture is not `stand` (stand), a support
-lifted at every sample, a prop no hold, target or tool uses, a loop that starts at its last
+lifted at every sample, a prop no hold, target, tool or seat uses, a loop that starts at its last
 sample (its seam has no jump). Missing data is `Unmeasured`: a clip
 with no samples or no rig, no body shells (floor, pop), no radius to measure by (no chain and no
-support to size it), a support with no sampled points, and, for the stand rule, a clip with no
+support to size it), a support with no sampled points or with a planted pair that has no point on
+the floor at both samples, and, for the stand rule, a clip with no
 posture or a `stand` clip on a rig that names no supports.
 
 The check measures clips, not a recipe, so `kinds` is empty.
@@ -85,11 +98,11 @@ from model_kit.core.errors import Unmeasurable
 from model_kit.core.manifest import Clip, Ref, RigSpec, anchor, seat_windows
 from model_kit.core.metagate import Finding, PlantUnit, Unmeasured
 from model_kit.core.scene import ClipSamples, RigRest, SceneCtx, due, rig_spec, with_clip_copy
+from model_kit.core.strips import convex_hull
 from model_kit.core.supports import body_radius, support_radius
 from model_kit.core.targets import sample_at
 from model_kit.core.tolerances import (
     CALIBRATION_FAIL,
-    COMPARE_TOL,
     FLOOR_OF_EFFECTOR,
     POP_OF_EFFECTOR,
     SKIN_OF_EFFECTOR,
@@ -226,32 +239,62 @@ def _floor(c: _Clip, ids: list[int]) -> Finding | None:
                    f"{-c.floor:.4f} at frame {c.samples.times[worst]:g}", FLOOR)
 
 
-def _planted(c: _Clip, group: str) -> tuple[np.ndarray, np.ndarray]:
-    """(the lowest point of the group at each sample, whether it is planted and standing there)."""
+def _one_body(before: np.ndarray, after: np.ndarray, give: float) -> bool:
+    """Whether one flat turn and shift carries the points (n, 2) to within `give` of where they went."""
+    was, now = ((p - p.mean(axis=0)) @ (1.0, 1j) for p in (before, after))
+    turn = (was.conj() * now).sum()
+    return bool(np.abs(now - was * (turn / abs(turn) if turn else 1.0)).max() <= give)
+
+
+def _least_step(before: np.ndarray, after: np.ndarray, give: float) -> np.ndarray:
+    """The shortest step (x, 0, z) across the floor of any place of a patch whose points (n, 3) move
+    from `before` to `after`: for a patch that moves as one flat body, to within `give`, the point
+    nearest 0 of the convex hull of the steps, and for any other the step of the point that moves least."""
+    before, after = before[:, [0, 2]], after[:, [0, 2]]
+    steps = after - before
+    if not _one_body(before, after, give):
+        x, z = steps[np.argmin((steps * steps).sum(axis=1))]
+        return np.array([x, 0.0, z])
+    ring = convex_hull(steps)
+    edge = np.roll(ring, -1, axis=0) - ring
+    if len(ring) > 2 and (edge[:, 0] * ring[:, 1] <= edge[:, 1] * ring[:, 0]).all():
+        return np.zeros(3)  # 0 is inside: left of every edge of a counter-clockwise ring
+    long = (edge * edge).sum(axis=1)
+    t = np.clip(-(ring * edge).sum(axis=1) / np.where(long > 0, long, 1.0), 0.0, 1.0)
+    near = ring + t[:, None] * edge
+    x, z = near[np.argmin((near * near).sum(axis=1))]
+    return np.array([x, 0.0, z])
+
+
+def _planted(c: _Clip, group: str) -> tuple[dict[int, np.ndarray], list[int]]:
+    """({s: the step across the floor of the place that moves least, of the patch on the floor at
+    both samples of the pair (s - 1, s)}, the pairs planted at both samples with no such patch).
+    Only pairs that stand at both samples."""
     pts = np.asarray(c.samples.groups[group], dtype=float)
-    height = pts[:, :, 1]
-    lowest = height.min(axis=1)
-    # A flat sole's points are all lowest, equal but for float noise, so a bare argmin picks the heel
-    # at one sample and the toe at the next on some processors. The first of the tied points is
-    # followed instead: one point, at every sample where the sole is flat.
-    low = pts[np.arange(len(pts)), np.argmax(height <= lowest[:, None] + COMPARE_TOL, axis=1)]
-    return low, (lowest <= c.planted_within(group)) & c.standing()
-
-
-def _pairs(planted: np.ndarray) -> list[int]:
-    """The samples s whose pair (s - 1, s) has the foot planted (and standing) at both."""
-    return [s for s in range(1, len(planted)) if planted[s] and planted[s - 1]]
+    down = (pts[:, :, 1] <= c.planted_within(group)) & c.standing()[:, None]
+    give = SLIDE_OF_EFFECTOR * c.radii[group]  # less than this is no slide: the give of a skin
+    steps: dict[int, np.ndarray] = {}
+    rolled: list[int] = []
+    for s in range(1, len(pts)):
+        if not (down[s].any() and down[s - 1].any()):
+            continue
+        both = down[s] & down[s - 1]
+        if not both.any():
+            rolled.append(s)
+            continue
+        steps[s] = _least_step(pts[s - 1, both], pts[s, both], give)
+    return steps, rolled
 
 
 def _slide(c: _Clip, group: str, ids: list[int]) -> Finding | None:
-    low, planted = _planted(c, group)
+    steps, _ = _planted(c, group)
     tol = SLIDE_OF_EFFECTOR * c.radii[group]
     keep = set(ids)
     worst = None
-    for s in _pairs(planted):
+    for s, step in steps.items():
         if s not in keep and s - 1 not in keep:
             continue
-        d = float(np.hypot(*(low[s] - low[s - 1])[[0, 2]]))
+        d = float(np.linalg.norm(step))
         if d > tol and (worst is None or d > worst[0]):
             worst = (d, s)
     if worst is None or not _seen(c, f"{c.clip.name} slide {group}", worst[0]):
@@ -310,8 +353,12 @@ def _on_prop(c: _Clip, ref: Ref, prop_id: str) -> bool:
 
 
 def _uses(c: _Clip, prop_id: str) -> list[int]:
-    """The samples where a hold, a target or a tool of the clip names the prop."""
+    """The samples where a hold, a target, a tool or the seat of the clip is on the prop."""
     used: set[int] = set()
+    prop, seat = c.clip.props[prop_id], c.clip.seat
+    if (seat is not None and (seat.pack, seat.piece) == (prop.pack, prop.piece)
+            and _on_prop(c, seat, prop_id)):
+        used |= set(due(c.samples.times, seat_windows(c.clip)).tolist())
     for hold in c.clip.holds:
         if hold.who == prop_id or _on_prop(c, hold.ref, prop_id):
             used |= set(due(c.samples.times, hold.when).tolist())
@@ -351,6 +398,7 @@ class _Work:
     pop: bool = False
     props: list[str] = dataclasses.field(default_factory=list)
     gaps: list[Gap] = dataclasses.field(default_factory=list)
+    lines: list[str] = dataclasses.field(default_factory=list)  # what a measured item leaves out
 
 
 def _support_gap(c: _Clip, group: str) -> str | None:
@@ -381,10 +429,21 @@ def _work(c: _Clip) -> _Work:
         for group in supports:
             if (why := _support_gap(c, group)) is not None:
                 gap(SLIDE, why, f"slide {group}", measured=False)
-            elif not _pairs(_planted(c, group)[1]):
-                gap(SLIDE, "the support is never planted in two samples in a row", f"slide {group}")
-            else:
+                continue
+            steps, rolled = _planted(c, group)
+            if steps:
                 w.slides.append(group)
+            if rolled:
+                times = c.samples.times
+                why = (f"{len(rolled)} planted pair(s) with no point of the support on the floor at "
+                       f"both samples, the first at frames {times[rolled[0] - 1]:g} and "
+                       f"{times[rolled[0]]:g}: sample the clip finer")
+                if steps:
+                    w.lines.append(Unmeasured(f"{NAME}: skipped ({why}): {name} slide {group}"))
+                else:
+                    gap(SLIDE, why, f"slide {group}", measured=False)
+            elif not steps:
+                gap(SLIDE, "the support is never planted in two samples in a row", f"slide {group}")
     # stand
     posture = c.clip.posture
     if posture is None:
@@ -417,7 +476,7 @@ def _work(c: _Clip) -> _Work:
         if _uses(c, prop_id):
             w.props.append(prop_id)
         else:
-            gap(PROP, "not used by a hold, target or tool", f"prop {prop_id}")
+            gap(PROP, "not used by a hold, target, tool or seat", f"prop {prop_id}")
     return w
 
 
@@ -504,14 +563,16 @@ def _floor_unit(c: _Clip) -> PlantUnit:
 
 def _slide_unit(c: _Clip, group: str) -> PlantUnit:
     """Move the planted support away from the slide it already has, at the first, the middle and
-    the last sample that completes a planted pair."""
-    low, planted = _planted(c, group)
+    the last sample that completes a planted pair. A support that turns there can be left with a
+    place that stays still, so the same samples follow with the support as it stood one sample
+    before, moved whole."""
+    steps, _ = _planted(c, group)
     cands = []
-    for s in first_middle_last(_pairs(planted)):
-        step = low[s] - low[s - 1]
-        away = _direction(np.array([step[0], 0.0, step[2]]))
+    for whole, s in [(whole, s) for whole in (False, True) for s in first_middle_last(list(steps))]:
         pts = np.array(c.samples.groups[group], dtype=float)
-        pts[s] += _offset(c, away, SLIDE_OF_EFFECTOR, c.radii[group])
+        if whole:
+            pts[s] = pts[s - 1]
+        pts[s] += _offset(c, _direction(steps[s]), SLIDE_OF_EFFECTOR, c.radii[group])
         cands.append(("slides", _with(c.ctx, c.clip.name, groups={**c.samples.groups, group: pts}),
                       {s}))
     return unit(f"{c.clip.name} slide {group}", cands, rule=SLIDE)
@@ -642,8 +703,11 @@ class ClipHygiene:
         sights: dict[str, Sight | None] = {}
         for clip in ctx.clips.values():
             c = _prepare(ctx, clip, sights)
-            lines += [c] if isinstance(c, Unmeasured) else [
-                gap.line(NAME) for gap in _work(c).gaps]
+            if isinstance(c, Unmeasured):
+                lines.append(c)
+                continue
+            work = _work(c)
+            lines += [*(gap.line(NAME) for gap in work.gaps), *work.lines]
         return list(dict.fromkeys(lines + self._floor_lines(ctx)))
 
     def _floor_lines(self, ctx: SceneCtx) -> list[str]:

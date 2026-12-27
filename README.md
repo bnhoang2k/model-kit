@@ -35,7 +35,8 @@ lidar-scanned trees. A redbud and a young sweetgum, from one grower.
 
 ## Use it
 
-You need [uv](https://docs.astral.sh/uv/) and Blender. Run this in your project folder:
+You need [uv](https://docs.astral.sh/uv/) and Blender. The kit is tested on macOS and Linux; it has
+not been tested on Windows. Run this in your project folder:
 
 ```bash
 uvx --from git+https://github.com/bnhoang2k/model-kit model-kit init
@@ -55,6 +56,9 @@ reference piece, states how close the model is seen from, builds, and runs the g
 model-kit gate path/to/scene
 model-kit sheet lamp.pack.json --piece Lamp --style style.json
 ```
+
+In a Python project the kit is a dependency of the project: write `uv run model-kit` in place of
+`model-kit`.
 
 The gate prints `passed`, `partial` or `failed: n`, and a line for each finding. The sheet draws
 the piece in five views beside its reference piece, at one scale, with a 1 m post.

@@ -195,69 +195,13 @@ shipped vertex of the first part both meshes hold, and the same units move one o
 
 ## near-crease
 
-A drawn line follows a real edge. The runtime outline draws an edge when the turn between its two
-faces is over the style's one crease angle (`dials.edges.crease_deg`). Two faults follow, on
-every part but those of shape `cable` or `decal` and of the roles that draw no outline (`eyes`,
-`skip_outline`):
-
-- **Rule A, an ambiguous edge.** An edge whose turn lies within its band of the crease angle can
-  flip between builds. The band is how far the position rounding of the shipped file
-  (`measured.export.position_bits`: a Draco step over the part's own box, or float32 spacing when
-  it is null) can move the turn, from the dihedral angle's gradient. On a part bound to more than
-  one bone the turn is also read at every clip sample of its rig: an edge fails when its drawn
-  state differs between two samples (or the rest pose), or a sample brings it within its band. A
-  band wider than `CREASE_BAND_CAP_OF_ANGLE` x the crease angle belongs to a sliver face: the part
-  gets one `sliver` finding and the edge is not called a near crease. A piece with no
-  `measured.export` is `Unmeasured` for this rule.
-- **Rule B, a dangling dash.** The drawn edges of a part join into lines. A vertex with exactly
-  one drawn edge, not on an open boundary (a leaf card's rim has one), is a line end, and it
-  fails at any angle. It is read at rest and, on a part bound to more than one bone, at every
-  clip sample. It is judged only as it will be seen: a line end whose stub (the drawn edges from
-  the end to the next junction or the other end) is shorter than one arcminute at the piece's
-  `view.nearest_m` (`EYE_RESOLUTION_ARCMIN`) is dropped and counted in a coverage line, and so is
-  one whose stub lies wholly on a side the view lists as `hidden`. A piece with no `view` is
-  judged at every line end, however short or hidden its stub.
-
-A piece that declares `outlined: false` (with an `outlined_why`) is skipped with a
-not-applicable line: its shipping look draws no outline on it, so no line can dash or flip.
-
-Limit and sources: the crease angle is the style's; the band is the dihedral gradient of
-Bridson, Marino and Fedkiw 2003, Section 4 (https://www.cs.ubc.ca/~rbridson/docs/cloth2003.pdf),
-with each corner moved by sqrt(3) / 2 of a step; the cap is `CREASE_BAND_CAP_OF_ANGLE` (a stated
-design share, set before any bar was measured). Drafting leaves tangent edges out of orthographic
-views (Ford, Engineering Graphics and Design; SolidWorks help) as supporting evidence.
-
-Items: `<pack>:<piece> <part> edge <i> near`, `... edge <i> bends across`, `... sliver` and
-`... line end <v>`. A style that draws no outline prints a not-applicable line; a style with no
-`crease_deg` is `Unmeasured`. Plants, one per rule per piece: an edge folded to half its band
-over the crease angle; a skinned edge bent across the angle at one clip sample; a vertex of a
-smooth part raised until the edges around it draw and their neighbours do not. The check must
-flag each.
+The rules, limits, items and plants are the assembly's: see "near-crease" in
+`kinds/assembly/rules.md`. On a plant, a leaf card's rim is an open boundary, so a drawn edge that
+ends on it is no line end; and a tree drawn without outlines declares `outlined: false`.
 
 ## detail
 
-A curve has the facets the eye can see at the distance the piece is seen from, and no more. An
-edge under the style's crease angle shades smooth, so it stands for a curve; the two flat faces
-that meet there differ from that curve by a gap, the sagitta `(w / 2) tan(turn / 4)`, with `w`
-the narrower face's height over the edge. Each piece declares `view.nearest_m`, the nearest
-distance in real metres its viewer's eye comes from, and why. Every smooth edge of every part but
-those of shape `decal` and of the roles that draw no outline is judged at rest in real metres
-(`units_per_metre`); no camera is assumed, and an edge whose two faces both look toward a side
-the `view` lists as `hidden` is left out.
-
-- **Rule 1, blocky.** The worst edge's sagitta is over `nearest_m x tan(EYE_RESOLUTION_ARCMIN)`.
-- **Rule 2, finer than the eye.** Take an edge out and its two faces become one chord; the old
-  corner then stands off it by the edge's merged gap. For a ring of equal faces that is
-  `4 cos^2(turn / 4)` times the sagitta (a ring with half its segments); for unequal faces, such
-  as a string kinked over a nut, it is `a b sin(turn) / sqrt(a^2 + b^2 + 2 a b cos(turn))` with
-  `a` and `b` the faces' heights over the edge, which is more. A part fails when its largest
-  merged gap still passes rule 1 and its largest smooth turn doubled stays under the crease angle
-  (past it, halving would add a drawn line). It is measured by gap, never by triangle size, so
-  the small triangles at a sphere's pole are not waste.
-
-An edge is smooth when its turn is under the crease angle and over the rounding a float32 mesh
-carries (the rounding band at the float32 step), so a flat quad's diagonal is not smooth and a
-finely cut curve is, whatever the piece's size.
+The rules, limits, items and plants are the assembly's: see "detail" in `kinds/assembly/rules.md`.
 
 A limb can turn sharply where it grew so; a tree is not a hose bent smooth. Where a bend's
 bands leave no room for an arc wider than the tube, the mesher does not round it (the arc would
@@ -266,15 +210,6 @@ view or lies in a trunk's root flare. Then the node that crowds the bend is drop
 a longer band, as long as every point the limb grew through stays inside its wall. A crease whose
 band is shared with another bend may still fold its mitre's inner wall a little. The build does not
 refuse either, and adds no finding of its own: this check judges their edges like any other edge.
-
-Limit and source: `EYE_RESOLUTION_ARCMIN` (1.0), the minimum angle of resolution of normal sight
-(EyeWiki, https://eyewiki.aao.org/Visual_Acuity_Testing_in_Adults, secondary; a design call of
-this kit); about 0.29 mm a metre. No triangle count is compared with a limit. A part with no smooth
-edge (a box) is not applicable; a piece with no `view` or a style with no `crease_deg` is
-`Unmeasured`. Items: `<pack>:<piece> <part> blocky at <D> m` and
-`... finer than the eye at <D> m`. Plants, one per rule per piece: a part scaled about its
-centroid until its worst sagitta is twice the limit, and one until its largest merged gap is half
-of it; when scaling cannot make the waste, the piece is declared from far enough away instead.
 
 ## reference-range
 
@@ -313,23 +248,20 @@ belong to another file. A rules file missing from the scene is `Unmeasured`, so 
 `partial`. A skeleton with no hashes (one saved before the bud grower, or a measured tree) is not applicable: a
 coverage line says so, and it never fails.
 
-Plants, one for each rule: the crown widened past the upper end of its range; the bare wood drawn in
-below the lower end; the leaves below the crown-base line removed (or all lifted over it); the lowest
-leaf moved under the lower end; and the skeleton's hash of each file changed. A range that starts at
-0 has nothing below it, and a line says so.
+Plants, one for each rule, built from the crown wood's widest width and the leaves' heights alone,
+never from the check's own spread:
+- Spread over: the crown is scaled across x and z about the trunk until its spread is at least
+  `RANGE_PLANT_OVER` x the upper end. The spread is at least half the wood's widest width, so twice
+  the target over that width does it. Height and crown base do not change.
+- Spread under: every leaf is taken off and the bare wood drawn in below the lower end.
+- Crown base over: every leaf whose node sits below `RANGE_PLANT_OVER` x the upper end is removed. A
+  tree with no leaf above that line has all its leaves lifted until the lowest sits on it.
+- Crown base under: the lowest leaf is moved under the lower end.
+- Species file, kit file: the skeleton's hash of that file is changed.
+A range that starts at 0 has nothing below it, and a line says so.
 
 Tolerance factor: `RANGE_PLANT_OVER` (1.1), used only by the plants. The ranges are the
 tolerance.
-
-Plants, one unit for each range key a judged piece has, built from the crown wood's widest width and
-the leaves' heights alone, never from the check's own spread:
-- Too wide: the crown is scaled across x and z about the trunk by the factor that puts at least
-  `RANGE_PLANT_OVER` x the upper end of the spread range into the spread (the spread is at least
-  half the wood's widest width, so twice the target over that width does it). Height and crown
-  base do not change.
-- Bare below: every leaf whose node sits below `RANGE_PLANT_OVER` x the upper end of the
-  crown-base range of the height is removed. A tree with no leaf above that line has all its
-  leaves lifted until the lowest sits on it.
 
 ## Tree-file checks
 

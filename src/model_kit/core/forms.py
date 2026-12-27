@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from .errors import ManifestError
 from .manifest.forms import (
     DEFORM_AXES,
     BlobForm,
@@ -241,7 +242,8 @@ def _flatten(verts: np.ndarray, flat: Flatten) -> np.ndarray:
     c = sign * verts[:, col]
     c_max = float(c.max())
     if c_max <= flat.start:
-        return out
+        raise ManifestError(f"a flatten along {flat.axis} starts at {flat.start:g} and the part "
+                            f"reaches only {c_max:g} there: it would change nothing")
     past = c > flat.start
     t = (c[past] - flat.start) / (c_max - flat.start)
     c[past] = flat.start + (flat.end - flat.start) * (1.0 - (1.0 - t) ** 3)

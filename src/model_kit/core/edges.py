@@ -33,6 +33,7 @@ import numpy as np
 
 from model_kit.core import geom
 from model_kit.core.errors import ManifestError
+from model_kit.core.geom import face_areas
 from model_kit.core.tolerances import CREASE_BAND_CAP_OF_ANGLE
 
 
@@ -133,7 +134,7 @@ def interior_edges(tris: np.ndarray, weld: float) -> EdgeSet:
     return EdgeSet(v, wings, faces, turns_deg(points, v, wings), points, corners, boundary)
 
 
-def position_step(piece, points: np.ndarray, style=None) -> np.ndarray | None:
+def position_step(piece, points: np.ndarray) -> np.ndarray | None:
     """How far a corner of one part of `piece` can sit from where the build put it, per corner
     (V,): the size of one step of the shipped file's position storage. None when the piece has no
     `measured.export`, because then the file's precision is unknown.
@@ -142,8 +143,7 @@ def position_step(piece, points: np.ndarray, style=None) -> np.ndarray | None:
     its own bounding box: a step is the largest side of the part's box over `2 ** position_bits`.
     With `position_bits` null the file keeps float32, whose step at a coordinate is the spacing
     between neighbouring float32 values there (`numpy.spacing`); a corner takes the largest of
-    its three. `style` is accepted for the callers that hold it and is not read: the step is in
-    the pack's own units already."""
+    its three. The step is in the pack's own units."""
     export = (piece.measured or {}).get("export")
     if export is None:
         return None
@@ -246,7 +246,7 @@ def face_widths(tris: np.ndarray, edges: EdgeSet) -> np.ndarray:
     """Per edge (E, 2), the height of each of its two faces over the edge (`2 * area / edge
     length`), in the units of `tris`. `EdgeSet.faces` indexes the rows of `tris`."""
     tris = np.asarray(tris, dtype=float).reshape(-1, 3, 3)
-    area = 0.5 * np.linalg.norm(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), axis=1)
+    area = face_areas(tris)
     length = np.linalg.norm(edges.points[edges.v[:, 0]] - edges.points[edges.v[:, 1]], axis=1)
     return 2.0 * area[edges.faces] / length[:, None]
 

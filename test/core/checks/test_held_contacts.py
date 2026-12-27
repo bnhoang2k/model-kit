@@ -909,23 +909,37 @@ def test_a_cord_that_rests_on_the_strip_it_is_plugged_in_has_its_plants_caught(m
     assert run_gate([Clearance()], ctx, None).status == "passed"
 
 
+def against_a_step(into, named, connector=True):
+    """The cord lies on the strip's housing and its plug stands `into` a block of it, the cord
+    `rests_on` the piece `named`."""
+    ctx = plugged(connector=connector, plug_y=(0.03, 0.05))
+    strip = ctx.pieces["kit:Strip"].parts
+    step = box((0.12 - into, 0.03, 0.0), (0.2, 0.06, 0.05))  # at 0 its face is flush with the plug's end
+    strip = {**strip, "housing": np.concatenate([strip["housing"], step])}
+    layout = ctx.layouts["yard"]
+    cord = dataclasses.replace(layout.placements["cord"], rests_on=named)
+    layout = dataclasses.replace(layout, placements={**layout.placements, "cord": cord})
+    return dataclasses.replace(ctx, layouts={"yard": layout}, pieces={
+        **ctx.pieces, "kit:Strip": PieceGeom("Strip", strip)})
+
+
 @pytest.mark.parametrize("into", [0.0, 0.004], ids=["flush", "4 mm in"])
 def test_a_plug_seated_in_the_host_is_no_touch_beside(into):
-    # the cord lies on the strip's housing and its plug stands against a block of it: the seat of
-    # the plug is the connector's to judge
-    def lying(connector):
-        ctx = plugged(connector=connector, plug_y=(0.03, 0.05))
-        strip = ctx.pieces["kit:Strip"].parts
-        step = box((0.12 - into, 0.03, 0.0), (0.2, 0.06, 0.05))  # its face is flush with the plug's end
-        strip = {**strip, "housing": np.concatenate([strip["housing"], step])}
-        layout = ctx.layouts["yard"]
-        cord = dataclasses.replace(layout.placements["cord"], rests_on="strip")
-        layout = dataclasses.replace(layout, placements={**layout.placements, "cord": cord})
-        return dataclasses.replace(ctx, layouts={"yard": layout}, pieces={
-            **ctx.pieces, "kit:Strip": PieceGeom("Strip", strip)})
+    # the seat of the plug is the connector's to judge
+    assert said(against_a_step(into, "strip", connector=False)) == [("yard cord rests on strip", SIDE)]
+    assert said(against_a_step(into, "strip")) == []
 
-    assert said(lying(connector=False)) == [("yard cord rests on strip", SIDE)]
-    assert said(lying(connector=True)) == []
+
+@pytest.mark.parametrize("into", [0.0, 0.004], ids=["flush", "4 mm in"])
+def test_a_plug_that_touches_two_faces_is_not_sunk_where_no_contact_is_named(into):
+    assert said(against_a_step(into, None)) == []
+
+
+@pytest.mark.parametrize("named, item", [("strip", "yard cord rests on strip"), (None, "yard cord x strip")])
+def test_a_plug_sunk_into_one_of_the_two_faces_it_touches_is_found(named, item):
+    (found,) = Clearance().run(against_a_step(0.015, named))
+    assert (found.item, found.rule) == (item, "plug depth")
+    assert "share 0.0150 of depth" in found.detail
 
 
 def test_a_neighbour_named_for_one_contact_beside_is_quiet():

@@ -23,7 +23,7 @@ from run_limits import HANG
 from model_kit import bake, compare
 from model_kit.core.errors import ManifestError
 
-pytestmark = pytest.mark.blender
+pytestmark = [pytest.mark.blender, pytest.mark.browser]
 
 LONG_SIDE = 128
 ROUNDING = 2 / 255
@@ -144,6 +144,8 @@ def lamp_glow(names):
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(compare, "load_scene", load_scene)
+        # the bake holds the pack's own glow; that a stage and a bake must agree is tested apart
+        patch.setattr(compare, "record_differences", lambda *args: [])
         yield
 
 

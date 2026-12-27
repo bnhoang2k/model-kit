@@ -20,6 +20,7 @@ import numpy as np
 from mathutils import Vector
 
 from model_kit.blender.build import G3, B
+from model_kit.blender.export import deform_groups, skinned, strongest
 from model_kit.core.errors import ManifestError
 from model_kit.core.forms import chain_weights
 from model_kit.core.manifest import Bind, Bone, Chain
@@ -84,17 +85,12 @@ def make_armature(root: bpy.types.Object, name: str, bones: Sequence[Bone]) -> b
     return obj
 
 
-def _skinned_to(armature: bpy.types.Object) -> list[bpy.types.Object]:
-    return [ob for ob in bpy.data.objects if ob.type == "MESH"
-            and any(m.type == "ARMATURE" and m.object == armature for m in ob.modifiers)]
-
-
 def effector_radius(armature: bpy.types.Object, chain: Chain,
                     contact_groups: Mapping[str, Sequence[str]]) -> float:
     """How far the effector's contact patch reaches along its bone, from the patch centre.
 
-    The patch is every vertex, at rest, whose strongest deform group is in
-    `contact_groups[chain.effector_group]`. The result is the largest (v - c) . axis, with c the
+    The patch is every vertex, at rest, whose strongest deform group, as the exported labels have it
+    (`export.strongest`), is in `contact_groups[chain.effector_group]`. The result is the largest (v - c) . axis, with c the
     patch centroid and axis the effector bone's unit head-to-tail. No such vertex raises.
     """
     if chain.effector_group not in contact_groups:
@@ -104,15 +100,13 @@ def effector_radius(armature: bpy.types.Object, chain: Chain,
     if bone is None:
         raise ManifestError(f"effector bone {chain.effector!r} is not in armature "
                             f"{armature.name!r}")
-    deform = {b.name for b in armature.data.bones if b.use_deform}
+    deform = deform_groups(armature)
     to_armature = armature.matrix_world.inverted()
     picked: list[Vector] = []
-    for ob in _skinned_to(armature):
-        names = {g.index: g.name for g in ob.vertex_groups if g.name in deform}
-        for v in ob.data.vertices:
-            weights = [(g.weight, names[g.group]) for g in v.groups if g.group in names]
-            if weights and max(weights)[1] in wanted:
-                picked.append(to_armature @ ob.matrix_world @ v.co)
+    for ob in skinned(armature):
+        picked += [to_armature @ ob.matrix_world @ v.co
+                   for v, group in zip(ob.data.vertices, strongest(ob, deform), strict=True)
+                   if group in wanted]
     if not picked:
         raise ManifestError(f"effector {chain.effector!r}: no skinned vertex has one of "
                             f"{sorted(wanted)} as its strongest deform group")

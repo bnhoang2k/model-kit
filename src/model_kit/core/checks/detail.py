@@ -63,6 +63,7 @@ from model_kit.core.edges import (
     sagittas,
     smooth_edges,
 )
+from model_kit.core.geom import face_normals
 from model_kit.core.metagate import Finding, Plant, PlantUnit, Unmeasured
 from model_kit.core.scene import SceneCtx
 from model_kit.core.sight import seen_distance, seen_floor
@@ -103,7 +104,7 @@ def faces_on_sides(tris: np.ndarray, sides: Collection[str]) -> np.ndarray:
     outward normal points most toward (the meshes are wound outward). A face with no area
     belongs to none."""
     tris = np.asarray(tris, dtype=float).reshape(-1, 3, 3)
-    normal = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    normal = face_normals(tris)
     axis = np.abs(normal).argmax(axis=1)
     sign = np.sign(normal[np.arange(len(normal)), axis])
     out = np.zeros(len(tris), dtype=bool)

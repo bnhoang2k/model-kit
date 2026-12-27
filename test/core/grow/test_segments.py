@@ -5,7 +5,15 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from model_kit.core.grow.segments import Clearance, Limb, left_out, make_limbs
+from model_kit.core.grow.segments import (
+    Clearance,
+    Limb,
+    _meeting,
+    _piece_boxes,
+    gap_shares,
+    left_out,
+    make_limbs,
+)
 from model_kit.core.grow.shape import CLEAR_SUBSTEPS, SELF_PIECE_OF_WINDOW
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -15,7 +23,7 @@ CLEARANCE = 1.2
 
 def _self_pair(s0_a, s1_a, s0_b, s1_b, r):
     one = lambda x: np.array([x], dtype=float)
-    return bool(left_out(np.array([True]), one(0), one(0), one(s0_a), one(s1_a), one(s0_b),
+    return bool(left_out(np.array([True]), one(s0_a), one(s1_a), one(s0_b),
                          one(s1_b), one(r), one(r), one(0.0), one(0.0), one(0.0), one(0.0),
                          CLEARANCE)[0])
 
@@ -33,7 +41,7 @@ def test_window_scales_with_radius():
 
 def test_other_limbs_are_never_in_the_window():
     one = lambda x: np.array([x], dtype=float)
-    out = left_out(np.array([False]), one(0), one(0), one(0.0), one(0.01), one(0.0), one(0.01),
+    out = left_out(np.array([False]), one(0.0), one(0.01), one(0.0), one(0.01),
                    one(0.06), one(0.06), one(0.0), one(0.0), one(0.0), one(0.0), CLEARANCE)
     assert not out[0]
 
@@ -89,3 +97,21 @@ def test_make_limbs_cuts_a_thin_limb_by_a_thick_one():
     safe = 0.3 - (0.05 + 0.005 + 1.2 * 0.005)  # arc length at which the twig meets the clearance
     assert safe - 0.6 / CLEAR_SUBSTEPS < twig.keep <= safe  # cut at the start of a piece
     assert twig.out_pts[-1, 0] == pytest.approx(0.3 - twig.keep)
+
+
+@pytest.mark.parametrize("share", [0.1, 0.5, 2.0])
+def test_two_pieces_nearer_than_the_share_have_boxes_that_meet(share):
+    """The stop-short rule measures only pieces whose boxes meet, so the pad must hold the share.
+    Straight pieces side by side are the hard case: only the pads close the space between them."""
+    rng = np.random.default_rng(1)
+    n = 400
+    p1 = rng.uniform(-1, 1, size=(n, 3))
+    q1 = p1 + [0.0, 1.0, 0.0]
+    r1, r2 = rng.uniform(0.1, 0.3, size=(2, n))
+    off = np.zeros((n, 3))
+    off[:, 0] = r1 + r2 + rng.uniform(0.0, 0.999, size=n) * share * np.minimum(r1, r2)
+    p2, q2 = p1 + off, q1 + off
+    gap, thinner = gap_shares(p1, q1, r1, r1, p2, q2, r2, r2)
+    assert (gap < share * thinner).all()
+    met = _meeting(*_piece_boxes(p1, q1, r1, r1, share), *_piece_boxes(p2, q2, r2, r2, share))
+    assert np.diagonal(met).all()

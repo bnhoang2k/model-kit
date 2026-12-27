@@ -4,17 +4,25 @@ a scene that holds any skeleton as a branching piece beside one assembly piece."
 from __future__ import annotations
 
 import dataclasses
-import json
 from functools import cache
 from pathlib import Path
 
 import numpy as np
 
-from model_kit.core.grow.buds import MESH_VERSION, grow_buds
+from model_kit.core.checks.branching._pairs import placements
+from model_kit.core.grow.buds import grow_buds
 from model_kit.core.grow.cards import card_dials, card_parts
-from model_kit.core.grow.mesh import grown_parts, leaf_lean, leaf_part_name
+from model_kit.core.grow.mesh import grown_parts, leaf_lean, leaf_part_name, needs_sight
 from model_kit.core.grow.rules import KIT_RULES, load_rules
-from model_kit.core.grow.skeleton import CONE, DOME, Skeleton, check_skeleton, limb_at, unit
+from model_kit.core.grow.skeleton import (
+    CONE,
+    DOME,
+    MESH_VERSION,
+    Skeleton,
+    check_skeleton,
+    limb_at,
+    unit,
+)
 from model_kit.core.manifest import Frame, Listed, Pack, Part, Piece, Recipe, View
 from model_kit.core.scene import PieceGeom, SceneCtx, piece_key
 from model_kit.core.sight import Sight, sight_for
@@ -62,19 +70,6 @@ def shipped_lite(species: str, seed: int) -> Skeleton:
     path, height_m, _ = SHIPPED[species]
     return grow_buds(load_rules(path, kit=KIT_RULES), piece=PIECE, height_m=height_m, seed=seed,
                      lite=True, units_per_metre=UPM)
-
-
-def v2_rules_file(species: str, folder: Path) -> Path:
-    """A copy of the fixture species' rules in `folder` without `tubes.sides` and `lite.tube_sides`
-    (and the rows only they cite): the rules of a buds-v2 tree, whose sides come from the view."""
-    data = json.loads((GROW_FIXTURES / f"{species}.rules.json").read_text())
-    for key in ("tubes.sides", "lite.tube_sides"):
-        del data["params"][key]
-    drop = ("tubes.sides", "lite.tree-line")
-    data["rows"] = [row for row in data["rows"] if row["id"] not in drop]
-    path = folder / f"{species}.rules.json"
-    path.write_text(json.dumps(data))
-    return path
 
 
 @cache
@@ -265,18 +260,24 @@ def _piece(name: str, kind: str, listed, parts) -> Piece:
 def grown_ctx(sk: Skeleton | None, *, parts: dict[str, np.ndarray] | None = None,
               listed_from: Skeleton | None = None, sight: Sight | None = None) -> SceneCtx:
     """A scene: pack `grove` with the branching piece `Tree` (the skeleton's parts, or `parts`)
-    and the assembly piece `Crate`. `sk` None leaves the skeleton out. A buds-v2 skeleton takes
-    its tube sides from `sight`; the older meshes ignore it."""
+    and the assembly piece `Crate`. `sk` None leaves the skeleton out. A grown skeleton takes its
+    tube sides from `sight`; with none given, `Tree` declares `TREE_VIEW`, the style a crease
+    angle, and the sight is that view's. A skeleton of the original mesh needs none."""
     source = listed_from or sk
+    seen = sight is None and needs_sight(source)
+    style, view = (VIEWED_STYLE, TREE_VIEW) if seen else (STYLE, None)
+    if seen:
+        sight = tree_sight()
     grown = grown_parts(source, sight)
     shipped = grown if parts is None else parts
     listed, part_rows = _listed_and_parts(source, grown)
     crate_rows = (Listed("board", "Board", "test", 0.01, None),)
     crate_parts = (Part("box", "board", "box", None, "box", "solid", (), None),)
-    pack = Pack(PACK, UPM, {PIECE: _piece(PIECE, "branching", listed, part_rows),
+    tree = dataclasses.replace(_piece(PIECE, "branching", listed, part_rows), view=view)
+    pack = Pack(PACK, UPM, {PIECE: tree,
                             BOX: _piece(BOX, "assembly", crate_rows, crate_parts)})
     return SceneCtx(
-        style=STYLE, packs={PACK: pack}, clips={},
+        style=style, packs={PACK: pack}, clips={},
         pieces={piece_key(PACK, PIECE): PieceGeom(PIECE, dict(shipped)),
                 piece_key(PACK, BOX): PieceGeom(BOX, {"box": block(0.1, 0.1)})},
         samples={}, rigs={}, rig_of_clip={},
@@ -285,8 +286,15 @@ def grown_ctx(sk: Skeleton | None, *, parts: dict[str, np.ndarray] | None = None
 
 
 VIEWED_STYLE = dataclasses.replace(STYLE, dials={**STYLE.dials, "edges": {
-    "crease_deg": 35.0, "crease_why": "the test style's shading angle"}})
+    "outline": None, "crease_deg": 35.0, "crease_why": "the test style's shading angle"}})
 VIEW = View(1.0, "a test tree, seen from a metre")
+TREE_VIEW = View(5.0, "a test tree, seen from the path beside it")
+
+
+def tree_sight() -> Sight:
+    """The sight `grown_ctx` meshes a grown skeleton with."""
+    piece = dataclasses.replace(_piece(PIECE, "branching", (), ()), view=TREE_VIEW)
+    return sight_for(piece, VIEWED_STYLE, UPM)
 
 
 def viewed_ctx(sk: Skeleton, *, meshed_with: Sight | None = None, view: View | None = VIEW
@@ -361,6 +369,11 @@ def plants_caught(check, ctx) -> list[tuple[str, bool]]:
             out.append((plants[0].label if plants else f"no plant: {planted.item}",
                         any(caught(check, p) for p in plants)))
     return out
+
+
+def place_pair(sk: Skeleton, x: int, y: int, share: float) -> Skeleton | None:
+    """The best of `_pairs.placements`, or None when there is none."""
+    return next(placements(sk, x, y, share), None)
 
 
 def limb_index(sk: Skeleton, name: str) -> int:

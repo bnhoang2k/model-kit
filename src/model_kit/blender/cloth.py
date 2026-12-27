@@ -21,7 +21,8 @@ inputs (two runs gave one vertex hash), and it is the slow step: about 27 s for 
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 import bmesh
@@ -163,7 +164,8 @@ class Drape:
     midsurface in the piece frame (glTF) and `mid_uv` (V, 2) its flat-sheet coordinates in metres
     from the sheet's corner; `grid` (nx + 1, nz + 1, 3) the frozen simulation grid in the piece
     frame; `under` and `over` how far the part's two sides stand from the midsurface (along its
-    normal toward and away from the supports); `size` the sheet's (length, width) in metres."""
+    normal toward and away from the supports); `size` the sheet's (length, width) in the pack's units, of which
+    a metre has `units_per_metre`."""
 
     ob: bpy.types.Object
     name: str
@@ -177,6 +179,7 @@ class Drape:
     seconds: float
     levels: int
     colliders: list = field(default_factory=list)
+    units_per_metre: float = 1.0
 
 
 def _world_tris(ob) -> np.ndarray:
@@ -261,12 +264,42 @@ def _settle(mid: np.ndarray, trees, solids, target: float) -> tuple[np.ndarray, 
     return out, near
 
 
+@contextmanager
+def _in_metres(colliders, metre: float) -> Iterator[tuple[list, bpy.types.Collection]]:
+    """The colliders as the solver meets them, in a collection of their own so that the sheet meets
+    nothing else: themselves where a world unit is a metre, else copies of a metre's size. Blender cuts the solver's distances to its own limits (a millimetre at the least), so a
+    scene of another size cannot be simulated as it stands."""
+    group = bpy.data.collections.new("model_kit_drape_tmp")
+    bpy.context.scene.collection.children.link(group)
+    made = []
+    try:
+        if metre == 1.0:
+            for ob in colliders:
+                group.objects.link(ob)
+            yield list(colliders), group
+            return
+        dg = bpy.context.evaluated_depsgraph_get()
+        for ob in colliders:
+            me = bpy.data.meshes.new_from_object(ob.evaluated_get(dg), depsgraph=dg)
+            me.transform(Matrix.Scale(1.0 / metre, 4) @ ob.matrix_world)
+            made.append(bpy.data.objects.new("model_kit_drape_tmp", me))
+            group.objects.link(made[-1])
+        yield made, group
+    finally:
+        for ob in made:
+            me = ob.data
+            bpy.data.objects.remove(ob)
+            bpy.data.meshes.remove(me)
+        bpy.data.collections.remove(group)
+
+
 def _run_sim(grid_world: np.ndarray, faces, pinned: list[int], colliders, sim: ClothSim,
-             frames: int, reach: float) -> tuple[np.ndarray, float]:
-    """Simulate the sheet (world points) and return its frozen world points and the seconds the
+             frames: int, reach: float, only) -> tuple[np.ndarray, float]:
+    """Simulate the sheet (points in metres) and return its frozen points and the seconds the
     run took. `reach` is how far the solver holds the sheet off a collider, split evenly between
-    the cloth's collision distance and the collider's outer thickness. The colliders' Collision
-    modifiers and the temporary object are removed after."""
+    the cloth's collision distance and the collider's outer thickness. The sheet
+    meets only the collection `only`. The colliders' Collision modifiers and the temporary object
+    are removed after."""
     import time
 
     scene = bpy.context.scene
@@ -294,6 +327,7 @@ def _run_sim(grid_world: np.ndarray, faces, pinned: list[int], colliders, sim: C
     cs.use_collision, cs.distance_min = True, reach / 2.0
     cs.collision_quality = sim.collision_quality
     cs.use_self_collision, cs.self_distance_min = sim.self_collision, sim.self_distance
+    cs.collection = only
     mod.point_cache.frame_start, mod.point_cache.frame_end = 1, frames
     keep = (scene.frame_start, scene.frame_end, scene.frame_current)
     scene.frame_start, scene.frame_end = 1, frames
@@ -385,8 +419,8 @@ def drape(name: str, root, mat: bpy.types.Material, *, size: tuple[float, float]
     limit off its colliders, so the cloth's underside stands half the eye limit off the nearest:
     it touches its supports within the contact length and crosses none, which the build checks
     and raises on. It also raises when the cloth crosses itself: a bend tighter than half the
-    thickness. `mat` is the face material. Lengths in the pack's units; the UV is metres from the
-    sheet's corner."""
+    thickness. `mat` is the face material. Lengths are in the pack's units, but `hold` and the
+    settings of `sim` are in metres, and so is the UV, from the sheet's corner."""
     sim = sim or ClothSim()
     length, width = size
     if not (length > 0 and width > 0 and thickness > 0 and 0 < cell < min(length, width)
@@ -408,12 +442,17 @@ def drape(name: str, root, mat: bpy.types.Material, *, size: tuple[float, float]
     # wound so the face normal is the sheet's local +y (away from the supports)
     faces = [(idx[i, j], idx[i, j + 1], idx[i + 1, j + 1], idx[i + 1, j])
              for i in range(nx) for j in range(nz)]
-    pinned = [int(k) for k, (a, b) in enumerate(zip(ss.ravel(), tt.ravel(), strict=True))
+    in_metres = zip(ss.ravel() / units_per_metre, tt.ravel() / units_per_metre, strict=True)
+    pinned = [int(k) for k, (a, b) in enumerate(in_metres)
               if hold.s[0] <= a <= hold.s[1] and hold.t[0] <= b <= hold.t[1]]
     if not pinned:
         raise ManifestError(f"drape {name!r}: the hold {hold} holds no vertex of the sheet")
     scale = float(to_world.to_scale()[0])
-    frozen, seconds = _run_sim(world, faces, pinned, colliders, sim, frames, reach * scale)
+    metre = units_per_metre * scale
+    with _in_metres(colliders, metre) as (met, only):
+        frozen, seconds = _run_sim(world / metre, faces, pinned, met, sim, frames,
+                                   reach / units_per_metre, only)
+    frozen = frozen * metre
     print(f"DRAPE simulated {len(frozen)} points, {frames} frames in {seconds:.1f} s", flush=True)
     uv = np.stack([ss + length / 2, tt + width / 2], axis=-1).reshape(-1, 2) / units_per_metre
 
@@ -466,7 +505,7 @@ def drape(name: str, root, mat: bpy.types.Material, *, size: tuple[float, float]
     normals = np.array([G3((rot @ Vector(tuple(map(float, n)))).normalized()) for n in mid_n])
     return Drape(ob, name, to_piece(mid), normals, mid_uv, to_piece(frozen).reshape(nx + 1, nz + 1, 3),
                  thickness / 2.0, thickness / 2.0, (length, width), seconds, levels,
-                 list(colliders))
+                 list(colliders), units_per_metre)
 
 
 # --- the fringe --------------------------------------------------------------------------
@@ -492,6 +531,9 @@ def fringe(name: str, d: Drape, mat: bpy.types.Material, *, edges: Sequence[str]
     bad = [e for e in edges if e not in EDGES]
     if bad or not edges:
         raise ManifestError(f"fringe {name!r}: edges must be some of {EDGES}, got {list(edges)}")
+    if units_per_metre != d.units_per_metre:
+        raise ManifestError(f"fringe {name!r}: units_per_metre is {units_per_metre:g}, and its throw "
+                            f"{d.name!r} was draped at {d.units_per_metre:g}")
     if not knot < pitch:
         raise ManifestError(f"fringe {name!r}: a knot {knot} across does not fit a pitch {pitch}")
     L, W = d.size

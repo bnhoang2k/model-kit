@@ -763,11 +763,6 @@ def test_public_names_survive_the_split() -> None:
 # --- mount kinds, part roles, spacing ------------------------------------------------------
 
 
-def _edit_piece(data: dict, piece: str, **changes) -> dict:
-    data["pieces"][piece].update(changes)
-    return data
-
-
 def test_mount_kinds_are_the_three(tmp_path):
     assert MOUNT_KINDS == ("rest", "power", "signal")
     for kind in MOUNT_KINDS:

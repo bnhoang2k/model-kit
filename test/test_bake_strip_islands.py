@@ -12,8 +12,7 @@ import numpy as np
 import pytest
 
 from model_kit.blender import bake_strips
-from model_kit.core import strips
-from model_kit.core.checks import seam_jump
+from model_kit.core import islands, strips
 from model_kit.core.strips import strip_texels
 
 WIDTH = 2.0 * strip_texels()
@@ -107,7 +106,7 @@ def within_bound(before, after) -> bool:
 
 # The width `seam-jump` reads an island's seams in, in the pixels the strips are laid in: the
 # doubled grid, where WIDTH is twice the strip's shipped texels.
-READABLE = 2.0 * seam_jump.least_readable_width()
+READABLE = 2.0 * islands.least_readable_width()
 
 
 def least_height(px) -> float:

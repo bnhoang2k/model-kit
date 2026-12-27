@@ -45,7 +45,11 @@ from model_kit.core.grow.shape import (
 from model_kit.core.grow.skeleton import Skeleton, arc_lengths
 from model_kit.core.metagate import Plant, PlantUnit
 from model_kit.core.scene import SceneCtx
-from model_kit.core.tolerances import CROSS_OF_RADIUS, NEAR_OF_RADIUS
+from model_kit.core.tolerances import (
+    CROSS_OF_RADIUS,
+    NEAR_OF_RADIUS,
+    SEAT_ZONE_OPENS_OF_RADIUS,
+)
 
 # Piece pairs measured at once: a memory bound, not a tolerance.
 CHUNK = 4096
@@ -257,7 +261,7 @@ def limb_pairs(sk: Skeleton, only: Collection[tuple[int, int]] | None = None, *,
         return []
     pc = {k: np.concatenate([part[k] for part in parts]) for k in parts[0]}
     p, q, ra, rb = pc["p"], pc["q"], pc["ra"], pc["rb"]
-    limb, seg, s0, s1 = pc["limb"], pc["seg"], pc["s0"], pc["s1"]
+    limb, s0, s1 = pc["limb"], pc["s0"], pc["s1"]
     pad = (np.maximum(ra, rb) * (1.0 + reach))[:, None]
     si, sj = _box_pairs(np.minimum(p, q) - pad, np.maximum(p, q) + pad)
     swap = limb[si] > limb[sj]
@@ -274,7 +278,7 @@ def limb_pairs(sk: Skeleton, only: Collection[tuple[int, int]] | None = None, *,
     z = np.array([shared.get((int(k // n_limbs), int(k % n_limbs)), (0.0, 0.0))
                   for k in pairs]).reshape(-1, 2)
     thick = np.maximum(ra, rb)  # each piece's thicker end
-    out = left_out(li == lj, seg[si], seg[sj], s0[si], s1[si], s0[sj], s1[sj], thick[si],
+    out = left_out(li == lj, s0[si], s1[si], s0[sj], s1[sj], thick[si],
                    thick[sj], seat[li], seat[lj], z[inverse, 0], z[inverse, 1], opens)
     si, sj, key = si[~out], sj[~out], key[~out]
     if not len(si):
@@ -291,10 +295,16 @@ def limb_pairs(sk: Skeleton, only: Collection[tuple[int, int]] | None = None, *,
             for k in first]
 
 
-def related(sk: Skeleton) -> set[tuple[int, int]]:
-    """Every parent-and-child or sibling limb pair (i, j), i < j (for the measure script)."""
-    out = {(int(p), i) for i, p in enumerate(sk.parent) if p >= 0}
-    return out | set(_sibling_pairs(sk, None))
+def near_pairs(sk: Skeleton, only: Collection[tuple[int, int]] | None = None
+               ) -> list[tuple[int, int, float, float]]:
+    """`limb_pairs` out to a near miss, the one search the crossing and near-miss checks both read:
+    a pair that overlaps passes the wider box test too, so it is in the list with the same numbers.
+    Kept for the run, by the skeleton."""
+    wanted = None if only is None else frozenset(only)
+    return memo.cached(
+        "limb pairs", (id(sk), wanted),
+        lambda: limb_pairs(sk, wanted, reach=NEAR_OF_RADIUS, opens=SEAT_ZONE_OPENS_OF_RADIUS),
+        hold=(sk,))
 
 
 # --- placing a limb against another (plants and calibration) -----------------------------------
@@ -354,12 +364,6 @@ def placements(sk: Skeleton, x: int, y: int, share: float, after: float = 0.0
             pts = np.array(sk.pts)
             pts[sk.start[x]:sk.start[x + 1]] = moved
             yield dataclasses.replace(sk, pts=pts)
-
-
-def place_pair(sk: Skeleton, x: int, y: int, share: float, after: float = 0.0
-               ) -> Skeleton | None:
-    """The best of `placements`, or None when there is none."""
-    return next(placements(sk, x, y, share, after), None)
 
 
 def unrelated(sk: Skeleton, x: int) -> list[int]:

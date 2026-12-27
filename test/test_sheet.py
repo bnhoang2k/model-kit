@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import struct
 import sys
 from pathlib import Path
 
@@ -16,8 +17,28 @@ from model_kit.sheet import SheetRow, ortho_width, plan_sheet, resolve_views
 FIXTURES = Path(__file__).resolve().parent / "core" / "fixtures"
 
 
+def write_glb(path: Path, piece: str, low: float, top: float, drop: float = 0.0) -> None:
+    """A .glb of `piece` holding one triangle from y `low` to y `top`, in a part node that stands
+    `drop` under the root, which itself stands off its place as a placed pack's does."""
+    points = np.array([[0, low + drop, 0], [0.1, top + drop, 0], [0, top + drop, 0.1]], "<f4")
+    blob = points.tobytes()
+    head = json.dumps({
+        "asset": {"version": "2.0"}, "buffers": [{"byteLength": len(blob)}],
+        "bufferViews": [{"buffer": 0, "byteLength": len(blob)}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                       "min": points.min(axis=0).tolist(), "max": points.max(axis=0).tolist()}],
+        "meshes": [{"name": "m", "primitives": [{"attributes": {"POSITION": 0}}]}],
+        "nodes": [{"name": piece, "children": [1], "translation": [3.0, 7.0, 1.0]},
+                  {"name": f"{piece}/body", "mesh": 0, "translation": [0.0, -drop, 0.0]}],
+    }).encode()
+    head += b" " * (-len(head) % 4)
+    path.write_bytes(struct.pack("<4sII", b"glTF", 2, 28 + len(head) + len(blob))
+                     + struct.pack("<I4s", len(head), b"JSON") + head
+                     + struct.pack("<I4s", len(blob), b"BIN\0") + blob)
+
+
 def make_pack(folder: Path, name: str, piece: str, kind: str, top: float, units: float,
-              width: float = 0.6, rigged: bool = False) -> Path:
+              width: float = 0.6, rigged: bool = False, low: float = 0.0) -> Path:
     """A pack.json (from the shop fixture) holding one piece, with its .glb beside it. The
     piece is `width` units wide and deep, centred on the origin."""
     data = json.loads((FIXTURES / "shop.pack.json").read_text())
@@ -31,7 +52,7 @@ def make_pack(folder: Path, name: str, piece: str, kind: str, top: float, units:
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{name}.pack.json"
     path.write_text(json.dumps(data))
-    (folder / f"{name}.glb").write_bytes(b"glTF")
+    write_glb(folder / f"{name}.glb", piece, low, top, drop=0.3)
     style = json.loads((FIXTURES / "shop.style.json").read_text())
     style["units_per_metre"] = units
     (folder / "style.json").write_text(json.dumps(style))
@@ -133,6 +154,25 @@ def row(height_m: float, width_m: float = 0.0) -> SheetRow:
 
 FRONT = [("front", 0.0, 8.0)]
 PAGE = [("page", 14.0, 52.0)]
+
+
+def test_a_hanging_piece_is_planned_down_to_its_lowest_point(world, tmp_path):
+    pack, style, _ = world
+    hung = make_pack(tmp_path / "hung", "shop", "Lamp", "assembly", 0.05, 0.5, low=-0.6)
+    (lamp,) = plan_sheet(hung, "Lamp", hung.parent / "style.json", "none", None)
+    assert lamp.low_m == pytest.approx(-1.2)  # 0.5 units a metre
+    assert "0.1 m tall" in lamp.label and "1.2 m below" in lamp.label
+    (bench,) = plan_sheet(pack, "Bench", style, "none", None)
+    assert bench.low_m == 0.0 and "below" not in bench.label
+    # the cell's middle and its span take the hanging part in, at every view
+    assert sheet.centre_height([lamp]) == pytest.approx((1.0 - 1.2) / 2)
+    for view in resolve_views(load_style(style), sheet.VIEWS):
+        half = ortho_width([lamp], [view]) / 2
+        right, up = sheet._camera_axes(*view[1:])
+        tx, tz = sheet.target_xz(lamp, view[1])
+        foot = np.array([-0.6, -1.2, 0.6]) - [tx, sheet.centre_height([lamp]), tz]
+        assert abs(foot @ right) < half
+        assert abs(foot @ up) < half * sheet.CELL[1] / sheet.CELL[0], view[0]
 
 
 def test_ortho_width_shared():

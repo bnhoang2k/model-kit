@@ -24,8 +24,8 @@ only because it allows what float32 storage can move the points it compares.
 The finish (`bake_cut.triangulate_cdt`) triangulates a polygon only when its triangles cover it.
 
 A corner the cut places lies on its polygon's plane, computed in float64, and only float32 storage
-moves it: each coordinate by at most half a unit in the last place, `F32_EPS / 2 x |c|`, so the
-corner by at most `F32_EPS / 2 x |p|`, `p` its place. The test holds each new corner to that bound
+moves it: each coordinate by at most half a unit in the last place, `FLOAT32_EPS / 2 x |c|`, so the
+corner by at most `FLOAT32_EPS / 2 x |p|`, `p` its place. The test holds each new corner to that bound
 from the plane of the nearest polygon of the part before the cut.
 """
 
@@ -41,7 +41,7 @@ from bake_fixtures import BOUND_SHADE
 from run_limits import HANG
 
 from model_kit.blender import runner
-from model_kit.core.checks.seam_jump import F32_EPS
+from model_kit.core.tolerances import FLOAT32_EPS
 
 pytestmark = pytest.mark.blender
 
@@ -225,11 +225,11 @@ def test_the_hidden_area_is_the_area_lying_on_the_part(probe, name):
 @pytest.mark.parametrize("name", list(SCENES))
 def test_the_cut_places_its_corners_on_the_source_polygon(probe, name):
     """Each corner the cut made lies on the plane of its polygon before the cut, to within what
-    float32 storage of the corner can move it: `F32_EPS / 2 x |p|`."""
+    float32 storage of the corner can move it: `FLOAT32_EPS / 2 x |p|`."""
     rows = np.array(probe[name]["corners"][SCENES[name][1]], dtype=np.float64)
     assert len(rows), probe[name]["lines"]
     off, reach = rows[:, 0], rows[:, 1]
-    bound = F32_EPS / 2.0 * reach
+    bound = FLOAT32_EPS / 2.0 * reach
     worst = int(np.argmax(off / bound))
     assert (off <= bound).all(), (f"{int((off > bound).sum())} of {len(off)} corners off; worst "
                                   f"{off[worst]:.3g} m against {bound[worst]:.3g} m")

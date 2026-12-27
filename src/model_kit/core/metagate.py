@@ -257,6 +257,10 @@ class Verdict:
     allowed: list[str] = field(default_factory=list)
     timings: list[Timing] = field(default_factory=list)
 
+    def __post_init__(self) -> None:
+        if self.status == "passed" and self.failed:
+            raise ValueError(f"a verdict with {self.failed} finding(s) is not `passed`")
+
 
 EXIT = {"passed": 0, "failed": 1, "partial": 1}
 
@@ -397,9 +401,14 @@ def _prove_skipped(check: Check, caught: _Catcher, skipped: list[PlantUnit], cov
         blind.append(f"{check.name}: {unit.name}")
 
 
+def catches(check: Check, plant: Plant) -> bool:
+    """Whether the check catches the plant, by the gate's own rule: run on the planted copy over the
+    plant's scope and samples, it reports the plant's rule on the plant's item."""
+    return _Catcher(check)(plant)
+
+
 class _Catcher:
-    """Whether a check catches a plant: run on the planted copy over the plant's scope, it reports
-    the plant's rule on the plant's item. The last copy's findings are kept, so that units of several
+    """`catches` for one check and many plants. The last copy's findings are kept, so that units of several
     rules that share one planted copy measure it once."""
 
     def __init__(self, check: Check) -> None:
@@ -433,9 +442,8 @@ def emit_lines(verdict: Verdict) -> None:
 def emit(verdict: Verdict) -> int:
     """Print the stderr lines (`emit_lines`) and one status line to stdout."""
     emit_lines(verdict)
-    status = "failed" if verdict.status == "passed" and verdict.failed > 0 else verdict.status
-    print(f"failed: {verdict.failed}" if status == "failed" else status)
-    return EXIT[status]
+    print(f"failed: {verdict.failed}" if verdict.status == "failed" else verdict.status)
+    return EXIT[verdict.status]
 
 
 def exit_code_for(exc: BaseException) -> int:

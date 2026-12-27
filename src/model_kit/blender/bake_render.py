@@ -73,7 +73,10 @@ point that lies inside a still part stops the bake with a message naming both
             Light is held on the mesh's own normal: for the bake, every link into a shader's
             `Normal` or `Coat Normal` input is cut (`unlink_normals`) and put back afterwards,
             also when the bake raises (`relink_normals`), because the light map is far too coarse
-            to hold a pattern's bumps. The spec may carry `skip`, a list of steps to leave out,
+            to hold a pattern's bumps. A still material that glows by itself (the .glb's
+            emission) has its glow switched off for every layer and every reflection picture and
+            put back before the export (`mute_glow`, `restore_glow`), and the bake prints
+            `GLOW <placement>: <parts>: ...`. The spec may carry `skip`, a list of steps to leave out,
             a hook for tests: `"normals"` keeps the links, `"contact_cut"` leaves out the cut
             before the unwrap, `"strips"` leaves out the strip layout, `"shows"` weighs every
             seen face of a tube or a torus as one in place of its picture share. A stage never
@@ -118,37 +121,47 @@ from model_kit.blender import build, runner
 from model_kit.blender.bake_cut import Surfaces, cut_and_see, part_geometry
 from model_kit.blender.bake_reflect import centre_of, inside, nearest_point, render
 from model_kit.blender.bake_strips import lay_strips
+from model_kit.blender.picture_files import write_exr
 from model_kit.blender.stage_scene import (
     camera_frame,
     glow_object,
     link_glow,
     make_light,
+    own_glow,
     to_blender,
 )
-from model_kit.core.bake_data import BakeData, gltf_node_materials, hidden_reason
-from model_kit.core.bake_grid import judged_masks, layer_record, shrink_covered
+from model_kit.core.bake_data import (
+    BakeData,
+    gltf_node_materials,
+    hidden_reason,
+    placement_of,
+    texels,
+)
+from model_kit.core.bake_grid import judged_texels, layer_record, shrink_covered
 from model_kit.core.bake_record import MANIFEST, REFLECTION_UNITS, UNITS, VERSION, layer_file
 from model_kit.core.checks.lightmap_overlap import overlap_findings
-from model_kit.core.checks.seam_jump import (
-    F32_EPS,
-    NORMAL_DIGITS,
-    WELD,
-    normal_noise,
-    same_normal,
-)
 from model_kit.core.errors import ManifestError
 from model_kit.core.glb import glb_mesh_attributes, read_glb_json
+from model_kit.core.islands import NORMAL_DIGITS, WELD, normal_noise, same_normal
+from model_kit.core.joined import root_of
 from model_kit.core.strips import strip_texels, unroll
-from model_kit.core.tolerances import UNWRAP_ANGLE_DEG
+from model_kit.core.tolerances import FLOAT32_EPS, UNWRAP_ANGLE_DEG
 
 if GLTF_NORMAL_DIGITS != NORMAL_DIGITS:  # the check's rule rests on the exporter's rounding
     raise RuntimeError(f"the glTF exporter rounds normals to {GLTF_NORMAL_DIGITS} decimals, but "
-                       f"seam_jump.NORMAL_DIGITS is {NORMAL_DIGITS}; set it to match")
+                       f"islands.NORMAL_DIGITS is {NORMAL_DIGITS}; set it to match")
 
 LIGHTMAP = "lightmap"
 STAGE = "@@"  # on a name while placements are imported
 FILE_NORMAL = "file_normal"  # the corner attribute `store_file_normals` writes
 RAYS_LONG_SIDE = 256
+# How far outside a camera's view a point is still tried, as a share of its distance: far over
+# float32's 1.2e-7, so rounding never leaves a point out. The exact test decides.
+VIEW_SLACK = 1e-4
+# CHOICE: how near a second polygon must lie to a ray's hit to be a tie (`FirstHit`), in float32
+# roundings of the scene's reach. A ray and its hit take a handful of roundings; a wider value only
+# asks Blender's scene, the slower judge, about more rays.
+TIE_FLOAT32_ULPS = 16
 # The points inside a triangle at which `Shows` casts its rays, barycentric: (2/3, 1/6, 1/6) and
 # its turns, each standing for a third of the triangle's area.
 SHOW_POINTS = ((2 / 3, 1 / 6, 1 / 6), (1 / 6, 2 / 3, 1 / 6), (1 / 6, 1 / 6, 2 / 3))
@@ -199,7 +212,6 @@ DILATE_PX = 2
 # an M2 Max at test quality: the joined bake's light step took 3.3 s on Metal against 262 s for
 # the per-object bake on 12 CPU threads, with the same picture (mean ratio 1.0, RMS 0.06 %).
 GPU_BACKENDS = ("METAL", "OPTIX", "CUDA", "HIP", "ONEAPI")
-INSIDE_EPS = 1e-9  # a texel centre on a triangle's edge counts as inside
 
 
 def clear() -> None:
@@ -262,6 +274,11 @@ def place(spec: dict) -> dict[str, list]:
         root.rotation_mode = "QUATERNION"
         root.rotation_quaternion = Quaternion((qw, qx, -qz, qy)).normalized()
         objects[p["id"]] = meshes_of(root)
+        for ob in root.children_recursive:
+            if ob.type == "ARMATURE" and p["id"] not in live:
+                # A still piece is lit as it rests: the import leaves a rig in its clip's first
+                # pose, and the scene folder, the camera rays and the baked .glb all hold it at rest.
+                ob.data.pose_position = "REST"
         if p["id"] in live:
             for ob in [root, *root.children_recursive]:
                 ob.hide_render = True
@@ -360,8 +377,9 @@ def camera_rays(cam: dict):
     return origin, dirs
 
 
-def in_frustum(cam: dict, point: Vector) -> bool:
-    origin, forward, right, up, half = camera_frame(cam)
+def in_frustum(cam: dict, frame: tuple, point: Vector) -> bool:
+    """Whether `point` is in the view of `cam`, whose `camera_frame` is `frame`."""
+    origin, forward, right, up, half = frame
     v = point - origin
     depth = v.dot(forward)
     if depth <= 0:
@@ -370,40 +388,107 @@ def in_frustum(cam: dict, point: Vector) -> bool:
             and abs(v.dot(up)) <= depth * half)
 
 
+def near_frustum(cam: dict, frame: tuple, points: np.ndarray) -> np.ndarray:
+    """Which `points` (n, 3) can be in the view of `cam`: `in_frustum` over an array, a little
+    wide (`VIEW_SLACK`), so the float32 sums of `in_frustum` never find one this leaves out."""
+    origin, forward, right, up = (np.array(x) for x in frame[:4])
+    v = points - origin
+    depth, wide = v @ forward, VIEW_SLACK * np.linalg.norm(v, axis=1)
+    reach = depth * frame[4] + wide
+    return ((depth > -wide) & (np.abs(v @ right) <= reach * cam["aspect"] + wide)
+            & (np.abs(v @ up) <= reach))
+
+
+def ray_tree(objs: list) -> tuple[BVHTree, np.ndarray, dict[str, int]]:
+    """The world triangles of `objs` in one tree, the polygon of each triangle counted through all
+    the objects, and each object's first polygon in that count. The triangles are the ones Blender
+    draws a polygon as, so a ray meets here the polygon it meets in the scene."""
+    verts, tris, owner, first = [], [], [], {}
+    corners = polygons = 0
+    for ob in objs:
+        me = ob.data
+        me.calc_loop_triangles()
+        tri = np.empty(len(me.loop_triangles) * 3, dtype=np.int64)
+        me.loop_triangles.foreach_get("vertices", tri)
+        poly = np.empty(len(me.loop_triangles), dtype=np.int64)
+        me.loop_triangles.foreach_get("polygon_index", poly)
+        world = part_geometry(ob)["w"]
+        verts.extend(world.tolist())
+        tris.extend((tri.reshape(-1, 3) + corners).tolist())
+        owner.append(poly + polygons)
+        first[ob.name] = polygons
+        corners += len(world)
+        polygons += len(me.polygons)
+    tree = BVHTree.FromPolygons(verts, tris, all_triangles=True)
+    return tree, np.concatenate(owner) if owner else np.zeros(0, dtype=np.int64), first
+
+
+class FirstHit:
+    """Which still polygon a ray meets first, counted through all the still objects (None for no
+    hit). The tree of `ray_tree` answers, in world coordinates. Where the ray meets an edge, two
+    polygons lie at one distance to within float32, and which of them is first is a rounding. Then
+    Blender's scene answers, which casts in each object's own frame: it is slower, and it is what
+    has always decided such a ray, so a scene baked again keeps its islands."""
+
+    def __init__(self, objs: list, origins: list[Vector]):
+        self.tree, self.owner, self.first = ray_tree(objs)
+        self.scene, self.graph = bpy.context.scene, bpy.context.evaluated_depsgraph_get()
+        points = [part_geometry(ob)["w"] for ob in objs if len(ob.data.vertices)] + [
+            np.array([origin]) for origin in origins]
+        reach = max((float(np.abs(p).max()) for p in points), default=0.0)
+        self.near = TIE_FLOAT32_ULPS * FLOAT32_EPS * reach
+
+    def __call__(self, origin: Vector, direction: Vector) -> int | None:
+        at, _normal, hit, _distance = self.tree.ray_cast(origin, direction)
+        if hit is None:
+            return None
+        polygon = self.owner[hit]
+        close = self.tree.find_nearest_range(at, self.near)
+        if all(self.owner[tri] == polygon for _at, _normal, tri, _distance in close):
+            return int(polygon)
+        found, _at, _normal, index, ob, _matrix = self.scene.ray_cast(self.graph, origin, direction)
+        return self.first[ob.name] + index if found and ob.name in self.first else None
+
+
 def see(spec: dict, still: dict[str, list]) -> dict[str, np.ndarray]:
     """For each still object, a bool array over its polygons: true where some stage camera sees
     that polygon first. Two passes. The grid: each camera casts 256 rays on its long side. The
     centroids: a polygon the grid missed (one smaller than the ray spacing) gets one ray from
-    each camera at its centroid, when the centroid is inside that camera's view. Live objects
-    are hidden, so they never block a ray."""
-    objs = {ob.name: ob for obs in still.values() for ob in obs}
-    seen = {name: np.zeros(len(ob.data.polygons), dtype=bool) for name, ob in objs.items()}
-    scene = bpy.context.scene
-    depsgraph = bpy.context.evaluated_depsgraph_get()
+    each camera at its centroid, when the centroid is inside that camera's view. The rays are cast
+    at the still objects alone, so a live one never blocks a ray. The meshes change between two
+    calls (a cut), so each call builds its own tree."""
+    objs = [ob for obs in still.values() for ob in obs]
+    meets = FirstHit(objs, [to_blender(cam["position"]) for cam in spec["cameras"]])
+    first = meets.first
+    flags = np.zeros(sum(len(ob.data.polygons) for ob in objs), dtype=bool)
+    frames = [camera_frame(cam) for cam in spec["cameras"]]
     for cam in spec["cameras"]:
         origin, dirs = camera_rays(cam)
-        for d in dirs:
-            hit, _loc, _nrm, index, ob, _mat = scene.ray_cast(depsgraph, origin, Vector(d))
-            if hit and ob.name in seen:
-                seen[ob.name][index] = True
-    grid = sum(int(flags.sum()) for flags in seen.values())
-    for name, ob in objs.items():
-        for index in np.nonzero(~seen[name])[0]:
-            centre = ob.matrix_world @ ob.data.polygons[int(index)].center
-            for cam in spec["cameras"]:
-                if not in_frustum(cam, centre):
+        hits = [meets(origin, Vector(d)) for d in dirs.tolist()]
+        flags[[h for h in hits if h is not None]] = True
+    grid = int(flags.sum())
+    for ob in objs:
+        start, polygons = first[ob.name], ob.data.polygons
+        missed = np.nonzero(~flags[start:start + len(polygons)])[0]
+        centres = np.empty(len(polygons) * 3)
+        polygons.foreach_get("center", centres)
+        m = np.array(ob.matrix_world)
+        around = centres.reshape(-1, 3)[missed] @ m[:3, :3].T + m[:3, 3]
+        for cam, frame in zip(spec["cameras"], frames, strict=True):
+            origin = to_blender(cam["position"])
+            for index in missed[near_frustum(cam, frame, around)].tolist():
+                if flags[start + index]:
                     continue
-                origin = to_blender(cam["position"])
-                hit, _loc, _nrm, hit_index, hit_ob, _mat = scene.ray_cast(
-                    depsgraph, origin, (centre - origin).normalized())
-                if hit and hit_ob.name == name and hit_index == index:
-                    seen[name][index] = True
-                    break
-    total = sum(len(flags) for flags in seen.values())
-    both = sum(int(flags.sum()) for flags in seen.values())
+                centre = ob.matrix_world @ polygons[index].center
+                if not in_frustum(cam, frame, centre):
+                    continue
+                if meets(origin, (centre - origin).normalized()) == start + index:
+                    flags[start + index] = True
+    both, total = int(flags.sum()), len(flags)
     runner.report(f"SEE grid-marked {grid}, centroid-marked {both - grid}, unseen {total - both} "
                   f"of {total} polygons")
-    return seen
+    return {ob.name: flags[first[ob.name]:first[ob.name] + len(ob.data.polygons)].copy()
+            for ob in objs}
 
 
 def add_ring(spec: dict, still: dict[str, list], seen: dict[str, np.ndarray]
@@ -691,7 +776,7 @@ def next_loops(me) -> np.ndarray:
 
 def polygon_noise(me, co: np.ndarray, verts: np.ndarray) -> np.ndarray:
     """(n_polygons,) how far float32 corners can tilt each polygon's normal
-    (`seam_jump.normal_noise`), from its corners `co[verts]` as Blender holds them (float32, the
+    (`islands.normal_noise`), from its corners `co[verts]` as Blender holds them (float32, the
     mesh's own frame, as the .glb stores them)."""
     starts = np.empty(len(me.polygons), dtype=np.int64)
     totals = np.empty(len(me.polygons), dtype=np.int64)
@@ -726,8 +811,8 @@ def smooth_corners(ob) -> np.ndarray:
     float32, rounded to `WELD` of the extent) are one place. An edge two polygons share is smooth
     when, at both its ends, the two polygons' corner normals (as the glTF exporter writes them,
     `compared_normals`) are one surface within the
-    file's own precision (`seam_jump.same_normal`, the check's rule: the exporter's rounding plus
-    how far each polygon's float32 corners can tilt its normal, `seam_jump.normal_noise`); then the
+    file's own precision (`islands.same_normal`, the check's rule: the exporter's rounding plus
+    how far each polygon's float32 corners can tilt its normal, `islands.normal_noise`); then the
     two corners at each end are one smooth corner. Joined corner by corner through smooth edges,
     faces form smooth regions. A bend the normals show, beyond that precision, parts them; a
     split that only the first UV set made does not, nor a near-flat edge whose normals differ
@@ -761,12 +846,6 @@ def smooth_corners(ob) -> np.ndarray:
     same = (lo[order][1:] == lo[order][:-1]) & (hi[order][1:] == hi[order][:-1])
     parent = np.arange(n)
 
-    def find(i: int) -> int:
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return int(i)
-
     starts = np.nonzero(np.append(True, ~same))[0]
     sizes = np.diff(np.append(starts, n))
     for s in starts[sizes == 2]:  # an edge exactly two polygons share
@@ -777,8 +856,8 @@ def smooth_corners(ob) -> np.ndarray:
         if all(same_normal(nrm[a], nrm[b], noise[a], noise[b])
                for a, b in zip(ends_i, ends_j, strict=True)):
             for a, b in zip(ends_i, ends_j, strict=True):
-                parent[find(a)] = find(b)
-    roots = np.array([find(i) for i in range(n)], dtype=np.int64)
+                parent[root_of(parent, a)] = root_of(parent, b)
+    roots = np.array([root_of(parent, i) for i in range(n)], dtype=np.int64)
     return np.unique(roots, return_inverse=True)[1].reshape(-1)
 
 
@@ -825,10 +904,8 @@ def border_loops(border: list) -> list[set[int]]:
     parent: dict[int, int] = {}
 
     def find(v: int) -> int:
-        while parent.setdefault(v, v) != v:
-            parent[v] = parent[parent[v]]
-            v = parent[v]
-        return v
+        parent.setdefault(v, v)
+        return root_of(parent, v)
 
     for e in border:
         a, b = (find(v.index) for v in e.verts)
@@ -962,10 +1039,8 @@ def cut_torus(edges: set, at: dict[int, float]) -> list[int] | None:
     parent: dict[int, int] = {}
 
     def find(f: int) -> int:
-        while parent.setdefault(f, f) != f:
-            parent[f] = parent[parent[f]]
-            f = parent[f]
-        return f
+        parent.setdefault(f, f)
+        return root_of(parent, f)
 
     left = []
     for e in sorted(edges - tree, key=lambda e: (loop_cost(e), e.index), reverse=True):
@@ -1116,9 +1191,9 @@ def stretch_scales(co: np.ndarray, uv: np.ndarray, verts: np.ndarray, tris: np.n
     On a dense mesh such a squeeze can run across many sub-texel triangles, a span the light map
     does show, and it is still missed.
 
-    Float32 cannot decide. Each corner is within `e_co = sqrt(3) / 2 x F32_EPS x m` of its true
-    place and each UV within `e_uv = sqrt(2) / 2 x F32_EPS x m` (`m` the largest coordinate
-    magnitude, as in `seam_jump.normal_noise`). An edge's world length `w` is then within `dw`,
+    Float32 cannot decide. Each corner is within `e_co = sqrt(3) / 2 x FLOAT32_EPS x m` of its true
+    place and each UV within `e_uv = sqrt(2) / 2 x FLOAT32_EPS x m` (`m` the largest coordinate
+    magnitude, as in `islands.normal_noise`). An edge's world length `w` is then within `dw`,
     the sum of its ends' `e_co`, and its UV length `u` within `du`, so it gives
     `(u - du) / (w + dw)` and `(u + du) / (w - dw)`, the least and the most its ratio can be; an
     edge no longer than `dw`, which float32 cannot place, gives neither (-inf and inf). A
@@ -1131,8 +1206,8 @@ def stretch_scales(co: np.ndarray, uv: np.ndarray, verts: np.ndarray, tris: np.n
     flat = uv[ends]  # (n_edges, 2, 2)
     w = np.linalg.norm(pos[:, 1] - pos[:, 0], axis=1)
     u = np.linalg.norm(flat[:, 1] - flat[:, 0], axis=1)
-    dw = math.sqrt(3.0) / 2.0 * F32_EPS * np.abs(pos).max(axis=2).sum(axis=1)
-    du = math.sqrt(2.0) / 2.0 * F32_EPS * np.abs(flat).max(axis=2).sum(axis=1)
+    dw = math.sqrt(3.0) / 2.0 * FLOAT32_EPS * np.abs(pos).max(axis=2).sum(axis=1)
+    du = math.sqrt(2.0) / 2.0 * FLOAT32_EPS * np.abs(flat).max(axis=2).sum(axis=1)
     placed = w > dw
     low = np.full(len(w), -np.inf)
     high = np.full(len(w), np.inf)
@@ -1154,8 +1229,8 @@ def stretch_scales(co: np.ndarray, uv: np.ndarray, verts: np.ndarray, tris: np.n
         plane = centred @ frame[:, :2].transpose(0, 2, 1)  # (n, 3, 2) in the triangle's plane
         s = np.linalg.svd(np.linalg.pinv(plane) @ (t - t.mean(axis=1, keepdims=True)),
                           compute_uv=False)  # (n, 2), largest first
-        e_co = math.sqrt(3.0) / 2.0 * F32_EPS * np.abs(c).max(axis=(1, 2))
-        e_uv = math.sqrt(2.0) / 2.0 * F32_EPS * np.abs(t).max(axis=(1, 2))
+        e_co = math.sqrt(3.0) / 2.0 * FLOAT32_EPS * np.abs(c).max(axis=(1, 2))
+        e_uv = math.sqrt(2.0) / 2.0 * FLOAT32_EPS * np.abs(t).max(axis=(1, 2))
         d = math.sqrt(3.0) * (e_uv + e_co * s[:, 0]) / width[:, 1]  # wide, so width > 0
         low[wide] = np.maximum(low[wide], s[:, 0] - d)
         high[wide] = np.minimum(high[wide], s[:, 1] + d)
@@ -1367,7 +1442,7 @@ def region_rings(points: np.ndarray, border: list[np.ndarray], reach: float):
     Returns (centre, axis, each point's height along the axis, its distance from the axis, its
     ring) or a reason it is no turned band. Two points are on one ring when their heights differ
     by less than what float32 storage can move two points `reach` from the origin, each coordinate
-    by half a unit in its last place: `F32_EPS x reach x sqrt(3)`."""
+    by half a unit in its last place: `FLOAT32_EPS x reach x sqrt(3)`."""
     if len(border) != 2 or min(len(b) for b in border) < 3:
         return "its border is not two loops"
     normals, centres = [], []
@@ -1391,7 +1466,7 @@ def region_rings(points: np.ndarray, border: list[np.ndarray], reach: float):
     rel = points - centre
     height = rel @ axis
     radius = np.linalg.norm(rel - np.outer(height, axis), axis=1)
-    tol = F32_EPS * reach * math.sqrt(3.0)
+    tol = FLOAT32_EPS * reach * math.sqrt(3.0)
     order = np.argsort(height)
     ring = np.empty(len(points), dtype=np.int64)
     ring[order] = np.concatenate([[0], np.cumsum(np.diff(height[order]) > tol)])
@@ -1560,7 +1635,7 @@ def print_strips(report: dict[str, dict]) -> None:
     each island it could not lay."""
     total: dict[str, collections.Counter] = {}
     for name, one in report.items():
-        placement = name.rsplit("/", 1)[0]
+        placement = placement_of(name)
         count = total.setdefault(placement, collections.Counter())
         for kind in ("bands", "stretched", "widened", "flat"):
             count[kind] += one[kind]
@@ -1721,43 +1796,33 @@ def set_world(halves: set) -> None:
         links.new(step.outputs["Value"], bg.inputs["Strength"])
 
 
-def texel_masks(still: dict[str, list], seen: dict[str, np.ndarray], size2: int) -> dict:
-    """For each seen part (`<placement>/<part>`), a (size2, size2) bool array (row 0 at the
-    bottom, as Blender's pixels): the texels whose centre lies in a seen lightmap triangle of that
-    part. The collapsed unseen triangles and the empty atlas are outside it."""
-    masks = {}
+def seen_texels(still: dict[str, list], seen: dict[str, np.ndarray], size2: int
+                ) -> dict[str, np.ndarray]:
+    """For each seen part (`<placement>/<part>`), the flat ids, ascending, of the texels of the
+    (size2, size2) atlas (row 0 at the bottom, as Blender's pixels) whose centre lies in a seen
+    lightmap triangle of that part or on its edge (`bake_data.texels`, as the checks count them).
+    The collapsed unseen triangles and the empty atlas are outside it."""
+    out = {}
     for obs in still.values():
         for ob in obs:
             if LIGHTMAP not in ob.data.uv_layers or not seen[ob.name].any():
                 continue
-            mask = np.zeros((size2, size2), dtype=bool)
             me = ob.data
             me.calc_loop_triangles()
-            uv = read_uv(ob) * size2
-            for tri in me.loop_triangles:
-                if not seen[ob.name][tri.polygon_index]:
-                    continue
-                a, b, c = (uv[i] for i in tri.loops)
-                x0, x1 = int(np.floor(min(a[0], b[0], c[0]))), int(np.ceil(max(a[0], b[0], c[0])))
-                y0, y1 = int(np.floor(min(a[1], b[1], c[1]))), int(np.ceil(max(a[1], b[1], c[1])))
-                x0, y0, x1, y1 = max(x0, 0), max(y0, 0), min(x1, size2 - 1), min(y1, size2 - 1)
-                det = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1])
-                if x1 < x0 or y1 < y0 or abs(det) < 1e-12:
-                    continue
-                gx, gy = np.meshgrid(np.arange(x0, x1 + 1) + 0.5, np.arange(y0, y1 + 1) + 0.5)
-                w0 = ((b[1] - c[1]) * (gx - c[0]) + (c[0] - b[0]) * (gy - c[1])) / det
-                w1 = ((c[1] - a[1]) * (gx - c[0]) + (a[0] - c[0]) * (gy - c[1])) / det
-                inside = (w0 >= -INSIDE_EPS) & (w1 >= -INSIDE_EPS) & (1 - w0 - w1 >= -INSIDE_EPS)
-                mask[y0:y1 + 1, x0:x1 + 1] |= inside
-            masks[ob.name] = mask
-    return masks
+            loops = np.empty(len(me.loop_triangles) * 3, dtype=np.int64)
+            me.loop_triangles.foreach_get("loops", loops)
+            poly = np.empty(len(me.loop_triangles), dtype=np.int64)
+            me.loop_triangles.foreach_get("polygon_index", poly)
+            out[ob.name] = texels(read_uv(ob)[loops.reshape(-1, 3)[seen[ob.name][poly]]], size2,
+                                  edges=True)
+    return out
 
 
 def left_out_parts(spec: dict, still: dict[str, list], seen: dict[str, np.ndarray]) -> dict:
     """{part: why} for each seen still part on which no pixel shows its light map: the checks'
     own rule (`bake_data.hidden_reason`), fed the materials of the part's node in the pack .glb
     the piece was imported from (`<piece>/<part>`), as glTF JSON. Their texels are left out of
-    their placement's `noise` and `error` (`bake_grid.judged_masks`)."""
+    their placement's `noise` and `error` (`bake_grid.judged_texels`)."""
     packs: dict[str, dict] = {}
     out = {}
     for p in spec["placements"]:
@@ -1834,6 +1899,40 @@ def relink_normals(cut: list) -> None:
     """Put back the links `unlink_normals` cut."""
     for tree, source, target in cut:
         tree.links.new(source, target)
+
+
+def mute_glow(still: dict[str, list]) -> list[tuple]:
+    """Switch off the glow of every still material that glows by itself, so a layer holds the
+    light of its own lights alone: left on, the glow would be in every layer and the page would
+    add it once per layer. Prints one `GLOW` line per placement, naming its glowing parts.
+    Returns `(node_tree, strength, value, source)` for each input it set to 0, `source` the socket
+    that was linked into it or None, for `restore_glow`."""
+    glowing = own_glow(slot.material for obs in still.values() for ob in obs
+                       for slot in ob.material_slots)
+    for pid, obs in still.items():
+        parts = sorted(ob.name for ob in obs
+                       if any(slot.material in glowing for slot in ob.material_slots))
+        if parts:
+            runner.report(f"GLOW {pid}: {', '.join(parts)}: the material glows by itself; the page "
+                          f"shows the glow, and the bake holds no light from it")
+    muted = []
+    for mat, inputs in glowing.items():
+        tree = mat.node_tree
+        for strength in inputs:
+            source = strength.links[0].from_socket if strength.is_linked else None
+            if source is not None:
+                tree.links.remove(strength.links[0])
+            muted.append((tree, strength, strength.default_value, source))
+            strength.default_value = 0.0
+    return muted
+
+
+def restore_glow(muted: list) -> None:
+    """Put back the glow `mute_glow` switched off."""
+    for tree, strength, value, source in muted:
+        strength.default_value = value
+        if source is not None:
+            tree.links.new(source, strength)
 
 
 def select_only(objs: list) -> None:
@@ -1976,24 +2075,6 @@ def dilate(pic: np.ndarray, filled: np.ndarray, rings: int) -> np.ndarray:
     return pic
 
 
-def write_exr(path: Path, pic: np.ndarray) -> int:
-    """Write an (n, n, 3) picture as half-float ZIP EXR, no tone mapping. Returns the bytes."""
-    n = pic.shape[0]
-    img = bpy.data.images.new("out", n, n, float_buffer=True, alpha=False)
-    img.colorspace_settings.name = "Non-Color"
-    rgba = np.ones((n, n, 4), dtype=np.float32)
-    rgba[:, :, :3] = pic
-    img.pixels.foreach_set(rgba.reshape(-1))
-    settings = bpy.context.scene.render.image_settings
-    settings.file_format = "OPEN_EXR"
-    settings.color_depth = "16"
-    settings.exr_codec = "ZIP"
-    settings.color_mode = "RGB"
-    img.save_render(str(path), scene=bpy.context.scene)
-    bpy.data.images.remove(img)
-    return path.stat().st_size
-
-
 def bake_layers(spec: dict, still: dict[str, list], seen: dict[str, np.ndarray],
                 size: int, left_out: dict | None = None) -> tuple[dict, dict]:
     """Bake every layer and write its picture; after each layer's bake, while its lights stand as
@@ -2012,11 +2093,13 @@ def bake_layers(spec: dict, still: dict[str, list], seen: dict[str, np.ndarray],
     out.mkdir(parents=True, exist_ok=True)
     size2 = 2 * size
     objs = [ob for obs in still.values() for ob in obs if seen[ob.name].any()]
-    parts = texel_masks(still, seen, size2)
-    covered = np.logical_or.reduce(list(parts.values()))  # every seen texel of the atlas
+    parts = seen_texels(still, seen, size2)
+    covered = np.zeros((size2, size2), dtype=bool)  # every seen texel of the atlas
+    for ids in parts.values():
+        covered.flat[ids] = True
     # noise and error leave out the texels of a part that shows no light map; the picture is
     # shrunk over `covered`, so its bytes do not change
-    masks = judged_masks(parts, left_out or {})
+    judged = judged_texels(parts, left_out or {})
     values = spec.get("light_values", {})
     half = max(1, spec["samples"] // 2)
     if 2 * half != spec["samples"]:
@@ -2044,6 +2127,7 @@ def bake_layers(spec: dict, still: dict[str, list], seen: dict[str, np.ndarray],
     nodes, temps = prepare_materials(objs, image)
     cutting = "normals" not in spec.get("skip", [])
     cut = unlink_normals(objs) if cutting else []
+    muted = mute_glow(still)
     points = spec.get("reflections", [])
     pictures: dict[str, dict[str, str]] = {p["id"]: {} for p in points}
     try:
@@ -2078,7 +2162,7 @@ def bake_layers(spec: dict, still: dict[str, list], seen: dict[str, np.ndarray],
             small, filled = shrink_covered(mean, covered)
             shipped = dilate(small, filled, DILATE_PX).astype(np.float16).astype(np.float32)
             # the 4 grid phases' RMS over each placement's judged texels (core/bake_grid.py)
-            noise, error = layer_record(a, b, covered, masks)
+            noise, error = layer_record(a, b, covered, judged)
             picture = layer_file(layer)
             nbytes = write_exr(out / picture, shipped)
             runner.report(f"PICTURE {picture} {nbytes} bytes ({size} px square)")
@@ -2108,6 +2192,7 @@ def bake_layers(spec: dict, still: dict[str, list], seen: dict[str, np.ndarray],
         drop_joined(joined, hidden)
     finally:
         relink_normals(cut)
+        restore_glow(muted)
     restore_materials(nodes, temps)
     bpy.data.images.remove(image)
     return record, pictures
@@ -2189,6 +2274,8 @@ def export(spec: dict, size: int, channel: dict, unseen: list, layers: dict,
     out.mkdir(parents=True, exist_ok=True)
     for ob in bpy.data.objects:  # hidden objects still ship; hide_render stays set
         ob.hide_set(False)
+        if ob.type == "ARMATURE":
+            ob.data.pose_position = "POSE"  # or the exporter writes every clip as the rest pose
         if ob.type == "MESH":
             ship_file_normals(ob)
     build.export_glb(out / f"{spec['layout']}.glb")

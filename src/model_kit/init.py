@@ -19,6 +19,7 @@ from importlib import metadata
 from pathlib import Path
 
 from model_kit import bars as bars_module
+from model_kit.blender.runner import BLENDER_ENV
 from model_kit.core.errors import ManifestError
 
 REPO = "https://github.com/bnhoang2k/model-kit"
@@ -27,7 +28,6 @@ INIT_LINE = ("For any 3D model you build or check with Blender, run `model-kit g
              "the steps it prints.")
 MARK = "model-kit guide"
 IMPORT_LINE = "@AGENTS.md"
-BLENDER_ENV = "MODEL_KIT_BLENDER"
 # A dependency line that names the kit, and the release it is pinned to.
 DEPENDS = re.compile(r"model[-_.]kit\s*(?:$|[\[@=<>~!;(])", re.IGNORECASE)
 PINNED = re.compile(r"(?:@v?|==\s*)(\d+\.\d+\.\d+)(?=$|[\s;#])")
@@ -37,8 +37,9 @@ def kit_version() -> str:
     return metadata.version("model-kit")
 
 
-def _run(cmd: list[str]) -> str:
-    done = subprocess.run(cmd, capture_output=True, text=True, check=False)
+def _run(cmd: list[str], folder: Path) -> str:
+    """Run `cmd` in `folder`: `uv add` changes the project of the folder it runs in."""
+    done = subprocess.run(cmd, cwd=folder, capture_output=True, text=True, check=False)
     if done.returncode:
         raise ManifestError(f"`{shlex.join(cmd)}` failed:\n{done.stderr.strip()}")
     return done.stdout
@@ -58,9 +59,11 @@ def guide_text() -> str:
     return _doc("AGENTS.md").read_text()
 
 
-def _change(command: list[str]) -> str:
-    """Another version is a choice someone made, so init names the command and does not run it."""
-    return f"This is {kit_version()}. To use it, run:\n  {shlex.join(command)}"
+def _change(command: list[str], folder: Path | None = None) -> str:
+    """Another version is a choice someone made, so init names the command and does not run it.
+    `folder` is where it must run, when that is not the current folder."""
+    where = "" if folder is None or folder.resolve() == Path.cwd() else f" in {folder.resolve()}"
+    return f"This is {kit_version()}. To use it, run{where}:\n  {shlex.join(command)}"
 
 
 def _dependency(project: Path) -> tuple[bool, str | None]:
@@ -90,14 +93,15 @@ def _install(root: Path) -> str:
         depends, now = _dependency(project)
         if depends and now is None:
             return ("model-kit is already a dependency of this project, with no release named. "
-                    + _change(["uv", "add", spec]))
+                    + _change(["uv", "add", spec], root))
         if depends and now != kit_version():
-            return f"this project depends on model-kit {now}. " + _change(["uv", "add", spec])
+            return f"this project depends on model-kit {now}. " + _change(
+                ["uv", "add", spec], root)
         if depends:
             return "model-kit is already a dependency of this project"
-        _run(["uv", "add", spec])
+        _run(["uv", "add", spec], root)
         return f"added model-kit {kit_version()} to pyproject.toml"
-    for line in _run(["uv", "tool", "list"]).splitlines():
+    for line in _run(["uv", "tool", "list"], root).splitlines():
         name, *rest = line.split() or [""]
         if name == "model-kit":
             now = rest[0].removeprefix("v") if rest else kit_version()
@@ -105,7 +109,7 @@ def _install(root: Path) -> str:
                 return f"model-kit {now} is installed as a uv tool. " + _change(
                     ["uv", "tool", "install", "--force", spec])
             return "model-kit is already installed as a uv tool"
-    _run(["uv", "tool", "install", spec])
+    _run(["uv", "tool", "install", spec], root)
     return f"installed model-kit {kit_version()} as a uv tool"
 
 
@@ -141,7 +145,9 @@ def run_init(args) -> int:
 def run_guide(args) -> int:
     if args.where:
         print(f"bars: {bars_module.bars_root()}")
-        print(f"kinds: {Path(__file__).resolve().parent / 'kinds'}")
+        package = Path(__file__).resolve().parent
+        print(f"kinds: {package / 'kinds'}")
+        print(f"js: {package / 'js'}")
         print(f"reference: {_doc('REFERENCE.md')}")
         return 0
     sys.stdout.write(guide_text())

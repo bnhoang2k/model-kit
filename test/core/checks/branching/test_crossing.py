@@ -1,6 +1,7 @@
 import numpy as np
 
-from model_kit.core.checks.branching._pairs import place_pair
+from model_kit.core import memo
+from model_kit.core.checks.branching._pairs import limb_pairs, near_pairs
 from model_kit.core.checks.branching.crossing import CrossingOrganic
 from model_kit.core.checks.branching.near_miss import NearMissOrganic
 from model_kit.core.metagate import Unmeasured, run_gate
@@ -9,6 +10,7 @@ from model_kit.core.tolerances import (
     CALIBRATION_PASS,
     CROSS_OF_RADIUS,
     NEAR_OF_RADIUS,
+    SEAT_ZONE_OPENS_OF_RADIUS,
 )
 
 from .branching_scene import (
@@ -18,6 +20,7 @@ from .branching_scene import (
     limb_index,
     line,
     make_skeleton,
+    place_pair,
     plants_caught,
     seat,
     small_leaves,
@@ -101,8 +104,8 @@ def _read(monkeypatch, gap, r):
 
     ctx = grown_ctx(small_tree())
     row = [(0, 1, gap, r)]
-    monkeypatch.setattr(crossing, "limb_pairs", lambda *a, **k: row)
-    monkeypatch.setattr(near_miss, "limb_pairs", lambda *a, **k: row)
+    monkeypatch.setattr(crossing, "near_pairs", lambda *a, **k: row)
+    monkeypatch.setattr(near_miss, "near_pairs", lambda *a, **k: row)
     return CHECK.run(ctx), NearMissOrganic().run(ctx)
 
 
@@ -117,3 +120,20 @@ def test_crossing_and_near_miss_meet_at_one_boundary(monkeypatch):
             crossing, near = _read(monkeypatch, gap, r)
             assert (len(crossing), len(near)) == {"crossing": (1, 0), "near": (0, 1),
                                                   None: (0, 0)}[who], (r, gap)
+
+
+def test_one_search_of_the_limb_pairs_serves_both_checks():
+    ctx = tiny_ctx()
+    with memo.session():
+        assert CrossingOrganic().run(ctx) == [] == NearMissOrganic().run(ctx)
+        assert memo.stats()["limb pairs"] == (1, 1)
+
+
+def test_the_wide_search_reads_a_crossing_as_the_narrow_one_does():
+    """Out to a near miss the search holds more pairs, and the same numbers for one that overlaps."""
+    for unit in CrossingOrganic().plants(tiny_ctx()):
+        for plant in unit.candidates:
+            (sk,) = plant.ctx.skeletons.values()
+            narrow = limb_pairs(sk, reach=0.0, opens=SEAT_ZONE_OPENS_OF_RADIUS)
+            overlaps = [row for row in narrow if row[2] <= 0.0]
+            assert overlaps and [row for row in near_pairs(sk) if row[2] <= 0.0] == overlaps

@@ -54,7 +54,15 @@ import numpy as np
 
 from model_kit.core import memo
 from model_kit.core.checks import pieces
-from model_kit.core.checks._contact import Cross, Made, Solid, fits, made_of, measure
+from model_kit.core.checks._contact import (
+    Cross,
+    Made,
+    Solid,
+    at_rest,
+    fits,
+    made_of,
+    measure,
+)
 from model_kit.core.checks._piece_key import view_identity
 from model_kit.core.checks.pieces import PieceView, item_of
 from model_kit.core.errors import Unmeasurable
@@ -85,7 +93,7 @@ def cuts_of(view: PieceView, crease: float | None
     so coverage's planted copy of the scene reuses the real pieces' pairs."""
     key, hold = view_identity(view)
     return memo.cached("crossings.cuts", (key, crease),
-                       lambda: _cuts(view, made_of(view, crease, False), None), hold=hold)
+                       lambda: _cuts(view, made_of(view, crease), None), hold=hold)
 
 
 def _cuts(view: PieceView, made: Made, only: Collection[str] | None
@@ -99,7 +107,7 @@ def _cuts(view: PieceView, made: Made, only: Collection[str] | None
         if only is not None and item not in only:
             continue
         try:
-            cross = measure(made.solids[a.name], made.solids[b.name])
+            cross = at_rest(measure, made.solids[a.name], made.solids[b.name])
         except Unmeasurable as err:
             lost.append((item, str(err)))
             continue
@@ -213,7 +221,7 @@ class Crossings:
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
         units = []
         for view in pieces.measured_pieces(ctx, self.kinds):
-            made = made_of(view, ctx.style.crease_deg, False)
+            made = made_of(view, ctx.style.crease_deg)
             pair = _plant_pair(made) if len(made.parts) >= 2 else None
             if pair is not None:
                 units.append(_sinks(ctx, view, made, pair))
@@ -225,7 +233,7 @@ class Crossings:
         no pair."""
         out: set[str] = set()
         for view in pieces.measured_pieces(ctx, self.kinds):
-            made = made_of(view, ctx.style.crease_deg, False)
+            made = made_of(view, ctx.style.crease_deg)
             if len(made.parts) >= 2:
                 out |= {item_of(view, p.name) for p in made.parts}
         return out
@@ -236,7 +244,7 @@ class Crossings:
         found = []
         for view in pieces.measured_pieces(ctx, self.kinds, only):
             cuts = self._all(ctx)[view.key][0] if only is None else _cuts(
-                view, made_of(view, ctx.style.crease_deg, False), only)[0]
+                view, made_of(view, ctx.style.crease_deg), only)[0]
             found += [(cross.depth, Finding(
                 NAME, item, f"surfaces share {cross.depth:.3g} of depth "
                             f"(limit {cross.limit:.3g}, {CROSS_OF_PART_THICKNESS} x the "
@@ -246,7 +254,7 @@ class Crossings:
 
     def coverage(self, ctx: SceneCtx) -> list[str]:
         views = list(pieces.measured_pieces(ctx, self.kinds))
-        mades = {v.key: made_of(v, ctx.style.crease_deg, False) for v in views}
+        mades = {v.key: made_of(v, ctx.style.crease_deg) for v in views}
         lone = [f"{NAME}: not applicable (fewer than two solid parts): {v.key}"
                 for v in views if len([p for p in v.solids() if len(p.tris)]) < 2]
         skipped = [Unmeasured(f"{NAME}: skipped ({why}): {v.key} {name}")

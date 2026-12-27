@@ -2,11 +2,11 @@
 
 One file per stage, of any name (`model-kit bake --stage FILE`; bar 05 keeps `stage.json`
 beside its scene folder). Snake_case keys, ids as object keys, the glTF frame. Positions, `size`
-and `radius_m` are in the layout's units, as the layout's own positions are; only the densities
+and `radius` are in the layout's units, as the layout's own positions are; only the densities
 (`texels_per_m`, `placement_texels_per_m`) are per real metre.
 
     {
-      "stage": 2,                        the file version, 1 or 2; the four keys marked (v2)
+      "stage": 2,                        the file version, 1 or 2; the keys marked (v2)
                                          need version 2
       "layout": "room",                  the layout the bake lights
       "mode": "indirect" | "full",
@@ -38,7 +38,7 @@ and `radius_m` are in the layout's units, as the layout's own positions are; onl
           "height": 2.4, "margin": 0.5,  layout units; height above 0, margin 0 or above
           "blend": 0.6, "layer": "<layer name>",   blend is 0..1
           "direction": [0, -1, 0],       optional; y below 0
-          "radius_m": 0.05               optional, above 0
+          "radius": 0.05                 optional, above 0, layout units; `radius_m` is refused
         }
       },
       "reflections": {                   (v2) a reflection picture: a 360 degree picture baked at a
@@ -65,7 +65,8 @@ and `radius_m` are in the layout's units, as the layout's own positions are; onl
                                          the direction to the cone edge, as glTF outerConeAngle
                                          and three.js SpotLight.angle; blend is the 0..1 soft-edge
                                          fraction, Blender spot_blend, three.js penumbra)
-          "radius_m": 0.05,              point, spot: optional; the other kinds refuse it
+          "radius": 0.05,                point, spot: optional, layout units; the other kinds
+                                         refuse it, and `radius_m` is refused
           "sky_ground": "sky" | "ground" hemisphere: required; the other kinds refuse it
         }
       },
@@ -84,7 +85,7 @@ piece, and `piece_lights` only says which layer that light bakes on.
 
 `load_stage(path)` checks what the file shows: fields, kinds, ranges, that each light, piece light
 and work area names a layer of `layers`, that each layer holds something, that a look names every
-layer, and that a version 1 file has none of the three version 2 keys. It cannot see the layout or
+layer, and that a version 1 file has none of the keys marked (v2). It cannot see the layout or
 the packs. `check_stage(stage, layouts)` checks the stage against the scene: the layout exists,
 every live id is a placement of it, at least one placement stays still, and each
 `placement_texels_per_m` id is a still placement of it. A refusal raises `ManifestError` naming
@@ -98,7 +99,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from model_kit.core.bake_record import reflection_file
+from model_kit.core.bake_record import MODES, reflection_file
 from model_kit.core.errors import ManifestError
 
 from .fields import (
@@ -106,6 +107,7 @@ from .fields import (
     _blend,
     _choice,
     _cone_deg,
+    _count,
     _fields,
     _list,
     _name,
@@ -121,7 +123,7 @@ from .fields import (
 from .records import Layout, Vec3
 
 LIGHT_KINDS = ("sun", "point", "spot", "area", "hemisphere")
-STAGE_MODES = ("indirect", "full")
+STAGE_MODES = MODES  # the modes a bake record may name
 SKY_GROUND = ("sky", "ground")
 _V2_KEYS = ("piece_lights", "looks", "work_areas", "full_layers", "reflections",
             "placement_reflection")
@@ -129,8 +131,8 @@ _V2_KEYS = ("piece_lights", "looks", "work_areas", "full_layers", "reflections",
 # What each kind takes beyond `kind`, `position` and `layer`: (required, optional).
 _KIND_FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "sun": (("direction",), ()),
-    "point": ((), ("radius_m",)),
-    "spot": (("direction", "cone_deg", "blend"), ("radius_m",)),
+    "point": ((), ("radius",)),
+    "spot": (("direction", "cone_deg", "blend"), ("radius",)),
     "area": (("direction", "size"), ()),
     "hemisphere": (("sky_ground",), ()),
 }
@@ -145,6 +147,7 @@ class StageLight:
     size: tuple[float, float] | None
     cone_deg: float | None
     blend: float | None
+    # In layout units: the stage file's `radius`. The name is the key `bake.json` holds.
     radius_m: float | None
     sky_ground: Literal["sky", "ground"] | None
     layer: str
@@ -228,10 +231,6 @@ class Stage:
     reflections: Mapping[str, ReflectionPoint] = field(default_factory=dict)
     placement_reflection: Mapping[str, str] = field(default_factory=dict)
 
-    def bakes_direct(self, layer: str) -> bool:
-        """Whether `layer`'s picture holds its lights' direct light as well as the bounce."""
-        return self.mode == "full" or layer in self.full_layers
-
     def texels_per_m_of(self, placement: str) -> float:
         """The density a still placement bakes at: its own, else the stage's."""
         return self.placement_texels_per_m.get(placement, self.texels_per_m)
@@ -260,6 +259,16 @@ def load_stage(path: Path) -> Stage:
         _name(lights_at, key): _light(lights_at.key(key), key, value, layers)
         for key, value in _obj(lights_at, raw["lights"]).items()
     }
+    halves: dict[tuple[str, str], str] = {}  # (layer, sky or ground): the light that has it
+    for name, light in lights.items():
+        if light.kind != "hemisphere":
+            continue
+        first = halves.setdefault((light.layer, light.sky_ground), name)
+        if first != name:
+            lights_at.key(name).fail(
+                f"is a second {light.sky_ground!r} hemisphere light on layer {light.layer!r}, "
+                f"beside {first!r}: a layer bakes one {light.sky_ground} at strength 1. Put it on "
+                "another layer, or drop it")
     piece_lights = _piece_lights(at.key("piece_lights"), raw.get("piece_lights", {}), layers)
     areas_at = at.key("work_areas")
     work_areas = {
@@ -383,10 +392,20 @@ def _look(at: _At, raw: Any, layers: tuple[str, ...]) -> dict[str, LayerLook]:
     return out
 
 
+def _no_radius_m(at: _At, raw: Any) -> None:
+    """Refuse the old name of `radius`: it said metres, and the number is in layout units."""
+    if "radius_m" in _obj(at, raw):
+        at.key("radius_m").fail(
+            "is now called `radius`: write the same number under that name. It is in the "
+            "layout's units, not in metres (a radius in metres times the style's "
+            "`units_per_metre`)")
+
+
 def _work_area(at: _At, id: str, raw: Any, layers: tuple[str, ...],
                lights: Mapping[str, StageLight]) -> WorkArea:
+    _no_radius_m(at, raw)
     _fields(at, raw, ("height", "margin", "blend", "layer"),
-            ("subjects", "points", "direction", "radius_m"))
+            ("subjects", "points", "direction", "radius"))
     if id in lights:
         at.fail(f"id {id!r} is also a light id: a work area and a light must differ")
     subjects_at, points_at = at.key("subjects"), at.key("points")
@@ -406,12 +425,12 @@ def _work_area(at: _At, id: str, raw: Any, layers: tuple[str, ...],
         direction = _vec(at.key("direction"), raw["direction"], 3, nonzero=True)
         if direction[1] >= 0:
             at.key("direction").fail(f"must point down (y below 0), got {raw['direction']!r}")
-    radius_m = _positive(at.key("radius_m"), raw["radius_m"]) if "radius_m" in raw else None
+    radius = _positive(at.key("radius"), raw["radius"]) if "radius" in raw else None
     return WorkArea(id=id, subjects=subjects, points=points,
                     height=_positive(at.key("height"), raw["height"]),
                     margin=_nonneg(at.key("margin"), raw["margin"]),
                     blend=_blend(at.key("blend"), raw["blend"]), layer=layer,
-                    direction=direction, radius_m=radius_m)
+                    direction=direction, radius_m=radius)
 
 
 def _reflection(at: _At, id: str, raw: Any) -> ReflectionPoint:
@@ -430,12 +449,6 @@ def _reflection(at: _At, id: str, raw: Any) -> ReflectionPoint:
     return ReflectionPoint(id=id, position=position, why=why, size=size, samples=samples)
 
 
-def _count(at: _At, raw: Any, *, minimum: int) -> int:
-    if isinstance(raw, bool) or not isinstance(raw, int) or raw < minimum:
-        at.fail(f"must be a whole number of at least {minimum}, got {raw!r}")
-    return raw
-
-
 def _light(at: _At, id: str, raw: Any, layers: tuple[str, ...]) -> StageLight:
     base = ("kind", "position", "layer")
     # Read `kind` first, so the field list can follow it.
@@ -444,6 +457,8 @@ def _light(at: _At, id: str, raw: Any, layers: tuple[str, ...]) -> StageLight:
         at.fail("missing field 'kind'")
     kind = _choice(at.key("kind"), kind_raw, LIGHT_KINDS)
     required, optional = _KIND_FIELDS[kind]
+    if "radius" in optional:
+        _no_radius_m(at, raw)
     _fields(at, raw, base + required, optional)
     layer = _name(at.key("layer"), raw["layer"])
     if layer not in layers:
@@ -459,15 +474,13 @@ def _light(at: _At, id: str, raw: Any, layers: tuple[str, ...]) -> StageLight:
             at.key("size").fail(f"must be above 0 on both sides, got {list(size)}")
     cone_deg = _cone_deg(at.key("cone_deg"), raw["cone_deg"]) if "cone_deg" in raw else None
     blend = _blend(at.key("blend"), raw["blend"]) if "blend" in raw else None
-    radius_m = None
-    if "radius_m" in raw:
-        radius_m = _positive(at.key("radius_m"), raw["radius_m"])
+    radius = _positive(at.key("radius"), raw["radius"]) if "radius" in raw else None
     sky_ground = None
     if "sky_ground" in raw:
         sky_ground = _choice(at.key("sky_ground"), raw["sky_ground"], SKY_GROUND)
     return StageLight(id=id, kind=kind, position=_vec(at.key("position"), raw["position"], 3),
                       direction=direction, size=size, cone_deg=cone_deg, blend=blend,
-                      radius_m=radius_m, sky_ground=sky_ground, layer=layer)
+                      radius_m=radius, sky_ground=sky_ground, layer=layer)
 
 
 def _camera(at: _At, id: str, raw: Any) -> StageCamera:

@@ -181,6 +181,20 @@ FLOAT32_EPS = 2.0**-23
 UNWRAP_ANGLE_DEG = 66.0
 NODE_FLOAT32_ULPS = 4
 
+# How far a root in the .glb may be scaled from 1, and the numbers of its quaternion turned from
+# where they belong. A turn of a radians moves a point at distance d by a x d, and a scale of 1 + a
+# does too, so a root inside NODE_OF_PIECE_SIZE moves no point by more than a root's place may be
+# off. A quaternion's numbers change by half the angle. Plus the float32 rounding of the number.
+ROOT_SCALE = NODE_OF_PIECE_SIZE + NODE_FLOAT32_ULPS * FLOAT32_EPS
+ROOT_TURN = NODE_OF_PIECE_SIZE / 2.0 + NODE_FLOAT32_ULPS * FLOAT32_EPS
+
+# How far a bone's y axis in an armature's rest matrix may stand from the line of its head and tail,
+# as a share of the bone's length. Source: Blender's own rule for a bone's matrix takes a bone that
+# points within 2.5e-4 of straight down its armature's y axis as pointing exactly there
+# (`vec_roll_to_mat3_normalized` in `blenkernel/intern/armature.cc`). Measured on 5.2.2 with 700
+# bones: 2.4e-4 at most near that direction, 2.8e-5 anywhere else.
+BONE_AXIS_SLACK = 2.5e-4
+
 # --- Branching checks (core/checks/branching) ------------------------------------------------
 # Limb tolerances scale with the limb radius where they measure; the floor and skeleton-match
 # scale with the piece's tube thickness base (its listed rows that have a tube part).
@@ -319,7 +333,8 @@ W_SOLID_BACK = 25.0 / SOLVER_REFERENCE_REACH**2
 SOLID_PREFILTER_OF_REACH = 0.07 / SOLVER_REFERENCE_REACH
 
 # How far an arm part's skin keeps from a body or head solid. Factor of the effector radius.
-# Source: a hand margin of 0.003 for body and head solids.
+# Source: a hand margin of 0.003 for body and head solids. The solver takes its margins from the
+# caller (`solve.Solid.margins`), so this is a value for callers and no kit code reads it.
 SOLID_MARGIN_OF_EFFECTOR = 0.003 / SOLVER_REFERENCE_EFFECTOR_RADIUS
 
 # An arm part's surface box, grown by this, is the prefilter for a solid's back points. Factor
@@ -327,7 +342,8 @@ SOLID_MARGIN_OF_EFFECTOR = 0.003 / SOLVER_REFERENCE_EFFECTOR_RADIUS
 BACK_PREFILTER_OF_EFFECTOR = 0.003 / SOLVER_REFERENCE_EFFECTOR_RADIUS
 
 # A hand on a press zone sets its margin to minus this share of the zone's budget. Form:
-# `min(margin, -0.5 * budget)`.
+# `min(margin, -0.5 * budget)`. The caller applies it, as it does `SOLID_MARGIN_OF_EFFECTOR`: no kit
+# code reads it.
 PRESS_MARGIN_SHARE = 0.5
 
 # The radii the avoid shapes allow for the elbow, the wrist and the effector centre. Factors
@@ -337,10 +353,6 @@ PRESS_MARGIN_SHARE = 0.5
 AVOID_ELBOW_OF_EFFECTOR = 0.05 / SOLVER_REFERENCE_EFFECTOR_RADIUS
 AVOID_WRIST_OF_EFFECTOR = 0.055 / SOLVER_REFERENCE_EFFECTOR_RADIUS
 AVOID_CENTRE_OF_EFFECTOR = 0.059 / SOLVER_REFERENCE_EFFECTOR_RADIUS
-
-# An ellipsoid's distance in radii, times this, is a length: how far a point is from the
-# shape. Factor of SOLVER_REFERENCE_REACH. Form: `(k - 1.0) * 0.30 - r`.
-AVOID_HEAD_SCALE_OF_REACH = 0.30 / SOLVER_REFERENCE_REACH
 
 # Skin points kept on an effector chunk, picked furthest first so every bulge is in. Source:
 # a pick of 90 points.
@@ -443,7 +455,7 @@ POP_OF_EFFECTOR = 0.01 / SOLVER_REFERENCE_EFFECTOR_RADIUS
 # stays a limit here.
 COPLANAR_NORMAL_COS = 0.9999
 
-# --- Export compare (core/export_compare.py) -------------------------------------------------
+# --- Two readings of one coordinate --------------------------------------------------------------
 # How far two piece-frame triangle arrays may differ, per coordinate, and still be the same
 # part. Absolute, in model units: it is not a share of a piece length, because the arrays hold
 # float32 Blender coordinates carried through a float64 matrix, and that rounding error grows
@@ -603,8 +615,8 @@ CROSS_SAMPLE_OF_THICKNESS = 0.25
 # a lattice point costs about 82 bytes at its peak (measured on the lamp bar's shade, 1.19e6
 # points in 97 MB) and the count compared is an upper bound about twice the points made, so the
 # cap keeps one surface's points near 400 MB, a twentieth of an 8 GB laptop. Source: a design call
-# of this kit. Without a cap, a part whose thickness at its centre reads 2e-5 (a shell sunk
-# 0.018 mm inside another shell of the same part) asks for about 2e10 points, over 100 GB.
+# of this kit. Without a cap, a part whose thickness at its centre reads 2e-5 (a hollow
+# with a wall of 0.02 mm) asks for about 2e10 points, over 100 GB.
 # The bars' largest surface asks for at most 2.8e6 (the lamp's shade).
 MAX_SURFACE_SAMPLES = 10_000_000
 

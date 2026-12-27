@@ -24,6 +24,9 @@ CONE, DOME = 0, 1  # limb tip kinds: a point, or a round end
 # The level index of each limb order, in the order the rules' `levels.names` lists them.
 TRUNK, LEADER, BRANCH, TWIG, SHOOT = range(5)
 
+MESH_VERSION = "buds-v2"  # `info["mesh"]` of a tree the bud grower grows: the mesh reads the view
+RETIRED_MESH = "buds-v1"  # an older one, with tube sides from the rules file: refused by name
+
 
 @dataclass(frozen=True, eq=False)
 class Skeleton:

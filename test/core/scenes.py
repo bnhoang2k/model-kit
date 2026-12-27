@@ -36,12 +36,12 @@ MARGIN = REACH_MARGIN_OF_EFFECTOR * RADIUS
 SHOULDER_X = 0.3  # arm.R's head, from body
 ARM_REACH = 0.5  # 0.3 between heads, plus 0.2 of effector_mid
 HIP_Y = -0.4  # leg.R's head, from body
-LEG_REACH = 0.5  # 0.4 between heads, plus 0.1 of effector_mid
 TIP = 0.14
 STYLE = Style(
     units_per_metre=1.0,
     page_camera={},
-    dials={"edges": {"crease_deg": 35, "crease_why": "the build's shading angle"}},
+    dials={"edges": {"outline": None, "crease_deg": 35,
+                     "crease_why": "the build's shading angle"}},
 )
 TIMES = np.arange(1.0, 11.0)
 

@@ -5,7 +5,7 @@ import pytest
 
 from model_kit.core.errors import ManifestError
 from model_kit.core.manifest import Chain
-from model_kit.core.rig import RigData, chain_root, effector, pose_world, reach
+from model_kit.core.rig import Poser, RigData, chain_root, effector, pose_world, reach
 
 MID = np.array([0.0, 0.05, 0.02])
 
@@ -178,3 +178,40 @@ def test_rig_contract_helpers_are_reachable_from_core_rig():
 
     assert core_rig.bending_joints is manifest_rig.bending_joints
     assert core_rig.rig_root is manifest_rig.rig_root
+
+
+def _branched() -> RigData:
+    """A body with an arm (upper, lower, a tool that hangs under it) and a head beside it."""
+    rng = np.random.default_rng(4)
+    parent = {"root": None, "body": "root", "head": "body", "upper": "body", "lower": "upper",
+              "tool": "lower", "tip": "tool", "stand": None}
+    rest = {b: _translate(*rng.normal(size=3)) for b in parent}
+    for m in rest.values():
+        m[:3, :3] = _rz(rng.normal()) @ _rx(rng.normal())
+    world = _translate(0.1, 0.2, 0.3)
+    world[:3, :3] = _ry(0.7)
+    return RigData(tuple(parent), parent, rest, world, {})
+
+
+@pytest.mark.parametrize("turning", [(), ("upper",), ("upper", "lower"), ("root",), ("tip", "stand"),
+                                     tuple(_branched().order)])
+def test_a_poser_gives_the_matrices_of_pose_world_to_the_last_bit(turning):
+    rig, rng = _branched(), np.random.default_rng(5)
+    base = {b: (rng.normal(size=3), rng.normal(size=3)) for b in rig.order if b != "tool"}
+    posed = Poser(rig, base, turning)
+    for _ in range(20):
+        pose = {**base, **{b: (rng.normal(size=3), rng.normal(size=3)) for b in turning}}
+        got, want = posed(pose), pose_world(rig, pose)
+        assert list(got) == list(want)
+        assert all(np.array_equal(got[b], want[b]) for b in want)
+
+
+def test_a_poser_refuses_what_pose_world_refuses():
+    with pytest.raises(ManifestError, match="lacks"):
+        Poser(_branched(), {"tail": (np.zeros(3), np.zeros(3))}, ())
+
+
+def test_a_poser_hands_out_a_still_bone_read_only():
+    world = Poser(_branched(), {}, ("upper",))({})
+    with pytest.raises(ValueError, match="read-only"):
+        world["head"][0, 0] = 2.0

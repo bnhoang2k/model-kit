@@ -12,7 +12,9 @@ from pathlib import Path
 
 import numpy as np
 
+from model_kit.core.checks import pieces
 from model_kit.core.manifest import Pack, Recipe, load_pack
+from model_kit.core.metagate import catches
 from model_kit.core.scene import PieceGeom, SceneCtx, piece_key
 from model_kit.core.tolerances import CROSS_OF_PART_THICKNESS
 from model_kit.core.units import Style
@@ -23,7 +25,8 @@ from .sight_scenes import view_json
 STYLE = Style(
     units_per_metre=1.0,
     page_camera={},
-    dials={"edges": {"crease_deg": 35, "crease_why": "the build's shading angle"}},
+    dials={"edges": {"outline": None, "crease_deg": 35,
+                     "crease_why": "the build's shading angle"}},
 )
 BASE = 0.002
 SLAB = 0.02  # the base slab of `post_on_base`: the thinner part of its pair
@@ -136,9 +139,9 @@ def two_pieces(sink: float = 0.0, decal: bool = False) -> SceneCtx:
 
 
 def caught(check, plant) -> bool:
-    """The check, run on just the plant's scope, reports the plant's rule on the plant's item."""
-    return any(f.item == plant.item and plant.rule in ("", f.rule)
-               for f in check.run(plant.ctx, only=plant.scope))
+    """`metagate.catches`: the gate's own rule, so a plant only a sibling rule reports, or only at a
+    sample the gate would not read, is not caught here either."""
+    return catches(check, plant)
 
 
 def accepted(check, unit):
@@ -198,6 +201,12 @@ def plants_caught(check, ctx) -> bool:
         u.candidates if u.dummy is None else (*u.candidates, u.dummy))) for u in plants)
 
 
+def with_part_record(ctx, view, record):
+    """The scene with a part record added to this piece's manifest."""
+    piece = dataclasses.replace(view.piece, parts=(*view.piece.parts, record))
+    return pieces.with_piece(ctx, view.pack, view.name, piece)
+
+
 def refuses_the_core(monkeypatch, module, *names):
     """Make each named function of the check module raise: a plant built from the geometry alone
     never calls the check's own verdict."""
@@ -207,25 +216,37 @@ def refuses_the_core(monkeypatch, module, *names):
         monkeypatch.setattr(module, name, refuse)
 
 
-SLIVER = 2e-5  # the planted sliver: a shell sunk 0.02 mm inside another shell of the same part
+SLIVER = 2e-5  # the planted sliver: the wall of a hollow part, 0.02 mm thick
 
 
-def sunk_panel_monitor(gap=SLIVER):
-    """A monitor whose `display` is one mesh of two shells: a slab and a screen panel whose back
-    sinks `gap` into the slab's front (a converted monitor model can carry this fault). Its
-    thickness at its centre reads that gap. The `stand` holds it from behind."""
-    slab = box((-0.27, 0.10, -0.075), (0.27, 0.36, -0.033))
-    panel = box((-0.25, 0.12, -0.033 - gap), (0.25, 0.34, -0.033 + 0.0007))
-    return ({"display": np.concatenate([slab, panel]),
+def thin_walled(lo, hi, wall=SLIVER) -> np.ndarray:
+    """A hollow box in one mesh of two shells: the box, and the cavity `wall` inside it, facing in."""
+    inner = box(tuple(np.add(lo, wall)), tuple(np.subtract(hi, wall)))
+    return np.concatenate([box(lo, hi), inner[:, ::-1]])
+
+
+def thin_walled_monitor():
+    """A monitor whose `display` is a hollow box with a wall of `SLIVER` (a shelled model can carry
+    this fault). Its thickness at its centre reads that wall. The `stand` holds it from behind."""
+    return ({"display": thin_walled((-0.27, 0.10, -0.075), (0.27, 0.36, -0.033)),
              "stand": box((-0.05, 0.0, -0.10), (0.05, 0.30, -0.075))},
             {"display": {"on": "stand", "group": "a"}, "stand": {"group": "b"}})
 
 
-def sunk_sheet_base(gap=SLIVER):
-    """`post_on_base` whose `base` is one mesh of two shells: the slab and a sheet on its top
-    whose bottom sinks `gap` into it, so the base's thickness at its centre reads that gap."""
+def thin_walled_base():
+    """`post_on_base` whose `base` is a hollow box with a wall of `SLIVER`, half a millimetre higher
+    than the slab, so the post's foot stands in it and the checks read how thick it is there."""
     parts = post_on_base()
-    sheet = box((-0.09, 0.02 - gap, -0.09), (0.09, 0.0205, 0.09))
-    return ({**parts, "base": np.concatenate([parts["base"], sheet])},
+    corners = parts["base"].reshape(-1, 3)
+    top = tuple(corners.max(axis=0) + [0.0, 0.0005, 0.0])
+    return ({**parts, "base": thin_walled(tuple(corners.min(axis=0)), top)},
             {"post": {"on": "base", "group": "b"}, "base": {"group": "a"}})
+
+
+def sunk_panel(gap=SLIVER) -> np.ndarray:
+    """A slab and a screen panel whose back sinks `gap` into the slab's front, one mesh of two shells
+    (a converted monitor model can carry this). The two are one solid, as thick as the slab."""
+    slab = box((-0.27, 0.10, -0.075), (0.27, 0.36, -0.033))
+    panel = box((-0.25, 0.12, -0.033 - gap), (0.25, 0.34, -0.033 + 0.0007))
+    return np.concatenate([slab, panel])
 

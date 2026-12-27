@@ -1,4 +1,5 @@
 import dataclasses
+import inspect
 import json
 import shutil
 from pathlib import Path
@@ -6,15 +7,18 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from model_kit.core import scene as scene_module
 from model_kit.core import writer
 from model_kit.core.checks.clip_hygiene import ClipHygiene
 from model_kit.core.checks.near_crease import NearCrease
 from model_kit.core.errors import ManifestError
+from model_kit.core.geom import is_closed
 from model_kit.core.glb import GlbNode
 from model_kit.core.grow.buds import grow_buds
 from model_kit.core.grow.rules import KIT_RULES, load_rules
 from model_kit.core.grow.skeleton import Skeleton, load_skeleton, same_skeleton, save_skeleton
 from model_kit.core.manifest import (
+    BoneRest,
     Clip,
     FloorGear,
     Lift,
@@ -62,7 +66,7 @@ def shop_ctx() -> SceneCtx:
         piece_key("shop", "Lamp"): PieceGeom("Lamp", {"stem": block(0.012, 1.2)}),
     }
     rng = np.random.default_rng(7)
-    times = np.arange(1.0, 49.0, 0.5)
+    times = np.arange(1.0, 48.5, 0.5)
     s = len(times)
     samples = {
         "sit_reach": ClipSamples(
@@ -241,6 +245,28 @@ def test_seat_ref_must_name_a_seat(tmp_path):
         load_scene(tmp_path / "b")
 
 
+@pytest.mark.parametrize(("shape", "closes"), [("box", True), ("cable", False)])
+def test_loading_joins_a_part_s_seams_but_not_an_open_surface_s(tmp_path, shape, closes):
+    """Two copies of one corner lie a rounding apart. A part that is an open surface by shape is left
+    as it is, though a weld would close it. What the file holds stays at hand (`stored`)."""
+    ctx = shop_ctx()
+    key, geom_ = next((k, g) for k, g in ctx.pieces.items() if g.parts)
+    pack, name = key.split(":")
+    part, tris = next((p, t) for p, t in geom_.parts.items() if is_closed(t))
+    split = tris.copy()
+    split[0] += 1e-9
+    geom_.parts[part] = split
+    piece = ctx.packs[pack].pieces[name]
+    parts = tuple(dataclasses.replace(p, shape=shape) if p.name == part else p for p in piece.parts)
+    joined = scene_module._seams_joined(geom_.parts, dataclasses.replace(piece, parts=parts))
+    assert is_closed(joined[part]) == closes
+    assert (joined[part] is split) != closes
+    held = PieceGeom(name, joined, {p: (t, geom_.parts[p]) for p, t in joined.items()})
+    assert held.stored()[part] is split
+    held.parts[part] = tris  # another part put in its place is its own
+    assert held.stored()[part] is tris
+
+
 def _bad_scenes():
     ctx = shop_ctx()
     s = ctx.samples["sit_reach"]
@@ -330,7 +356,7 @@ def test_load_refuses_sample_times_that_are_not_finite_and_increasing(tmp_path, 
     ctx = shop_ctx()
     s = ctx.samples["sit_reach"]
     n = len(times)
-    short = ClipSamples("sit_reach", np.arange(1.0, 1.0 + n), {"hand.R": s.groups["hand.R"][:n]},
+    short = ClipSamples("sit_reach", np.linspace(1.0, 48.0, n), {"hand.R": s.groups["hand.R"][:n]},
                         {}, {})
     save_scene(dataclasses.replace(ctx, samples={"sit_reach": short}), tmp_path / "scene")
     path = tmp_path / "scene" / "samples" / "sit_reach.npz"
@@ -1291,3 +1317,75 @@ def test_a_clip_built_with_lists_or_arrays_saves(tmp_path, made):
     changed = dataclasses.replace(clip, floor_gear=dataclasses.replace(clip.floor_gear, pieces=pieces))
     save_scene(dataclasses.replace(ctx, clips={**ctx.clips, name: changed}), tmp_path / "scene")
     assert (tmp_path / "scene").is_dir()
+
+
+def test_load_refuses_samples_that_cover_part_of_the_clip(tmp_path):
+    save_scene(shop_ctx(), tmp_path / "scene")
+    path = tmp_path / "scene" / "samples" / "sit_reach.npz"
+    with np.load(path) as npz:
+        arrays = {k: npz[k] for k in npz.files}
+    half = len(arrays["times"]) // 2
+    for cut, words in ((slice(None, half), "from frame 1 to 24 .* from 1 to 48"),
+                       (slice(half, None), "from frame 24.5 to 48, .* from 1 to 48")):
+        _rewrite(path, **{k: v[cut] for k, v in arrays.items()})
+        with pytest.raises(ManifestError, match=words.replace("24 ", "24,? ")):
+            load_scene(tmp_path / "scene")
+
+
+def _with_rest(ctx, change=lambda head, tail: (head, tail)):
+    """The scene with a rest pose on each bone of the doll, and a rig file whose matrices agree
+    with it before `change` moves the first bone's record."""
+    pack, rig = ctx.packs["shop"], ctx.rigs["shop:Doll"]
+    doll = pack.pieces["Doll"]
+    bones, rest = [], {}
+    for i, bone in enumerate(doll.rig.bones):
+        head, tail = (0.1 * i, 0.5, 0.2), (0.1 * i, 0.5 + bone.length, 0.2)
+        m = np.eye(4)  # y along the bone, which stands up: Blender's z
+        m[:3, :3] = [[1, 0, 0], [0, 0, -1], [0, 1, 0]]
+        m[:3, 3] = (head[0], -head[2], head[1])
+        rest[bone.name] = m
+        if i == 0:
+            head, tail = change(np.array(head), np.array(tail))
+        bones.append(dataclasses.replace(bone, rest=BoneRest(
+            tuple(map(float, head)), tuple(map(float, tail)), 0.0, True)))
+    spec = dataclasses.replace(doll.rig, bones=tuple(bones))
+    pack = dataclasses.replace(pack, pieces={**pack.pieces, "Doll": dataclasses.replace(doll, rig=spec)})
+    return dataclasses.replace(ctx, packs={"shop": pack},
+                               rigs={"shop:Doll": dataclasses.replace(rig, rest=rest)})
+
+
+def test_a_hole_in_the_samples_is_a_clip_sampled_in_part():
+    clip = shop_ctx().clips["idle"] if "idle" in shop_ctx().clips else next(iter(shop_ctx().clips.values()))
+    first, last = clip.frames
+    whole = [np.arange(first, last + 0.25, 0.5), np.array([first, last]), np.array([1, 24, 48]),
+             np.append(np.round(np.arange(1, 48, 2.5)), 48),
+             np.sort(np.concatenate([np.arange(1, 48, 2), np.arange(5, 25, 0.5), [48]]))]
+    for times in whole:  # steps of any length, rounded to frames, or finer at a contact
+        scene_module._check_span("x", np.unique(times).astype(float), clip)
+    with pytest.raises(ManifestError, match="no sample stands between frame"):
+        scene_module._check_span("x", np.array([first, first + 0.5, first + 1.0, last]), clip)
+
+
+def test_load_refuses_a_rig_file_whose_bones_rest_elsewhere(tmp_path):
+    save_scene(_with_rest(shop_ctx()), tmp_path / "agrees")
+    first = shop_ctx().packs["shop"].pieces["Doll"].rig.bones[0].name
+    for i, (change, words) in enumerate((
+            (lambda h, t: (h + [0.001, 0, 0], t + [0.001, 0, 0]), "has its head 0.001 away"),
+            (lambda h, t: (h, h + [(t - h)[1] * 0.1, (t - h)[1] * 0.99**0.5, 0]), "points another way"))):
+        with pytest.raises(ManifestError, match=f"bone '{first}' {words}"):
+            save_scene(_with_rest(shop_ctx(), change), tmp_path / f"differs{i}")
+
+
+# Every field of a scene is written by `save_scene`, or refused by it, or no data of the scene.
+NOT_WRITTEN = {"bake": "refused", "folder": "the name of the folder it was read from"}
+
+
+def test_save_writes_or_refuses_every_field_of_a_scene(tmp_path):
+    source = inspect.getsource(scene_module)
+    writer = source[source.index("def _write_scene("):source.index("def _tris(")]
+    fields = {f.name for f in dataclasses.fields(SceneCtx)}
+    assert {n for n in fields if f"ctx.{n}" not in writer} == set(NOT_WRITTEN)
+    baked = dataclasses.replace(shop_ctx(), bake=object())
+    with pytest.raises(ManifestError, match="does not write a bake"):
+        save_scene(baked, tmp_path / "baked")
+    assert not (tmp_path / "baked").exists() or not any((tmp_path / "baked").iterdir())

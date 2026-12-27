@@ -69,10 +69,19 @@ import numpy as np
 
 from model_kit.core import kinds as recipe_kinds
 from model_kit.core.checks import pieces
+from model_kit.core.checks._contact import place_corners
 from model_kit.core.checks.entries import Gap
 from model_kit.core.checks.pieces import PartMesh, PieceView, item_of
-from model_kit.core.geom import NO_DIRECTION, PAIR_BLOCK, TIE_DISTANCE, SurfaceIndex, is_closed
-from model_kit.core.manifest import Layout, LayoutPlacement, Placement
+from model_kit.core.geom import (
+    NO_DIRECTION,
+    PAIR_BLOCK,
+    TIE_DISTANCE,
+    SurfaceIndex,
+    face_distances,
+    face_normals,
+    is_closed,
+)
+from model_kit.core.manifest import Layout, LayoutPlacement
 from model_kit.core.metagate import Finding, Plant, PlantUnit
 from model_kit.core.scene import SceneCtx, piece_key
 from model_kit.core.sight import depth_gap
@@ -116,7 +125,7 @@ class _Faces:
 
     def __post_init__(self) -> None:
         tris = np.asarray(self.tris, dtype=float).reshape(-1, 3, 3)
-        cross = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+        cross = face_normals(tris)
         length = np.linalg.norm(cross, axis=1)
         keep = length > NO_DIRECTION
         self.tris = tris[keep]
@@ -162,12 +171,17 @@ class _Occluder:
     def hides(self, points: np.ndarray, normal: np.ndarray) -> bool:
         """Whether every point lies where a viewer cannot see a face that faces `normal`: inside
         the part, or on its surface with the face turned into it (the part's outward normal there
-        points against the face's), as a foot is pressed onto its plate."""
+        points against the face's), as a foot is pressed onto its plate. A point on an edge of the
+        part lies on every face that meets there, and any one of them can be the one it is turned
+        into, whatever the order of the part's triangles."""
         if ((points < self.lo - TIE_DISTANCE) | (points > self.hi + TIE_DISTANCE)).any():
             return False
         near = self.index.closest(points)
         on = near.dist <= TIE_DISTANCE
         flush = on & (near.normal @ normal < 0.0)
+        for row in np.nonzero(on & ~flush)[0]:
+            touching = face_distances(self.tris, points[row])[0] <= TIE_DISTANCE
+            flush[row] = bool((face_normals(self.tris[touching]) @ normal < 0.0).any())
         return bool((flush | (~on & self.index.inside(points))).all())
 
 
@@ -348,8 +362,7 @@ def _find(a: _Faces, b: _Faces, gap: float, contact: float, hiders: Sequence[_Oc
 
 
 def _world(view: PieceView, placement: LayoutPlacement) -> list[_Faces]:
-    placed = Placement(placement.id, placement.piece, placement.pack, placement.position,
-                       placement.quaternion)
+    placed = placement.placement()
     return [f for p in view.parts if len(p.tris)
             if len(f := _Faces(p.name, placed.to_world(p.tris), placement.id))]
 
@@ -358,10 +371,9 @@ def _occluders(view: PieceView, placement: LayoutPlacement | None = None) -> lis
     """The closed solid parts of a piece, in its frame or, for a placement, in the layout's.
     Closedness is read on the piece-frame triangles: `is_closed` matches corners by exact
     coordinates, and a turn into the layout's frame rounds them apart."""
-    placed = None if placement is None else Placement(
-        placement.id, placement.piece, placement.pack, placement.position, placement.quaternion)
+    placed = None if placement is None else placement.placement()
     return [_Occluder(p.name, "" if placed is None else placed.id,
-                      p.tris if placed is None else placed.to_world(p.tris))
+                      p.tris if placed is None else place_corners(p.tris, placed.to_world))
             for p in view.parts if p.solid and len(p.tris) and is_closed(p.tris)]
 
 

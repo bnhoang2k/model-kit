@@ -2,12 +2,15 @@
 
 A pack names its materials (`Pack.materials`) and each part names the ones it is made of
 (`Part.materials`). The packed `.glb` and the baked layout `.glb` each carry materials too, read
-into a table (`core.glb.glb_materials`): node name to one entry per primitive. Seven rules on five
+into a table (`core.glb.glb_materials`): node name to one entry per primitive. Eight rules on six
 items. `<where>` is `<pack>:<piece> <part>` for the pack's file and `bake <placement>/<part>` for
 the baked file:
 
 - **missing** `material <where> <name> missing`. The part names `<name>` and no primitive of its
   node carries that key (`extras["material"]`).
+- **extra** `material <where> <key> extra`. A primitive of the part's node carries a key that the part
+  does not name. The file then draws a surface the pack does not declare: a file older than the pack,
+  or a wrong slot on a few faces. A primitive with no key is a plain style slot and is quiet.
 - **dropped** `material <where> <name> <field> dropped`. The pack sets the field to a value that is
   not glTF's default and the file does not carry it. The file leaves a default out, so a field the
   pack sets to a default is never dropped (an `ior` of 1.5 is not in the file).
@@ -38,7 +41,7 @@ is `Unmeasured`, so the run reads `partial`; a scene with no bake has no baked f
 
 The plants are built from the manifest and the tables alone, never from a rule's own function:
 one unit per rule and file, at the first part where the fault applies: the key's primitives taken
-out, the field taken out of the file, the field's value moved one float32 step, a field the pack
+out, a primitive added with a key the part does not name, the field taken out of the file, the field's value moved one float32 step, a field the pack
 does not set added one float32 step off its default, a picture taken out, its UV set changed, and
 its scale moved one float32 step. A rule with nothing to plant on is not applicable to that file.
 """
@@ -52,7 +55,15 @@ from typing import Any
 import numpy as np
 
 from model_kit.core.checks.entries import unit
-from model_kit.core.checks.material_spots import Spot, material_spots, put_entries, remade
+from model_kit.core.checks.material_spots import (
+    Node,
+    Spot,
+    material_nodes,
+    material_spots,
+    put_entries,
+    remade,
+)
+from model_kit.core.checks.pieces import free_name
 from model_kit.core.glb import GLTF_DEFAULTS, PICTURE_ROLES, GlbMaterial, GlbPicture
 from model_kit.core.manifest import Material
 from model_kit.core.manifest.records import anisotropy_exported_radians
@@ -82,6 +93,7 @@ SOURCE = ("glTF 2.0 specification, 'Materials': "
           "glTF add-on's export code (`io_scene_gltf2/blender/exp/material/`)")
 
 MISSING, DROPPED, DIFFERS, UNDECLARED = "missing", "dropped", "differs", "undeclared"
+EXTRA = "extra"
 NO_PICTURE, UV_SET, SCALE = "picture missing", "picture UV set", "picture scale"
 
 FILES = ("pack", "bake")  # the two files a part's materials are read in
@@ -176,7 +188,15 @@ def _missing(spots: list[Spot]) -> list[Finding]:
             for s in spots if not s.carried]
 
 
-def _file(spot: Spot) -> str:
+def _extra(nodes: list[Node]) -> list[Finding]:
+    return [Finding(NAME, f"material {n.where} {key} extra",
+                    f"a primitive of node {n.node!r} in the {_file(n)} carries material {key!r}; "
+                    f"{n.where} names {sorted(n.names) or 'none'}", EXTRA)
+            for n in nodes
+            for key in sorted({m.key for m in n.entries if m is not None and m.key} - set(n.names))]
+
+
+def _file(spot: Spot | Node) -> str:
     return "baked layout file" if spot.file == "bake" else "packed file"
 
 
@@ -297,6 +317,22 @@ def _plant_missing(ctx: SceneCtx, spots: list[Spot]) -> PlantUnit | None:
     return None
 
 
+def _plant_extra(ctx: SceneCtx, nodes: list[Node]) -> PlantUnit | None:
+    """A primitive added to the first part in the file, with a material of the pack that the part does
+    not name, or one that the pack has not either."""
+    for n in nodes:
+        if not n.entries:
+            continue
+        known = set(ctx.packs[n.pack].materials)
+        held = {m.key for m in n.entries if m is not None}
+        key = next(iter(sorted(known - set(n.names) - held)), None) or free_name(known | held, "Stray")
+        more = GlbMaterial(name=key, key=key, law="", values={}, pictures=())
+        return unit(f"material {n.where} {key} extra", [
+            ("a primitive carries a material the part does not name",
+             put_entries(ctx, n, (*n.entries, more)))], rule=EXTRA)
+    return None
+
+
 def _plant_field(ctx: SceneCtx, spots: list[Spot], rule: str) -> PlantUnit | None:
     for s in spots:
         held = _held(s.record)
@@ -361,6 +397,7 @@ def _plant_moved(ctx: SceneCtx, spots: list[Spot], rule: str) -> PlantUnit | Non
 _NO_PATTERN = "no material of the file is patterned and carries its pictures"
 _NOT_APPLICABLE = {
     MISSING: "no part of the file has a material to take out",
+    EXTRA: "no part of the pack has a node in the file",
     DROPPED: "no part of the file carries a field the pack sets off glTF's default",
     DIFFERS: "no part of the file carries a field the pack sets",
     UNDECLARED: "no part's material leaves a field unset that the file could carry",
@@ -380,14 +417,18 @@ class MaterialExport:
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
         spots, _notes = material_spots(ctx, NAME)
+        nodes, _notes = material_nodes(ctx, NAME)
         units = []
         for file in FILES:
             here = [s for s in spots if s.file == file]
-            if not here:
+            parts = [n for n in nodes if n.file == file]
+            if not parts:
                 continue
             for rule in self.rules:
                 if rule == MISSING:
                     planted = _plant_missing(ctx, here)
+                elif rule == EXTRA:
+                    planted = _plant_extra(ctx, parts)
                 elif rule == UNDECLARED:
                     planted = _plant_undeclared(ctx, here)
                 elif rule in _MOVES:
@@ -396,15 +437,16 @@ class MaterialExport:
                     planted = _plant_field(ctx, here, rule)
                 units.append(planted if planted is not None else PlantUnit(
                     f"material {file} {rule}", (),
-                    not_applicable=f"{_NOT_APPLICABLE[rule]} ({_file(here[0])})", rules=(rule,)))
+                    not_applicable=f"{_NOT_APPLICABLE[rule]} ({_file(parts[0])})", rules=(rule,)))
         return units
 
     def run(self, ctx: SceneCtx, only: Collection[str] | None = None,
             samples: frozenset[int] = frozenset()) -> list[Finding]:
         # No per-sample work here: `samples` is accepted and ignored.
         spots, _notes = material_spots(ctx, NAME)
-        return [f for find in (_missing, _dropped, _differs, _undeclared, _moved)
-                for f in find(spots) if only is None or f.item in only]
+        nodes, _notes = material_nodes(ctx, NAME)
+        found = [f for find in (_missing, _dropped, _differs, _undeclared, _moved) for f in find(spots)]
+        return [f for f in (*found, *_extra(nodes)) if only is None or f.item in only]
 
     def coverage(self, ctx: SceneCtx) -> list[str]:
         _, notes = material_spots(ctx, NAME)

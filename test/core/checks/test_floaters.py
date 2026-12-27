@@ -89,15 +89,14 @@ def test_a_touching_part_searches_only_within_the_touch_distance(monkeypatch):
 
 
 def test_a_far_part_still_reports_its_exact_gap(monkeypatch):
-    seen = []
-    real = geom.surface_gap
-    monkeypatch.setattr(geom, "surface_gap",
-                        lambda a, b, within: seen.append(within) or real(a, b, within))
+    def no_search(a, b, within):
+        raise AssertionError(f"searched within {within}, which cannot hold the gap")
+
+    monkeypatch.setattr(geom, "surface_gap", no_search)
     (found,) = findings(make_ctx(post_on_base(lift=0.1), ON_BASE))
-    # the post's lowest face is 0.1 above the base top, and so are the two whole boxes: the
-    # search starts there, not at the touch distance, and doubles at most once past float rounding
+    # the post's lowest face is 0.1 above the base top, and so are the two whole boxes, so no
+    # search within the touch distance is made
     assert f"{0.1:.4f} from its `on` part base" in found.detail
-    assert seen[0] == pytest.approx(0.1) and max(seen) <= 2 * seen[0]
 
 
 def test_a_part_buried_in_its_host_still_touches_it():
@@ -620,3 +619,29 @@ def test_a_part_on_a_flat_host_keeps_its_lift():
     assert len(lifted) == len(LIFTS)
     for direction, parts in zip(LIFTS, lifted, strict=True):
         assert np.array_equal(parts["post"], post.tris + direction * CALIBRATION_FAIL * TOUCH)
+
+
+# --- what sets the floor ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("spec", [{"on": "base", "shape": "cable"}, {"on": "base", "shape": "decal",
+                                                                       "role": "decal"}],
+                         ids=["cable", "printed"])
+def test_a_part_that_carries_nothing_does_not_set_the_floor(spec):
+    """A cord hangs past the edge of the table its lamp stands on."""
+    cord = box((0.099, -0.3, -0.01), (0.105, 0.01, 0.01))
+    parts = {**post_on_base(), "cord": cord}
+    ctx = make_ctx(parts, {**ON_BASE, "cord": spec})
+    assert findings(ctx) == []
+    assert plants_caught(Floaters(), ctx)
+    # a second part with no host still has to stand where the base does
+    lifted = box((0.2, 0.05, 0.0), (0.25, 0.1, 0.05))
+    (found,) = findings(make_ctx({**parts, "foot": lifted}, {**ON_BASE, "cord": spec}))
+    assert found.item == "kit:Thing foot"
+
+
+def test_a_held_solid_still_sets_the_floor():
+    """The record is upside down: the foot is `on` the base that it carries."""
+    parts = {"base": box((-0.1, 0.05, -0.1), (0.1, 0.1, 0.1)), "foot": box((0, 0, 0), (0.05, 0.05, 0.05))}
+    (found,) = findings(make_ctx(parts, {"foot": {"on": "base"}}))
+    assert (found.item, found.rule) == ("kit:Thing base", FLOOR)

@@ -162,10 +162,6 @@ def _host(ctx: SceneCtx, c: _Conn, end: End, index: int
     return host, host_piece, mount
 
 
-def _placed(p: LayoutPlacement) -> Placement:
-    return Placement(p.id, p.piece, p.pack, p.position, p.quaternion)
-
-
 def _target(ctx: SceneCtx, c: _Conn, end: End, index: int) -> np.ndarray:
     """Where the end's mount is, in the frame the end's point is written in."""
     where = f"{c.key} connector {c.conn.id!r} ends[{index}]"
@@ -175,7 +171,7 @@ def _target(ctx: SceneCtx, c: _Conn, end: End, index: int) -> np.ndarray:
             raise ManifestError(f"{where}: {end.host}: the piece has no mount {end.host.id!r}")
         return np.asarray(mount.point, dtype=float)
     host, _, mount = _host(ctx, c, end, index)
-    return _placed(host).to_world(mount.point)
+    return host.placement().to_world(mount.point)
 
 
 def _with_connector(ctx: SceneCtx, c: _Conn, conn: Connector) -> SceneCtx:
@@ -244,8 +240,8 @@ def _in_end_frame(ctx: SceneCtx, c: _Conn, end: End, tris: np.ndarray
         return "no placement"
     if len(mine) > 1:
         return "several placements"
-    placement = _placed(mine[0])
-    return placement.to_world(tris), placement
+    placement = mine[0].placement()
+    return place_corners(tris, placement.to_world), placement
 
 
 def _cable_in_frame(ctx: SceneCtx, c: _Conn, end: End, index: int
@@ -347,10 +343,10 @@ def _seat_read(ctx: SceneCtx, c: _Conn, index: int) -> _Seat | str:
         return "no placement"
     if len(mine) > 1:
         return "several placements"
-    placement, hosted = _placed(mine[0]), _placed(host)
-    placed = [dataclasses.replace(p, tris=placement.to_world(p.tris)) for p in plug]
+    placement, hosted = mine[0].placement(), host.placement()
+    placed = [dataclasses.replace(p, tris=place_corners(p.tris, placement.to_world)) for p in plug]
     out = hosted.to_world(mount.axis) - hosted.to_world(np.zeros(3))
-    host_mesh = part_mesh(host_piece, mount.part, hosted.to_world(host_tris))
+    host_mesh = part_mesh(host_piece, mount.part, place_corners(host_tris, hosted.to_world))
     return _Seat(merged(end.plug, placed), tuple(placed), host_mesh,
                  hosted.to_world(mount.point), out,
                  out if mount.kind in joints.PORT_KINDS else None,
@@ -595,7 +591,7 @@ def _cap_unit(ctx: SceneCtx, c: _Conn, tris: np.ndarray) -> PlantUnit:
                 rule=CAP, dummy=_second(_with_cable(ctx, c, _bar(tris, to)), c, CAP, "cap"))
 
 
-def _idle(ctx: SceneCtx, conns: list[_Conn], rule: str) -> str:
+def _idle(conns: list[_Conn], rule: str) -> str:
     """Why no connector gives this rule anything to judge."""
     if rule in SEAT_RULES and not any(_layout_ends(c) for c in conns):
         return "every end is on its own piece, so no plug seats"
@@ -620,7 +616,7 @@ def _units(ctx: SceneCtx) -> Iterator[PlantUnit]:
     if conns:
         for rule in Connectors.rules:
             if rule not in named:
-                yield PlantUnit(f"{rule} rule", (), not_applicable=_idle(ctx, conns, rule),
+                yield PlantUnit(f"{rule} rule", (), not_applicable=_idle(conns, rule),
                                 rules=(rule,))
 
 

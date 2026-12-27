@@ -26,7 +26,13 @@ import numpy as np
 
 from model_kit.core.bake_record import MANIFEST, read_record
 from model_kit.core.errors import ManifestError
-from model_kit.core.glb import glb_materials, glb_node_primitives, glb_nodes, read_glb_json
+from model_kit.core.glb import (
+    GlbFile,
+    glb_materials,
+    glb_node_primitives,
+    glb_nodes,
+    read_glb_json,
+)
 
 NO_MATERIAL = "(no material)"
 
@@ -71,13 +77,14 @@ def surface_tones(bake_dir: Path) -> list[Tone]:
         live = set(info.get("live", []))
     except TypeError as exc:
         raise ManifestError(f"{manifest}: cannot read the live placements: {exc!r}") from exc
-    materials = read_glb_json(glb).get("materials", [])
-    carried = glb_materials(glb)
+    placed = GlbFile(glb)
+    materials = read_glb_json(placed).get("materials", [])
+    carried = glb_materials(placed)
     tones = []
-    for node in glb_nodes(glb):
+    for node in glb_nodes(placed):
         if node.mesh is None or node.name.split("/", 1)[0] in live:
             continue
-        for place, (index, attrs) in enumerate(glb_node_primitives(glb, node.name)):
+        for place, (index, attrs) in enumerate(glb_node_primitives(placed, node.name)):
             rgb = np.ones(3)
             name, source = NO_MATERIAL, "factor"
             picture = None  # the base-colour picture of the primitive's material, when it has one

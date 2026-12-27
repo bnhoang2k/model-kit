@@ -15,6 +15,13 @@ each pack that has one:
   the rounding a far-out root carries. A piece with no geometry has no size, and its root is
   `Unmeasured`. Three rules share the item `<pack>:<piece> root-offset`, each with its own
   finding: `no root node`, `place` (the grid, or the layout's position) and `carried`.
+- **root-turn, root-scale.** A root is not turned and not scaled. The pack measures a piece in its
+  root's own frame, so a turn or a scale on the root shows in the .glb and in no measured part. In a
+  pack with no `spacing` a root may also carry the turn of the layout placement it stands at. The
+  tolerance is the one on a root's place, read at the piece's far end: a turn of
+  `NODE_OF_PIECE_SIZE` radians, or a scale that far from 1, moves no point of the piece by more than
+  that share of its size (a layout's quaternion typed to 6 decimals is inside it), plus float32
+  rounding. A part's node may have a transform of its own, because the pack's measures hold it.
 - **no-node, not-a-part.** Every part of the pack has a mesh node named `<piece>/<part>`
   (`glb.node_name`), and every mesh node is a part of the pack. A part with no node is
   `<pack>:<piece> <part> no-node`; a mesh node no part owns is `<pack> <node> not-a-part`. A
@@ -30,7 +37,8 @@ places it and no clip carries it").
 The plants are one unit per rule and pack, built from the node table and the pack alone, never
 from the findings: a second node copied from the first node; the first root taken out; the root of
 the first piece that has a size and a grid or a placement moved `CALIBRATION_FAIL` times the
-tolerance, along x, then y, then z; the root of the first carried piece moved the same way (when no
+tolerance, along x, then y, then z; the first root turned a quarter turn about x, and made
+`CALIBRATION_FAIL` times as big; the root of the first carried piece moved the same way (when no
 clip carries a piece, a clip of the copy is given one); the first part's mesh node taken out; the
 first part's mesh node renamed (or, when no part owns one, the first mesh node). The gate skips a
 unit whose rule already fails on its item, and stops the run when a unit's plant is not caught. A
@@ -49,7 +57,7 @@ import numpy as np
 from model_kit.core.checks.entries import unit
 from model_kit.core.checks.pieces import free_name
 from model_kit.core.glb import GlbNode, node_name
-from model_kit.core.manifest import Pack, Prop
+from model_kit.core.manifest import LayoutPlacement, Pack, Prop
 from model_kit.core.metagate import Finding, PlantUnit, Unmeasured
 from model_kit.core.scene import SceneCtx, part_key, piece_key
 from model_kit.core.tolerances import (
@@ -57,6 +65,8 @@ from model_kit.core.tolerances import (
     FLOAT32_EPS,
     NODE_FLOAT32_ULPS,
     NODE_OF_PIECE_SIZE,
+    ROOT_SCALE,
+    ROOT_TURN,
 )
 
 NAME = "export-hygiene"
@@ -65,7 +75,12 @@ NO_ROOT = "no root node"
 PLACE = "place"
 CARRIED = "carried"
 NO_NODE = "no-node"
+TURN, SCALE = "root-turn", "root-scale"
 NOT_A_PART = "not-a-part"
+
+
+# A quarter turn about x, as a glTF quaternion [x, y, z, w]: the plant of the turn rule.
+QUARTER_TURN = (0.5**0.5, 0.0, 0.0, 0.5**0.5)
 
 
 def _limit(ctx: SceneCtx, pack: str, piece: str) -> float | None:
@@ -91,9 +106,13 @@ def _carried(ctx: SceneCtx, pack: str, piece: str) -> bool:
                for p in clip.props.values())
 
 
-def _placed(ctx: SceneCtx, pack: str, piece: str) -> list[tuple[float, float, float]]:
-    return [p.position for layout in ctx.layouts.values() for p in layout.placements.values()
+def _placements(ctx: SceneCtx, pack: str, piece: str) -> list[LayoutPlacement]:
+    return [p for layout in ctx.layouts.values() for p in layout.placements.values()
             if (p.pack, p.piece) == (pack, piece)]
+
+
+def _placed(ctx: SceneCtx, pack: str, piece: str) -> list[tuple[float, float, float]]:
+    return [p.position for p in _placements(ctx, pack, piece)]
 
 
 def _off_grid(at: np.ndarray, spacing: float) -> float:
@@ -127,6 +146,30 @@ def _root_problems(ctx: SceneCtx, pack: Pack, name: str, at: np.ndarray, limit: 
     return out
 
 
+def _shape_problems(ctx: SceneCtx, pack: Pack, name: str, root: GlbNode) -> list[Finding]:
+    """The findings of a root that is turned or scaled."""
+    out = []
+    key = piece_key(pack.name, name)
+    turn, still = np.asarray(root.rotation, dtype=float), np.array([0.0, 0.0, 0.0, 1.0])
+    allowed, unless = [still], ""
+    if pack.spacing is None and (places := _placements(ctx, pack.name, name)):
+        near = min(places, key=lambda p: float(np.linalg.norm(
+            np.subtract(p.position, root.translation))))
+        q = np.asarray(near.quaternion, dtype=float)
+        allowed.append(q / np.linalg.norm(q))
+        unless = f", nor as the layout turns {near.id!r}"
+    # a quaternion and its negative are one turn
+    if min(float(np.abs(turn - sign * q).max()) for q in allowed for sign in (1, -1)) > ROOT_TURN:
+        out.append(Finding(NAME, f"{key} root-turn", f"the root is turned (quaternion "
+                           f"{np.round(turn, 6).tolist()}), and no measured part shows it{unless}",
+                           TURN))
+    if float(np.abs(np.asarray(root.scale, dtype=float) - 1.0).max()) > ROOT_SCALE:
+        out.append(Finding(NAME, f"{key} root-scale", f"the root is scaled by "
+                           f"{np.round(root.scale, 7).tolist()}, and no measured part shows it",
+                           SCALE))
+    return out
+
+
 def _pack_findings(ctx: SceneCtx, pack: Pack, nodes: list[GlbNode]) -> list[Finding]:
     out: list[Finding] = []
     counts = Counter(n.name for n in nodes)
@@ -141,6 +184,9 @@ def _pack_findings(ctx: SceneCtx, pack: Pack, nodes: list[GlbNode]) -> list[Find
             out.append(Finding(NAME, item, f"the table has no root node (a parentless node "
                                            f"named {name!r})", NO_ROOT))
             continue
+        # two roots of one name are one item
+        shapes = [f for i in roots for f in _shape_problems(ctx, pack, name, nodes[i])]
+        out += {(f.item, f.detail): f for f in shapes}.values()
         if limit is None:
             continue  # no size to judge a position by: unmeasured, and coverage says so
         problems = [why for i in roots for why in _root_problems(
@@ -226,8 +272,15 @@ def _plant_units(ctx: SceneCtx, pack: Pack, nodes: list[GlbNode]) -> list[PlantU
     if roots:
         name = next(iter(roots))
         plant(NO_ROOT, offset(name), [n for n in nodes if n.name != name or n.parent is not None])
+        root = roots[name]
+        for rule, change in ((TURN, {"rotation": QUARTER_TURN}),
+                             (SCALE, {"scale": (CALIBRATION_FAIL,) * 3})):
+            plant(rule, f"{piece_key(pack.name, name)} {rule}",
+                  [*nodes[:root], dataclasses.replace(nodes[root], **change), *nodes[root + 1:]])
     else:
         none(NO_ROOT, "no piece of the pack has a root node to take out")
+        for rule in (TURN, SCALE):
+            none(rule, "no piece of the pack has a root node")
     judged = [s for s in sized if pack.spacing is not None or _placed(ctx, pack.name, s[0])]
     if judged:
         name, root, limit = judged[0]
@@ -267,7 +320,7 @@ def _plant_units(ctx: SceneCtx, pack: Pack, nodes: list[GlbNode]) -> list[PlantU
 class ExportHygiene:
     name = NAME
     kinds: frozenset[str] = frozenset()  # a pack check: the packed file, not a recipe
-    rules = (DUPLICATE, NO_ROOT, PLACE, CARRIED, NO_NODE, NOT_A_PART)
+    rules = (DUPLICATE, NO_ROOT, PLACE, CARRIED, TURN, SCALE, NO_NODE, NOT_A_PART)
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
         return [u for pack_name, nodes in ctx.nodes.items() if (pack := ctx.packs.get(pack_name))

@@ -27,10 +27,13 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 
+from model_kit.blender.picture_files import write_exr
 from model_kit.blender.stage_scene import to_blender
 from model_kit.core import geom
+from model_kit.core.bake_data import placement_of
 from model_kit.core.bake_record import reflection_file
 from model_kit.core.exr import read_exr
+from model_kit.core.tolerances import WELD_OF_PIECE_SIZE
 
 
 def to_layout(v) -> tuple[float, float, float]:
@@ -59,18 +62,31 @@ def inside(point, objs: list) -> str | None:
 
     The kit's own test, as the bearing check uses it: an object counts only when it is closed
     (`geom.is_closed`: every edge shared by exactly two triangles, corners matched by exact
-    coordinates, so a mesh whose vertices the importer split at its seams still closes). An object
+    coordinates, so a mesh whose vertices the importer split at its seams still closes), once
+    copies of a corner that lie a rounding apart are joined, as the scene joins them
+    (`geom.seams_joined`; within the weld's share of the size of its whole placement). An object
     that is not closed (a ceiling plane, a sheet, an open shade) has no inside and never stops
     the bake. A closed object holds the point when `geom.inside` says so: an odd crossing count
     on at least 2 of 3 fixed off-axis rays. A ray that grazes an edge or a vertex can miscount
     (its edge test takes rounding slack, so a crossing there may count twice); the vote of 3
     rays outweighs one such ray, and a wrong answer needs two rays to graze at once."""
     origin = np.array([point], dtype=float)
+    placed: dict[str, list] = {}
     for ob in objs:
-        tris = world_triangles(ob)
-        if geom.is_closed(tris) and geom.inside(tris, origin)[0]:
-            return ob.name
+        placed.setdefault(placement_of(ob.name), []).append((ob, world_triangles(ob)))
+    for held in placed.values():
+        weld = WELD_OF_PIECE_SIZE * _size([tris for _, tris in held])
+        for ob, tris in held:
+            whole = geom.seams_joined(tris, weld)
+            if geom.is_closed(whole) and geom.inside(whole, origin)[0]:
+                return ob.name
     return None
+
+
+def _size(parts: list[np.ndarray]) -> float:
+    """The diagonal of the box round the corners of `parts`."""
+    corners = np.concatenate([t.reshape(-1, 3) for t in parts])
+    return float(np.linalg.norm(np.ptp(corners, axis=0))) if len(corners) else 0.0
 
 
 def centre_of(objs: list) -> tuple[float, float, float]:
@@ -173,4 +189,5 @@ def render(point: dict, layer: str, lights: list, out: Path) -> dict:
         bpy.data.objects.remove(cam)
         bpy.data.cameras.remove(data)
     pixels = read_exr(path)
+    write_exr(path, pixels[::-1])  # the same pixels, without the stamps Blender's render writes
     return {"file": name, "mean": float(pixels.mean()), "bytes": path.stat().st_size}

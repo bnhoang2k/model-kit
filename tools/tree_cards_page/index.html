@@ -6,7 +6,8 @@
       python3 -m http.server 8000
       http://localhost:8000/tools/tree_cards_page/index.html
   It reads bars/02-redbud/redbud.glb (both pieces, Draco; the card piece's leaf image is inside
-  the .glb) and bars/02-redbud/style.json (the page camera's turn and tilt).
+  the .glb) and bars/02-redbud/style.json (the page camera's turn and tilt). It loads nothing from
+  the internet: three.js is the kit's own copy, with what that lacks in vendor/ beside this page.
 
   Layout: the two crowns are measured on the camera's right and up axes. They sit side by side on a
   landscape screen and stacked on a portrait one, never overlapping, and the view is fitted so both
@@ -36,8 +37,10 @@
   }
 </style>
 <script type="importmap">{"imports":{
-  "three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+  "three":"../../src/model_kit/js/vendor/three.module.min.js",
+  "three/addons/loaders/DRACOLoader.js":"./vendor/loaders/DRACOLoader.js",
+  "three/addons/controls/":"./vendor/controls/",
+  "three/addons/":"../../src/model_kit/js/vendor/"}}</script>
 </head><body>
 <div id="top">
   <div id="hud" class="panel">loading...</div>
@@ -88,7 +91,7 @@ async function main() {
   sun.position.set(-3, 5, 4)
   scene.add(sun)
 
-  const draco = new DRACOLoader().setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/')
+  const draco = new DRACOLoader().setDecoderPath('./vendor/draco/').setDecoderConfig({ type: 'js' })
   const gltf = await load(BAR + 'redbud.glb', () =>
     new GLTFLoader().setDRACOLoader(draco).loadAsync(BAR + 'redbud.glb'))
 

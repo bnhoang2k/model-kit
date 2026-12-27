@@ -70,7 +70,8 @@ sides of a flush cap and post, are not in contact.
    the axis all meet the host within the shank radius plus the touch distance (a bore closed
    round the shank, which `geom.inside` misses, and not a cavity wider than that). Under
    `ENGAGE_OF_DIAMETER` times the diameter, the item is `<pack>:<piece> <part> engages <host> <mm>
-   mm` (the engagement). A fastener with no `on` host cannot be measured and is `Unmeasured`.
+   mm` (the engagement). A fastener with no `on` host cannot be measured and is `Unmeasured`. So is one
+   whose host is an open mesh, which has no inside, unless the host's wall alone rings enough of it.
 3. **Full-face seating.** A part with an `on` host. Its contact points (Baraff's model, below)
    give the contact direction; the part's contact faces within 45 degrees of it
    (`BEARING_WALL_COSINE`) bear, and the direction is refined to their own mean normal by area,
@@ -213,9 +214,19 @@ import numpy as np
 from model_kit.core import edges, geom, memo
 from model_kit.core.checks import pieces
 from model_kit.core.checks._contact import Fit, exit_as_drawn, fit_of, settle
+from model_kit.core.checks._faces import (
+    area_on_host,
+    faces_overlap,
+    fans,
+    has_face,
+    normals,
+    patch_extent,
+    ringed,
+)
 from model_kit.core.checks._piece_key import view_identity
-from model_kit.core.checks.pieces import PartMesh, PieceView, item_of
+from model_kit.core.checks.pieces import PartMesh, PieceView, Y, item_of
 from model_kit.core.errors import ManifestError, TooManySamples, Unmeasurable
+from model_kit.core.geom import face_areas
 from model_kit.core.metagate import Finding, Plant, PlantUnit, Unmeasured
 from model_kit.core.scene import SceneCtx
 from model_kit.core.tolerances import (
@@ -232,7 +243,6 @@ from model_kit.core.tolerances import (
 )
 
 NAME = "bearing"
-Y = 1  # the up axis in the piece frame (glTF)
 
 PRINCIPLE = ("A part stays where it is put by ordinary assembly mechanics: its weight lies over "
              "its support, its fastener sits in what it fastens for about its own diameter, its "
@@ -295,19 +305,6 @@ TIPS, SWINGS, ABOVE = "tips", "swings", "hangs above"
 RULES = (TIPS, SWINGS, ABOVE, FASTENER, SEAT, RETAINER, SINK)
 
 # --- small geometry -------------------------------------------------------------------------
-
-
-def areas(tris: np.ndarray) -> np.ndarray:
-    """The area of each triangle, (N,)."""
-    return 0.5 * np.linalg.norm(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]),
-                                axis=1)
-
-
-def normals(tris: np.ndarray) -> np.ndarray:
-    """Unit face normals by winding, (N, 3); a zero-area face has none (zeros)."""
-    n = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
-    length = np.linalg.norm(n, axis=1, keepdims=True)
-    return np.where(length > 0.0, n / np.where(length > 0.0, length, 1.0), 0.0)
 
 
 def _cross2(a: np.ndarray, b: np.ndarray) -> float:
@@ -515,56 +512,6 @@ def contact_overlap(part: np.ndarray, host: np.ndarray, touch: float, sunk: floa
     return faces_overlap(part, host, touch, sunk, noise)[:3]
 
 
-def faces_overlap(part: np.ndarray, host: np.ndarray, touch: float, sunk: float, noise: float
-                  ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """`contact_overlap`, and the normal of the part face each piece is of, (K, 3)."""
-    width = 8  # a triangle cut by the five planes has at most 3 + 5 corners
-    area, normal, corners = [np.zeros(0)], [np.zeros((0, 3))], [np.zeros((0, width, 3))]
-    own = [np.zeros((0, 3))]
-    pn, hn = normals(part), normals(host)
-    plo, phi = part.min(axis=1), part.max(axis=1)
-    hlo, hhi = host.min(axis=1) - touch, host.max(axis=1) + touch
-    if len(part) * len(host) <= geom.PAIR_BLOCK:
-        near = np.nonzero((pn @ hn.T < -geom.NO_DIRECTION) & (plo[:, None] <= hhi[None]).all(axis=2)
-                          & (hlo[None] <= phi[:, None]).all(axis=2))
-    else:  # the same pairs in the same order, without testing every face against every other
-        i, j = geom.near_pairs(part, host, touch + noise)
-        keep = ((np.einsum("kj,kj->k", pn[i], hn[j]) < -geom.NO_DIRECTION)
-                & (plo[i] <= hhi[j]).all(axis=1) & (hlo[j] <= phi[i]).all(axis=1))
-        near = i[keep], j[keep]
-    step = geom.PAIR_BLOCK // width
-    for lo in range(0, len(near[0]), step):
-        i, j = near[0][lo : lo + step], near[1][lo : lo + step]
-        n, face = hn[j], host[j]
-        base = np.einsum("kj,kj->k", face[:, 0], n)
-        poly, count = part[i], np.full(len(i), 3)
-        # no further off than `touch`
-        poly, count = geom.clip_convex(poly, count, -n, -(base + touch))
-        poly, count = geom.clip_convex(poly, count, n, base - sunk)  # no deeper than `sunk`
-        for e in range(3):  # inside the host face's prism, to float noise
-            inward = np.cross(n, face[:, (e + 1) % 3] - face[:, e])
-            inward /= np.linalg.norm(inward, axis=1, keepdims=True)
-            poly, count = geom.clip_convex(
-                poly, count, inward, np.einsum("kj,kj->k", face[:, e], inward) - noise)
-        # each corner's foot on the host plane, moved to the nearest point of the host face (the
-        # corners within noise past an edge go back onto it), and raised again to its own height
-        rise = (np.einsum("kmj,kj->km", poly, n) - base[:, None])[..., None] * n[:, None]
-        k = poly.shape[1]
-        flat = geom._closest_on_triangles(
-            (poly - rise).reshape(-1, 3), *(np.repeat(face[:, c], k, axis=0) for c in range(3))
-        ).reshape(poly.shape)
-        poly = flat + rise
-        used = np.arange(width)[None, :] < count[:, None]
-        fan = np.cross(poly[:, 1:-1] - poly[:, :1], poly[:, 2:] - poly[:, :1])
-        size = 0.5 * np.linalg.norm((fan * used[:, 2:, None]).sum(axis=1), axis=1)
-        live = count > 0  # a line or a point is contact too, of no area
-        area.append(size[live])
-        normal.append(n[live])
-        corners.append(np.where(used[live, :, None], flat[live], np.nan))
-        own.append(pn[i][live])
-    return tuple(np.concatenate(g) for g in (area, normal, corners, own))
-
-
 def _patch_direction(area: np.ndarray, n: np.ndarray) -> np.ndarray | None:
     """The unit mean of a contact patch's host normals, weighted by the area of each piece (by
     count when the patch is a line, of no area), or None when they cancel."""
@@ -581,7 +528,7 @@ def _patch_overlap(first: np.ndarray, second: np.ndarray, axis: np.ndarray
     (`contact_overlap`). Each pair of pieces whose boxes meet in the plane is cut, one by the
     other's edges (`geom.clip_convex`); a piece of fewer than three corners has no area and is left
     out."""
-    u, v = _plane_basis(axis)
+    u, v = geom.plane_basis(axis)
 
     def flat(corners: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         count = (~np.isnan(corners).any(axis=2)).sum(axis=1)
@@ -642,7 +589,7 @@ def _held_on(piece: _Piece, link: PartMesh) -> bool:
         return False
     record = piece.records.get(link.name)
     if record is not None and record.fastener:
-        plan = _fastener_plan(piece, link, host)
+        plan = _fastener_plan(link, host)
         if plan.status != "ready" or _engage(piece, link, plan).status != "pass":
             return False
     elif not piece.bonded(link):
@@ -703,57 +650,6 @@ def clamps_of(piece: _Piece, part: PartMesh) -> tuple[PartMesh, PartMesh, float]
     return None
 
 
-def area_on_host(corners: np.ndarray) -> np.ndarray:
-    """The area of each piece of a patch as it lies on its host face, from `contact_overlap`'s
-    corners. A piece's own area also counts its height over that face, so the edge of an eased
-    corner, within float noise past a host's side face, has an area and lies on a line."""
-    at = np.where(np.isnan(corners), corners[:, :1], corners)  # an unused corner adds nothing
-    fan = np.cross(at[:, 1:-1] - at[:, :1], at[:, 2:] - at[:, :1])
-    return 0.5 * np.linalg.norm(fan.sum(axis=1), axis=1)
-
-
-def patch_extent(corners: np.ndarray) -> float:
-    """The diagonal of the box of a patch's corners."""
-    every = corners.reshape(-1, 3)
-    every = every[~np.isnan(every).any(axis=1)]
-    return float(np.linalg.norm(np.ptp(every, axis=0))) if len(every) else 0.0
-
-
-def wide(corners: np.ndarray, noise: float) -> np.ndarray:
-    """Which pieces of a patch each cover more of their host than float `noise` times their own
-    extent: the rest are lines and points."""
-    own = np.linalg.norm(np.nanmax(corners, axis=1) - np.nanmin(corners, axis=1), axis=1)
-    return area_on_host(corners) > noise * own
-
-
-def has_face(corners: np.ndarray, noise: float) -> bool:
-    """Whether a piece of the patch, or a run of joined pieces (corners within float `noise`),
-    covers more of its host than `noise` times its own extent. A run, for a round foot's cap is
-    cut into slivers; a piece too, so that a long edge joined to a small face does not hide it;
-    never the whole patch, whose extent spans the two feet of a long rail."""
-    if not len(corners):
-        return False
-    if wide(corners, noise).any():
-        return True
-    area = area_on_host(corners)
-    per = corners.shape[1] - 2
-    verts, faces = geom.weld(_fans(corners), noise)
-    for _, rows in geom.shells(faces, np.zeros(len(verts), dtype=int)):
-        run = np.unique(rows // per)
-        if area[run].sum() > noise * patch_extent(corners[run]):
-            return True
-    return False
-
-
-def _fans(corners: np.ndarray) -> np.ndarray:
-    """The triangles of a patch's pieces, `per` to a piece in the pieces' order, all on its first
-    corner: (K * per, 3, 3), those past a piece's last corner of no size."""
-    at = np.where(np.isnan(corners), corners[:, :1], corners)
-    per = at.shape[1] - 2
-    return np.stack([np.repeat(at[:, :1], per, axis=1), at[:, 1:-1], at[:, 2:]],
-                    axis=2).reshape(-1, 3, 3)
-
-
 def _within(corners: np.ndarray, others: np.ndarray, reach: float) -> bool:
     """Whether every corner of one patch lies within `reach` of the pieces of another."""
     if not len(others):
@@ -762,7 +658,7 @@ def _within(corners: np.ndarray, others: np.ndarray, reach: float) -> bool:
     pts = pts[~np.isnan(pts).any(axis=1)]
     lo, hi = np.nanmin(others, axis=(0, 1)) - reach, np.nanmax(others, axis=(0, 1)) + reach
     return bool(((pts >= lo) & (pts <= hi)).all()
-                and (geom.SurfaceIndex(_fans(others)).closest(pts).dist <= reach).all())
+                and (geom.SurfaceIndex(fans(others)).closest(pts).dist <= reach).all())
 
 
 def _rest_plan(piece: _Piece, part: PartMesh, hosts: tuple[PartMesh, ...],
@@ -903,7 +799,7 @@ def _wall_radius(tris: np.ndarray, point: np.ndarray, axis: np.ndarray) -> float
     """The area-weighted median, over the faces that look outward from the axis, of the mean
     distance of each face's corners from the axis (the circumradius of a faceted round shank).
     None with no such face."""
-    n, area = normals(tris), areas(tris)
+    n, area = normals(tris), face_areas(tris)
     along = n @ axis
     out = n - np.outer(along, axis)
     length = np.linalg.norm(out, axis=1)
@@ -918,33 +814,16 @@ def _wall_radius(tris: np.ndarray, point: np.ndarray, axis: np.ndarray) -> float
     return float(radius[order][np.searchsorted(cum, cum[-1] / 2.0)])
 
 
-def _plane_basis(n: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    helper = np.eye(3)[int(np.argmin(np.abs(n)))]
-    u = np.cross(n, helper)
-    u /= np.linalg.norm(u)
-    return u, np.cross(n, u)
-
-
-def ringed(host: np.ndarray, points: np.ndarray, axis: np.ndarray, reach: float) -> np.ndarray:
-    """Which points the host's wall rings: every one of `ENGAGE_RAYS` rays, spread round the axis
-    at right angles to it, meets the host within `reach`. That counts a bore the host closes
-    all round, which `geom.inside` misses, and not a cavity wider than the shank's reach."""
-    u, v = _plane_basis(axis)
-    angle = 2.0 * math.pi * np.arange(ENGAGE_RAYS) / ENGAGE_RAYS
-    rays = np.outer(np.cos(angle), u) + np.outer(np.sin(angle), v)
-    return (geom.ray_counts(host, points, rays, reach) > 0).all(axis=1)
-
-
 def _enclosed(host: np.ndarray, points: np.ndarray, axis: np.ndarray, reach: float
               ) -> np.ndarray:
     """Which axis points the host surrounds: inside its solid, or ringed by its wall (`ringed`)."""
     held = ringed(host, points, axis, reach)
-    if geom.is_closed(host):
+    if geom.has_inside(host):
         held |= geom.inside(host, points)
     return held
 
 
-def _fastener_plan(piece: _Piece, part: PartMesh, host: PartMesh) -> Entry:
+def _fastener_plan(part: PartMesh, host: PartMesh) -> Entry:
     """Rule 2's geometry for one fastener: its axis, its shank radius and its extent along the
     axis, or why the rule cannot judge it."""
     vertices = np.unique(part.tris.reshape(-1, 3), axis=0)
@@ -973,6 +852,9 @@ def _engage(piece: _Piece, part: PartMesh, entry: Entry) -> Entry:
     plan = {**plan, "engaged": engaged, "need": need}
     if engaged >= need:
         return Entry(FASTENER, part.name, "pass", plan=plan)
+    if not geom.has_inside(host.tris):
+        return Entry(FASTENER, part.name, "unmeasured", plan=plan, note=(
+            f"{host.name} is an open mesh, so whether {part.name} lies in it cannot be read"))
     item = piece.item(part, "engages", f"{host.name} {engaged * piece.mm:.1f} mm")
     why = (f"sits {engaged * piece.mm:.2f} mm along its axis inside {host.name}; its shank "
            f"diameter is {2 * radius * piece.mm:.2f} mm, so it needs {need * piece.mm:.2f} mm")
@@ -1095,8 +977,7 @@ def _touch(piece: _Piece, part: PartMesh, host: PartMesh) -> _Touch:
                              lead=f"on {host.name}, the "
                                   f"thinner part reads {sink / CROSS_OF_PART_THICKNESS:.3g} thick "
                                   f"at the seat, and ",
-                             note="a thin spot there, or a shell sunk inside another shell of "
-                                  "the part") from e
+                             note="a thin spot there, or the thin wall of a hollow part") from e
     near = index.closest(pts)
     held = index.inside(pts)
     gap = pts - near.point  # from the host's nearest point out to the sample
@@ -1161,7 +1042,7 @@ def _seat_face(piece: _Piece, part: PartMesh, host: PartMesh, seat_faces: np.nda
         return Entry(rule, part.name, "unmeasured", note=(
             f"no point of its contact faces lies within the contact length of its host (the "
             f"nearest is {gap:.2f} mm off), so where its seat bears cannot be read"))
-    fn, fa = normals(faces), areas(faces)
+    fn, fa = normals(faces), face_areas(faces)
     n = _contact_direction(touch)
     total = (fa[:, None] * fn).sum(axis=0)  # its contact faces, by area: none where they cancel
     if n is None or not np.linalg.norm(total) > geom.NO_DIRECTION * fa.sum():
@@ -1246,12 +1127,12 @@ def _seat_plan(piece: _Piece, part: PartMesh, host: PartMesh, seat_faces: np.nda
     if not lit.any():
         return Entry(SEAT, part.name, "na", note="its host has no face in the contact plane")
     outline = host.tris[lit]
-    u, v = _plane_basis(n)
+    u, v = geom.plane_basis(n)
     frame = np.stack([u, v, n])
     plane = outline @ frame.T
     lo, hi = plane.reshape(-1, 3).min(axis=0), plane.reshape(-1, 3).max(axis=0)
     deep = float(np.abs(seat @ n).max() + np.abs(lo[2]) + np.abs(hi[2])) + 1.0
-    up = (areas(outline)[:, None] * normals(outline)).sum(axis=0)  # the surface's own normal
+    up = (face_areas(outline)[:, None] * normals(outline)).sum(axis=0)  # the surface's own normal
     up /= np.linalg.norm(up)
     level = outline.reshape(-1, 3) @ up
     reach = piece.touch + piece.noise
@@ -1335,7 +1216,7 @@ def _sink_plan(piece: _Piece, part: PartMesh, host: PartMesh) -> Entry:
     else:
         depth = 0.0
         level = float(touch.depth[touch.into @ n > BEARING_WALL_COSINE].max(initial=-np.inf))
-    u, v = _plane_basis(n)
+    u, v = geom.plane_basis(n)
     frame = np.stack([u, v, n])
     extent = min(float(np.ptp(m.tris.reshape(-1, 3) @ frame.T, axis=0).min())
                  for m in (part, host))
@@ -1492,7 +1373,7 @@ def _plan_part(piece: _Piece, part: PartMesh) -> list[Entry]:
             if not (piece.rigged and piece.bones(part) != piece.bones(host)):
                 entries.append(Entry(SEAT, part.name, "na", note=note))
         if fastener:
-            entries.append(_fastener_plan(piece, part, host))
+            entries.append(_fastener_plan(part, host))
         else:
             entries.append(_sink_entry(piece, part, host, lost))
     elif part.rests_on:
@@ -1526,10 +1407,6 @@ def measure(ctx: SceneCtx, view: PieceView, parts: Collection[str] | None = None
 
 
 # --- plants ---------------------------------------------------------------------------------
-
-
-def _unit_vector(v: np.ndarray) -> np.ndarray:
-    return v / np.linalg.norm(v)
 
 
 def _margin(touch: float, room: float, share: float = 0.5) -> float:

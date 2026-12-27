@@ -28,7 +28,7 @@ import pytest
 from model_kit.core import gate, sight
 from model_kit.core.allow import Allowlist
 from model_kit.core.checks import clip_hygiene
-from model_kit.core.checks.clip_hygiene import ClipHygiene
+from model_kit.core.checks.clip_hygiene import ClipHygiene, _least_step
 from model_kit.core.errors import BlindCheck
 from model_kit.core.manifest import (
     Clip,
@@ -38,6 +38,7 @@ from model_kit.core.manifest import (
     Pack,
     Prop,
     Ref,
+    Seat,
     Target,
     load_pack,
 )
@@ -796,7 +797,7 @@ def test_a_prop_the_clip_never_uses_is_a_plain_not_applicable_line():
     ctx = make_ctx(use=())
     assert items(ctx) == []
     lines = ClipHygiene().coverage(ctx)
-    assert any("not applicable" in x and "not used by a hold, target or tool" in x
+    assert any("not applicable" in x and "not used by a hold, target, tool or seat" in x
                and "walk prop rod" in x for x in lines)
     assert not any(isinstance(x, Unmeasured) for x in lines)
     assert not any(p.item == "walk prop rod" for p in chosen(ClipHygiene(), ctx))
@@ -1099,3 +1100,130 @@ def test_a_no_view_slide_plant_keeps_the_original_order_of_its_product():
     planted = unit.candidates[0].ctx.samples["walk"].groups["foot.R"]
     want = foot[1] + away * CALIBRATION_FAIL * SLIDE_OF_EFFECTOR * RADIUS
     assert np.array_equal(planted[1], want)
+
+
+# --- a foot that rolls or pivots --------------------------------------------------------------------
+
+SOLE = np.array([[0.0, 0.0, 0.0], [0.15, 0.0, 0.0], [0.0, 0.0, 0.05], [0.15, 0.0, 0.05]]) + FOOT_AT
+
+
+def sole_moved(move, sole=SOLE) -> SceneCtx:
+    """The scene with a flat sole 0.15 long, `move(points, s)` giving its points at sample `s`."""
+    ctx = make_ctx(lifts=WHOLE_CLIP)
+    foot = np.array([move(sole.copy(), s) for s in range(N)])
+    return edit(ctx, groups={**ctx.samples["walk"].groups, "foot.R": foot})
+
+
+def tipped(points, height, *, toe):
+    """The sole with its toe (or its heel) `height` off the floor."""
+    points[(points[:, 0] > FOOT_AT[0]) == toe, 1] += height
+    return points
+
+
+def turned_about(points, centre, angle):
+    d = points - centre
+    out = points.copy()
+    out[:, 0] = centre[0] + d[:, 0] * np.cos(angle) + d[:, 2] * np.sin(angle)
+    out[:, 2] = centre[2] - d[:, 0] * np.sin(angle) + d[:, 2] * np.cos(angle)
+    return out
+
+
+@pytest.mark.parametrize("move", [
+    pytest.param(lambda p, s: tipped(p, 1e-4, toe=s % 2 == 0), id="rocks"),
+    pytest.param(lambda p, s: tipped(p, [2 * FLOOR, 0, 0, 0, 0, 2 * FLOOR][s], toe=s < 3),
+                 id="rolls from heel to toe"),
+    pytest.param(lambda p, s: turned_about(p, SOLE[1], 0.2 * s), id="pivots on the ball"),
+])
+def test_a_foot_that_rocks_rolls_or_pivots_does_not_slide(move):
+    ctx = sole_moved(move)
+    assert items(ctx) == []
+    assert "walk slide foot.R" in plants_caught(ClipHygiene(), ctx)
+
+
+@pytest.mark.parametrize("move", [
+    pytest.param(lambda p, s: p + [1.5 * SLIDE * (s >= 3), 0, 0], id="slides"),
+    pytest.param(lambda p, s: tipped(p, 1e-4, toe=s % 2 == 0) + [1.5 * SLIDE * (s >= 3), 0, 0],
+                 id="slides while it rocks"),
+])
+def test_a_foot_that_slides_is_found(move):
+    assert items(sole_moved(move)) == ["walk slide foot.R"]
+
+
+CORNERS = SOLE
+GRID = np.array([[x, 0.0, z] for x in np.linspace(0, 0.15, 16) for z in np.linspace(0, 0.05, 6)]) + FOOT_AT
+RING = np.array([[0.05 * np.cos(a), 0.0, 0.05 * np.sin(a)]
+                 for a in np.linspace(0, 2 * np.pi, 24, endpoint=False)]) + FOOT_AT
+
+
+@pytest.mark.parametrize("sole", [CORNERS, GRID, RING], ids=["four corners", "1 cm grid", "ring"])
+@pytest.mark.parametrize("shift, found", [(0.0, []), (1.5 * SLIDE, ["walk slide foot.R"])])
+def test_the_answer_does_not_hang_on_how_the_sole_is_cut(sole, shift, found):
+    """A turn of 20 degrees about the middle keeps the middle still, whether a point stands there or
+    not; the same soles moved whole are found."""
+    turn = 0.0 if shift else np.radians(20.0)
+    ctx = sole_moved(lambda p, s: turned_about(p, sole.mean(axis=0), turn * s) + [shift * s, 0, 0],
+                     sole)
+    assert items(ctx) == found
+
+
+def test_the_least_step_of_a_turned_patch_is_that_of_its_nearest_place():
+    """Seen against the step at a fine grid of places of the patch, turned about a far place."""
+    fine = np.array([[x, 0.0, z] for x in np.linspace(0, 0.15, 301)
+                     for z in np.linspace(0, 0.05, 101)]) + FOOT_AT
+    centre = FOOT_AT + np.array([0.3, 0.0, 0.02])
+    least = np.linalg.norm(turned_about(fine, centre, 0.3) - fine, axis=1).min()
+    for sole in (CORNERS, GRID):
+        got = _least_step(sole, turned_about(sole, centre, 0.3), SLIDE)
+        assert np.linalg.norm(got) == pytest.approx(least, rel=1e-6)
+
+
+@pytest.mark.parametrize("name", ["two feet pass each other", "the heel and the toe part"])
+def test_points_that_part_do_not_hold_a_place_still_between_them(name):
+    """One support may hold both feet: no sole lies between them to stay where it is."""
+    if name.startswith("two"):
+        feet = np.concatenate([GRID, GRID + [0.0, 0.0, 0.2]])
+        way = np.repeat([1.0, -1.0], len(GRID))[:, None] * [0.1, 0.0, 0.0]
+    else:
+        feet = CORNERS
+        way = np.where(CORNERS[:, :1] > CORNERS[:, 0].mean(), 1.0, -1.0) * [0.05, 0.0, 0.0]
+    assert items(sole_moved(lambda p, s: p + way * s, feet)) == ["walk slide foot.R"]
+
+
+def test_a_pair_with_no_point_on_the_floor_at_both_samples_is_unmeasured():
+    """The foot may have slid while it rolled, so a verdict of `passed` would be a guess."""
+    fast = sole_moved(lambda p, s: tipped(p, 2 * FLOOR, toe=s == 0) if s < 2 else p)
+    assert items(fast) == []
+    (line,) = [x for x in ClipHygiene().coverage(fast) if "both samples" in x]
+    assert isinstance(line, Unmeasured)
+    assert line.startswith("clip-hygiene: skipped (1 planted pair(s)")
+    assert "frames 1 and 2" in line and line.endswith("walk slide foot.R")
+    always = sole_moved(lambda p, s: tipped(p, 2 * FLOOR, toe=s % 2 == 0) + [0.27 * s, 0, 0])
+    (line,) = [x for x in ClipHygiene().coverage(always) if "5 planted pair(s)" in x]
+    assert isinstance(line, Unmeasured)
+    assert "walk slide foot.R" not in plants_caught(ClipHygiene(), always)
+
+
+# --- a seat on a carried prop -----------------------------------------------------------------------
+
+
+def on_a_stool(show, seat_when=None) -> SceneCtx:
+    """The clip seated on a carried throne, the prop `stool`, shown over `show`."""
+    ctx = make_ctx(rod=False, seat=True, seat_when=seat_when)
+    pack = ctx.packs["kit"]
+    throne = dataclasses.replace(pack.pieces["Throne"], seats=(Seat(
+        id="sit", use="", point=(0.0, 0.4, 0.0), facing=(0.0, 0.0, 1.0),
+        surface=("cushion",)),))
+    clip = ctx.clips["walk"]
+    stool = Prop("stool", "Throne", "kit", "root", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0), show)
+    return dataclasses.replace(
+        ctx, packs={"kit": dataclasses.replace(pack, pieces={**pack.pieces, "Throne": throne})},
+        clips={"walk": dataclasses.replace(clip, props={"stool": stool})})
+
+
+def test_a_carried_seat_is_used_while_the_clip_sits_on_it():
+    hidden = on_a_stool(((2.0, 4.0),))
+    assert items(hidden) == ["walk prop stool"]
+    shown = on_a_stool(((1.0, 6.0),))
+    assert items(shown) == []
+    assert "walk prop stool" in plants_caught(ClipHygiene(), shown)
+    assert items(on_a_stool(((2.0, 4.0),), seat_when=((2.0, 4.0),))) == []

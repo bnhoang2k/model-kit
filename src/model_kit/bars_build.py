@@ -18,10 +18,12 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from model_kit.blender.runner import run_blender
+from model_kit.core.bake_data import BAKE_DIR
 from model_kit.core.scene import load_scene, stage_manifests, write_materials, write_nodes
 
 
@@ -40,12 +42,18 @@ def install_bar(bar: Path, pack: str, *, tmp: Path, script: Path, style: Path,
     Blender script `script`: it writes `<pack>.pack.json` and `<pack>.glb` into `out` and exports
     the pieces into `scene`. `sources` are the scripts copied into `scene/sources/`. `add_to_scene`
     is called with the scene folder after the manifests are staged. Raises `BuildFailed` when the
-    Blender build fails; nothing in the bar changes then.
+    Blender build fails; nothing in the bar changes then. It also raises inside Blender, because it
+    starts Blender itself.
+
+    A bake in the old `scene/` goes with it: a new scene needs a new bake. A line says so.
     """
+    if "bpy" in sys.modules:
+        raise BuildFailed("this build script starts Blender itself, so it runs in plain Python "
+                          "(`model-kit build`), not inside Blender")
     out, scene = tmp / "out", tmp / "scene"
     result = run_blender(script, args(out, scene), timeout=timeout)
     print(result.log)
-    if not result.ok or "Traceback" in result.log or "MODEL_KIT_DONE" not in result.log:
+    if not result.ok:
         raise BuildFailed("the Blender build failed; its log is above")
 
     (tmp / "clips.json").write_text(json.dumps({"clips": {}}))
@@ -61,6 +69,9 @@ def install_bar(bar: Path, pack: str, *, tmp: Path, script: Path, style: Path,
     load_scene(scene)  # the folder must load as a whole before it replaces the old one
 
     old = bar / "scene"
+    if (old / BAKE_DIR).exists():
+        print(f"{old}: the light baked into the old scene is gone with it. If this build "
+              f"does not bake the new one itself, run: model-kit bake {old} --stage <stage file>", file=sys.stderr)
     if old.exists():  # keep the old folder, outside the bar, until this run ends
         shutil.move(old, tmp / "scene.before")
     shutil.move(scene, old)

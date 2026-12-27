@@ -31,6 +31,7 @@ import json
 import struct
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from functools import cached_property, partial
 from pathlib import Path
 from typing import Any
 
@@ -70,13 +71,41 @@ def node_name(piece: str, part: str) -> str:
     return f"{piece}/{part}"
 
 
-def read_glb_json(path) -> dict:
-    """The JSON chunk of a .glb. A file that is not a .glb, or lacks the chunk, raises."""
-    path = Path(path)
-    try:
-        data = path.read_bytes()
-    except OSError as exc:
-        raise ManifestError(f"{path}: cannot read the .glb: {exc}") from exc
+class GlbFile:
+    """A .glb read from disk once, for a caller that asks several questions of one file. Every
+    reader here takes one in place of a path. The JSON is read when first asked for, and so is the
+    binary chunk, which a file may lack. Do not change what `json` returns: every reader shares it."""
+
+    def __init__(self, path) -> None:
+        self.path = Path(path)
+
+    @cached_property
+    def data(self) -> bytes:
+        try:
+            return self.path.read_bytes()
+        except OSError as exc:
+            raise ManifestError(f"{self.path}: cannot read the .glb: {exc}") from exc
+
+    @cached_property
+    def json(self) -> dict:
+        return _json_chunk(self.path, self.data)
+
+    @cached_property
+    def binary(self) -> bytes:
+        return _bin_chunk(self.path, self.data)
+
+
+def _opened(glb) -> GlbFile:
+    return glb if isinstance(glb, GlbFile) else GlbFile(glb)
+
+
+def read_glb_json(glb) -> dict:
+    """The JSON chunk of a .glb (a path or a `GlbFile`). A file that is not a .glb, or lacks the
+    chunk, raises."""
+    return _opened(glb).json
+
+
+def _json_chunk(path: Path, data: bytes) -> dict:
     if len(data) < _HEADER + _CHUNK_HEAD or data[:4] != _MAGIC:
         raise ManifestError(f"{path}: not a .glb file (no 'glTF' header)")
     length, kind = struct.unpack_from("<I4s", data, _HEADER)
@@ -89,10 +118,10 @@ def read_glb_json(path) -> dict:
         raise ManifestError(f"{path}: the .glb's JSON chunk is not valid JSON: {exc}") from exc
 
 
-def glb_nodes(path) -> list[GlbNode]:
-    """The node table of a .glb, in file order."""
-    path = Path(path)
-    js = read_glb_json(path)
+def glb_nodes(glb) -> list[GlbNode]:
+    """The node table of a .glb (a path or a `GlbFile`), in file order."""
+    glb = _opened(glb)
+    path, js = glb.path, glb.json
     raw_nodes = js.get("nodes", [])
     meshes = js.get("meshes", [])
     names: list[str] = []
@@ -183,8 +212,7 @@ def nodes_from_json(path: Path, raw: Any) -> list[GlbNode]:
     return out
 
 
-def _bin_chunk(path: Path) -> bytes:
-    data = path.read_bytes()
+def _bin_chunk(path: Path, data: bytes) -> bytes:
     start = _HEADER
     while start + _CHUNK_HEAD <= len(data):
         length, kind = struct.unpack_from("<I4s", data, start)
@@ -238,18 +266,19 @@ def _accessor(path: Path, js: dict, blob: bytes, index: int) -> np.ndarray:
     return out[:, 0].copy() if width == 1 else out.copy()
 
 
-def glb_node_primitives(path, node: str) -> list[tuple[int | None, dict[str, np.ndarray]]]:
-    """Each triangle primitive of the mesh of the node named `node`: its material index (None
+def glb_node_primitives(glb, node: str) -> list[tuple[int | None, dict[str, np.ndarray]]]:
+    """Each triangle primitive of the mesh of the node named `node` of a .glb (a path or a
+    `GlbFile`): its material index (None
     when it has none) and its attributes under their glTF names, with its own `indices` (a flat
     array into that primitive's vertices). The name must belong to exactly one node, which holds
     a mesh of triangle primitives. A miss raises."""
-    path = Path(path)
-    js = read_glb_json(path)
+    glb = _opened(glb)
+    path, js = glb.path, glb.json
     named = [n for n in js.get("nodes", []) if n.get("name") == node]
     if len(named) != 1 or "mesh" not in named[0]:
         raise ManifestError(f"{path}: {len(named)} nodes named {node!r} (need exactly one), or "
                             "it holds no mesh")
-    blob = _bin_chunk(path)
+    blob = glb.binary
     out: list[tuple[int | None, dict[str, np.ndarray]]] = []
     for prim in js["meshes"][named[0]["mesh"]]["primitives"]:
         if prim.get("mode", 4) != 4:
@@ -263,16 +292,18 @@ def glb_node_primitives(path, node: str) -> list[tuple[int | None, dict[str, np.
     return out
 
 
-def glb_mesh_attributes(path, node: str) -> dict[str, np.ndarray]:
-    """The mesh of the node named `node`: each vertex attribute under its glTF name, and the
+def glb_mesh_attributes(glb, node: str) -> dict[str, np.ndarray]:
+    """The mesh of the node named `node` of a .glb (a path or a `GlbFile`): each vertex attribute under its glTF name, and the
     triangle `indices` (a flat array into the vertices; the vertices of every primitive are
     joined, and each primitive's indices shifted to match). The name must belong to exactly one
     node, which holds a mesh of triangle primitives that carry the same attributes. A miss
     raises."""
+    glb = _opened(glb)
+    path = glb.path
     joined: dict[str, list[np.ndarray]] = {}
     indices: list[np.ndarray] = []
     base = 0
-    for _material, attrs in glb_node_primitives(path, node):
+    for _material, attrs in glb_node_primitives(glb, node):
         local = attrs.pop("indices")
         if joined and set(attrs) != set(joined):
             raise ManifestError(f"{path}: node {node!r}: its primitives carry different "
@@ -286,16 +317,76 @@ def glb_mesh_attributes(path, node: str) -> dict[str, np.ndarray]:
     return out
 
 
+def node_index(glb, name: str) -> int:
+    """The index of the node named `name`. No such node, or more than one, raises."""
+    glb = _opened(glb)
+    found = [i for i, n in enumerate(glb.json.get("nodes", [])) if n.get("name") == name]
+    if len(found) != 1:
+        raise ManifestError(f"{glb.path}: {len(found)} nodes named {name!r} (need exactly one)")
+    return found[0]
+
+
+def glb_parents(glb) -> list[int | None]:
+    """The index of each node's parent, in file order. Two copies of one rig in a file have bones of
+    the same names, so a chain of parents is followed by index, not by name."""
+    nodes = _opened(glb).json.get("nodes", [])
+    out: list[int | None] = [None] * len(nodes)
+    for i, node in enumerate(nodes):
+        for child in node.get("children", []):
+            out[child] = i
+    return out
+
+
+def glb_skin(glb, node: str) -> tuple[list[int], np.ndarray] | None:
+    """The joints of the skin that the node named `node` wears, as indices of the file's nodes, and
+    each one's inverse bind matrix (J, 4, 4), or None for a node with no skin."""
+    glb = _opened(glb)
+    js = glb.json
+    worn = next((n.get("skin") for n in js.get("nodes", []) if n.get("name") == node), None)
+    if worn is None:
+        return None
+    skins = js.get("skins", [])
+    if not isinstance(worn, int) or not 0 <= worn < len(skins):
+        raise ManifestError(f"{glb.path}: node {node!r} names skin {worn!r}, which is not in the file")
+    skin = skins[worn]
+    joints = list(skin["joints"])
+    if "inverseBindMatrices" not in skin:  # glTF: each is the identity then
+        return joints, np.tile(np.eye(4), (len(joints), 1, 1))
+    held = _accessor(glb.path, js, glb.binary, skin["inverseBindMatrices"])
+    return joints, held.astype(np.float64).reshape(-1, 4, 4).transpose(0, 2, 1)  # column-major
+
+
+class _WhenRead:
+    """A dataclass field that may be given a function in place of its value: the first read calls it
+    and keeps the answer. The class itself has no value for it, so the field has no default."""
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self.slot = f"_{name}"
+
+    def __get__(self, record: Any, owner: type) -> Any:
+        if record is None:
+            raise AttributeError(self.slot)
+        value = record.__dict__[self.slot]
+        if callable(value):
+            value = record.__dict__[self.slot] = value()
+        return value
+
+    def __set__(self, record: Any, value: Any) -> None:
+        record.__dict__[self.slot] = value
+
+
 @dataclass(frozen=True)
 class GlbPicture:
     """One picture of a material. `role` is `base`, `roughness` or `normal`. `scale` is the
     `KHR_texture_transform` scale as stored, `(1.0, 1.0)` when the picture has no transform.
-    `stats` is None for a picture that is not an 8-bit PNG."""
+    `stats` is None for a picture that is not an 8-bit PNG. A picture of a .glb is decoded when its
+    `stats` are first read: that is most of the time a baked scene takes to load, and few checks
+    ask."""
 
     role: str
     tex_coord: int
     scale: tuple[float, float]
-    stats: PictureStats | None
+    stats: PictureStats | None = _WhenRead()
 
 
 @dataclass(frozen=True)
@@ -415,18 +506,19 @@ def _image(js: dict, blob: Callable[[], bytes], index: Any) -> bytes | None:
     return blob()[start:start + views[view]["byteLength"]]
 
 
+def _png_stats(role: str, data: bytes) -> PictureStats | None:
+    try:
+        codes = np.rint(read_png(data)[..., :3] * 255).astype(np.int64)
+    except ManifestError:  # a PNG that is not 8-bit RGB or RGBA
+        return None
+    return picture_stats(role, codes, 8)
+
+
 def _picture(js: dict, blob: Callable[[], bytes], role: str, info: Mapping) -> GlbPicture:
     transform = info.get("extensions", {}).get("KHR_texture_transform", {})
     scale = tuple(transform.get("scale", (1.0, 1.0)))
     data = _image(js, blob, info.get("index"))
-    stats = None
-    if data is not None:
-        try:
-            codes = np.rint(read_png(data)[..., :3] * 255).astype(np.int64)
-        except ManifestError:  # a PNG that is not 8-bit RGB or RGBA
-            codes = None
-        if codes is not None:
-            stats = picture_stats(role, codes, 8)
+    stats = None if data is None else partial(_png_stats, role, data)
     return GlbPicture(role=role, tex_coord=transform.get("texCoord", info.get("texCoord", 0)),
                       scale=scale, stats=stats)
 
@@ -444,22 +536,15 @@ def _glb_material(js: dict, blob: Callable[[], bytes], raw: Mapping) -> GlbMater
                        for _slot, role in _SLOTS if infos[role] is not None))
 
 
-def glb_materials(path) -> dict[str, tuple[GlbMaterial | None, ...]]:
-    """The materials of each mesh node of a .glb: node name to one entry per primitive, in the
+def glb_materials(glb) -> dict[str, tuple[GlbMaterial | None, ...]]:
+    """The materials of each mesh node of a .glb (a path or a `GlbFile`): node name to one entry per primitive, in the
     file's order (None for a primitive with no material). The count is the file's own; find a
     material by its `key`, never by its place. Of two nodes that share a name, the first is
     read."""
-    path = Path(path)
-    js = read_glb_json(path)
+    glb = _opened(glb)
+    path, js = glb.path, glb.json
     raw_materials = js.get("materials", [])
     cache: dict[int, GlbMaterial] = {}
-    loaded: list[bytes] = []
-
-    def blob() -> bytes:
-        if not loaded:
-            loaded.append(_bin_chunk(path))
-        return loaded[0]
-
     out: dict[str, tuple[GlbMaterial | None, ...]] = {}
     for node in js.get("nodes", []):
         name, mesh = node.get("name"), node.get("mesh")
@@ -478,7 +563,7 @@ def glb_materials(path) -> dict[str, tuple[GlbMaterial | None, ...]]:
                 raise ManifestError(f"{path}: node {name!r} has material {index!r}, which is "
                                     "not in the file")
             if index not in cache:
-                cache[index] = _glb_material(js, blob, raw_materials[index])
+                cache[index] = _glb_material(js, lambda: glb.binary, raw_materials[index])
             entries.append(cache[index])
         out[name] = tuple(entries)
     return out

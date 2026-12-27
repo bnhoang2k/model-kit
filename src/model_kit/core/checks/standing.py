@@ -45,9 +45,8 @@ import dataclasses
 from collections.abc import Collection
 
 from model_kit.core import kinds as recipe_kinds
-from model_kit.core.checks.floaters import Y
-from model_kit.core.checks.pieces import PieceView, measured_pieces
-from model_kit.core.manifest import Layout, LayoutPlacement, Placement
+from model_kit.core.checks.pieces import PieceView, Y, measured_pieces
+from model_kit.core.manifest import Layout, LayoutPlacement
 from model_kit.core.metagate import Finding, Plant, PlantUnit, Unmeasured
 from model_kit.core.scene import SceneCtx, part_key, piece_key
 from model_kit.core.tolerances import CALIBRATION_FAIL
@@ -70,7 +69,7 @@ SOURCE = (
 def _lowest(view: PieceView, p: LayoutPlacement) -> float | None:
     """The lowest y of the placement's solid parts that are not cables, at its placed transform;
     None with no such part."""
-    placed = Placement(p.id, p.piece, p.pack, p.position, p.quaternion)
+    placed = p.placement()
     return min((float(placed.to_world(part.tris.reshape(-1, 3))[:, Y].min())
                 for part in view.solids() if not part.bends and len(part.tris)), default=None)
 

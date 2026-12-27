@@ -16,9 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Iterator
 from contextlib import contextmanager
-from typing import Any, TypeVar
-
-T = TypeVar("T")
+from typing import Any
 
 _session: dict[str, dict[Hashable, tuple[Any, tuple]]] | None = None
 _stats: dict[str, list[int]] | None = None
@@ -40,7 +38,7 @@ def active() -> bool:
     return _session is not None
 
 
-def cached(table: str, key: Hashable, compute: Callable[[], T], *, hold: tuple = ()) -> T:
+def cached[T](table: str, key: Hashable, compute: Callable[[], T], *, hold: tuple = ()) -> T:
     """`compute()` once per `key` in `table` for this session; outside a session, just `compute()`."""
     if _session is None:
         return compute()

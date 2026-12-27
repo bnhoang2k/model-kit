@@ -55,7 +55,8 @@ from .sight_scenes import view_json
 STYLE = Style(
     units_per_metre=1.0,
     page_camera={},
-    dials={"edges": {"crease_deg": 35, "crease_why": "the build's shading angle"}},
+    dials={"edges": {"outline": None, "crease_deg": 35,
+                     "crease_why": "the build's shading angle"}},
 )
 BASE = 0.0003
 END = 0.02  # how far an end may sit from its point: the pieces' contact length (seen floor)

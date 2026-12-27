@@ -327,3 +327,15 @@ def test_depth_step_refuses_what_the_buffer_does_not_hold():
     for bad in (0, -1, 0.05, 2001):
         with pytest.raises(ManifestError):
             depth_step(camera_style(), bad)
+
+
+@pytest.mark.parametrize("bad", [False, True, "None", "off", 1, []])
+def test_an_outline_that_is_no_known_value_is_refused(bad):
+    with pytest.raises(ManifestError, match=r"dials\.edges\.outline"):
+        Style(0.5, {}, {"edges": {"outline": bad}})
+
+
+def test_a_style_says_whether_it_names_its_outline():
+    assert Style(0.5, {}, {"edges": {"outline": None}}).names_outline is True
+    assert Style(0.5, {}, {"edges": {"crease_deg": 35, "crease_why": "x"}}).names_outline is False
+    assert Style(0.5, {}, {}).names_outline is False

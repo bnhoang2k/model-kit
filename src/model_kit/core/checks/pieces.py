@@ -23,10 +23,12 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
+from functools import cached_property
 
 import numpy as np
 
 from model_kit.core import kinds as recipe_kinds
+from model_kit.core.geom import face_areas
 from model_kit.core.manifest import Layout, LayoutPlacement, Part, Piece
 from model_kit.core.manifest.records import PartKind
 from model_kit.core.metagate import Unmeasured
@@ -36,6 +38,7 @@ from model_kit.core.tolerances import EYE_RESOLUTION_ARCMIN
 
 # The group of a geometry part that has no record in the pack's manifest.
 NO_GROUP = "unlisted"
+Y = 1  # the up axis in the piece frame (glTF)
 
 
 @dataclass(frozen=True)
@@ -72,9 +75,10 @@ class PieceView:
     def key(self) -> str:
         return piece_key(self.pack, self.name)
 
-    @property
+    @cached_property
     def size(self) -> float:
-        """The piece size: the diagonal of the box of all its parts (0.0 with no triangles)."""
+        """The piece size: the diagonal of the box of all its parts (0.0 with no triangles). Checks
+        read it for each part, so it is worked out once per view."""
         points = [p.tris.reshape(-1, 3) for p in self.parts if len(p.tris)]
         if not points:
             return 0.0
@@ -237,7 +241,7 @@ def placements_of(layout: Layout, pack: str, piece: str) -> list[LayoutPlacement
 
 def centroid(tris: np.ndarray) -> np.ndarray:
     """The surface's centroid: triangle centres weighted by area."""
-    area = 0.5 * np.linalg.norm(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), axis=1)
+    area = face_areas(tris)
     if area.sum() <= 0.0:
         return tris.mean(axis=(0, 1))
     return (tris.mean(axis=1) * area[:, None]).sum(axis=0) / area.sum()
@@ -268,6 +272,13 @@ def box_mesh(lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
                     dtype=float)
 
 
+def touch_of(view: PieceView) -> float:
+    """The piece's contact length. Only a piece with a `view` reaches here (`contact_pieces`)."""
+    if view.contact is None:
+        raise ValueError(f"{view.key}: no contact length without a view")
+    return view.contact
+
+
 def with_geometry(ctx: SceneCtx, view: PieceView, parts: dict[str, np.ndarray]) -> SceneCtx:
     """The scene with this piece's geometry replaced by `parts`."""
     geom = PieceGeom(view.name, parts)
@@ -286,12 +297,6 @@ def with_piece_copy(ctx: SceneCtx, pack_name: str, piece: Piece) -> tuple[str, S
     a dummy for a rule that reads the manifest."""
     name = free_name(ctx.packs[pack_name].pieces, piece.name)
     return name, with_piece(ctx, pack_name, name, dataclasses.replace(piece, name=name))
-
-
-def with_part_record(ctx: SceneCtx, view: PieceView, record: Part) -> SceneCtx:
-    """The scene with a part record added to this piece's manifest."""
-    piece = dataclasses.replace(view.piece, parts=(*view.piece.parts, record))
-    return with_piece(ctx, view.pack, view.name, piece)
 
 
 # The side of a dummy's boxes, in the length its fault is measured by (a contact length, say): well

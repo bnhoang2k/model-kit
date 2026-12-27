@@ -2,8 +2,8 @@
 sink into each other, shell by shell.
 
 The body is the rig's shells: each part of the rigged piece is a mesh whose connected closed
-shells (`geom.shells`) each get their own `SurfaceIndex`, because parity `inside()` is wrong over
-overlapping closed shells. A shell is named by its part and its strongest vertex group,
+shells (`geom.shells`) each get their own `SurfaceIndex`, because the check asks which shell is in
+which: one index of them all says only that a point is in the body. A shell is named by its part and its strongest vertex group,
 `rig:<part>/<group>`. A placed or carried piece is named `<pack>:<piece>`, a part of it
 `<pack>:<piece> <part>`. Parts of role `eyes` or `decal` are printed on a surface: they are
 neither a vertex source nor a target, in the body or in a piece.
@@ -64,17 +64,18 @@ clip (no carried prop for D) is a plain line, because it does not apply by desig
 from __future__ import annotations
 
 import dataclasses
-import weakref
 from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import partial
 
 import numpy as np
 
+from model_kit.core import memo
 from model_kit.core.checks.entries import first_middle_last, unit
 from model_kit.core.checks.pieces import DUMMY_SIDE, box_mesh, free_name
 from model_kit.core.errors import ManifestError, Unmeasurable
-from model_kit.core.geom import SurfaceIndex, is_closed, shells, signed_volume, weld
+from model_kit.core.geom import SurfaceIndex, face_normals, is_closed, shells, signed_volume, weld
 from model_kit.core.manifest import Clip, anchor, seat_windows
 from model_kit.core.metagate import Finding, Plant, PlantUnit, Unmeasured
 from model_kit.core.scene import (
@@ -129,24 +130,8 @@ class Skip:
 
 NO_BUDGET_LIMIT = float("inf")  # a grip zone: any depth is excused
 
-# --- work kept between runs ------------------------------------------------------------------
-
 # A plant search runs the clip again for each candidate, and the body's shells, the joints and
-# the indexes of a piece's parts do not change between those runs. A value is kept against the
-# identity of the object it was built from (a triangle array, a rest file), which is held weakly,
-# so a reused id never answers for another object.
-_KEPT: dict[int, tuple[weakref.ref, object]] = {}
-
-
-def _kept(source, build):
-    hit = _KEPT.get(id(source))
-    if hit is not None and hit[0]() is source:
-        return hit[1]
-    for stale in [k for k, (ref, _) in _KEPT.items() if ref() is None]:
-        del _KEPT[stale]
-    value = build()
-    _KEPT[id(source)] = (weakref.ref(source), value)
-    return value
+# the indexes of a piece's parts do not change between those runs: `memo` keeps them for the run.
 
 
 # --- the body ---------------------------------------------------------------------------------
@@ -223,8 +208,8 @@ def part_contacts(local: np.ndarray, part: PiecePart
 
 def _closed(tris: np.ndarray, size: float) -> bool:
     """Whether a triangle soup is a closed surface once its corners are welded, as topology
-    welds them (`WELD_OF_PIECE_SIZE` times the piece size). glTF splits a vertex at a UV or
-    normal seam, and the copies differ by float rounding."""
+    welds them (`WELD_OF_PIECE_SIZE` times the piece size). A loaded scene's own parts come
+    joined already (`geom.seams_joined`); a body posed from its bones does not."""
     if len(tris) == 0 or not size > 0.0:
         return False
     verts, faces = weld(tris, WELD_OF_PIECE_SIZE * size)
@@ -403,7 +388,9 @@ def _inst_parts(piece, geom: PieceGeom) -> dict[str, PiecePart]:
         if _is_printed(piece, name) or len(tris) == 0:
             continue
         tris = np.asarray(tris, dtype=float)
-        out[name] = _kept(tris, lambda tris=tris, name=name: _make_part(name, tris, size))
+        # the size decides which corners of the part weld, so it belongs to the key
+        out[name] = memo.cached("overlap.part", (id(tris), name, size),
+                                partial(_make_part, name, tris, size), hold=(tris,))
     return out
 
 
@@ -572,11 +559,8 @@ def prepare_clip(ctx: SceneCtx, clip: Clip) -> PreparedClip | Skipped:
     piece = ctx.packs[pack].pieces[name]
     # per rest file: the body for each rig spec and piece record it was built from (the body
     # reads the spec's bones and the piece's part roles)
-    kept = _kept(rest, dict)
-    ident = (id(spec), id(piece))
-    if ident not in kept or kept[ident][0] is not spec or kept[ident][1] is not piece:
-        kept[ident] = (spec, piece, _body(ctx, clip, key, rest))
-    body = kept[ident][2]
+    body = memo.cached("overlap.body", (id(rest), id(spec), id(piece)),
+                       lambda: _body(ctx, clip, key, rest), hold=(rest, spec, piece))
     insts, skips = _insts(ctx, clip, samples)
     skips += [Skip(SkipReason.OPEN_SHELL, s.name) for s in body.shells if not s.closed]
     seen = set()
@@ -812,7 +796,7 @@ def deep_point(index: SurfaceIndex, depth: float) -> np.ndarray | None:
     """A point `depth` inside a closed mesh, straight in from some face, or None when no face has
     that much room. Of the points inside, the one furthest from any surface."""
     tris = index.tris
-    normal = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    normal = face_normals(tris)
     length = np.linalg.norm(normal, axis=1)
     live = length > 0
     if not live.any():

@@ -214,7 +214,7 @@ def test_a_round_ended_cord_is_a_tube_with_two_caps(make, sizes):
 def test_a_crease_angle_too_wide_for_a_round_end_is_refused():
     with pytest.raises(ManifestError, match="no room for a round cord end"):
         cloth._ball_ends(np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 0.1]]), 0.003,
-                         Sight(SIGHT.gap, 80.0))
+                         Sight(SIGHT.gap, 80.0), 1e-4)
 
 
 @pytest.mark.parametrize("kw, said", [
@@ -227,12 +227,36 @@ def test_a_crease_angle_too_wide_for_a_round_end_is_refused():
     ({"cord_ends": "tucked"}, "must be 'flat' or 'round'"),
     ({"height_back": 0.08}, "too low for its roll"),
     ({"overhang": 0.05, "thick_foot": 0.0135}, "too thin for a front pad"),
+    # a piece so large that its weld, not the eye, sets how far the cord stands off
+    ({"thick_foot": 0.0275, "piece_size": 200.0}, "too thin for the cord"),
 ])
 def test_a_padded_front_refusal_names_what_failed(kw, said):
     with pytest.raises(ManifestError, match=said):
         _arm(**kw)
 
 
+@pytest.mark.parametrize(("piping", "foot_corner"), [(0.006, 0.045), (0.010, 0.03)])
+def test_a_thick_round_ended_cord_keeps_its_line_round_a_tight_foot(piping, foot_corner):
+    """The ends' sections stand close together where the foot's corner bends the cord. Drawn through
+    them alone the cord would cut the corner, into the cover or into itself."""
+    for ends in ("flat", "round"):
+        sewn = upholstery.wing_back(**{**WING, "piping": piping, "foot_corner": foot_corner,
+                                       "cord_ends": ends})
+        assert len(geom.self_crossings(sewn.whole().tris())) == 0, ends
+
+
+@pytest.mark.parametrize("seed", [14, 43])  # of 70 backs, the two that cross when both are kept
+def test_a_point_put_back_by_a_ball_end_crosses_none_of_its_sections(seed):
+    """A bend that stands beside a section of the ball: were both kept, the two would cross."""
+    rng = np.random.default_rng(seed)
+    kw = {"piping": rng.uniform(0.002, 0.012), "foot_corner": rng.uniform(0.018, 0.07),
+          "lean_deg": rng.uniform(0, 18), "wing_deg": rng.uniform(5, 25),
+          "crown": rng.uniform(0, 0.034)}
+    sewn = upholstery.wing_back(**{**WING, **{k: float(v) for k, v in kw.items()},
+                                   "cord_ends": "round"})
+    assert len(geom.self_crossings(sewn.whole().tris())) == 0
+
+
 def test_a_cord_too_short_for_two_round_ends_is_refused():
     with pytest.raises(ManifestError, match="too short for two round ends"):
-        cloth._ball_ends(np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 0.006]]), 0.003, SIGHT)
+        cloth._ball_ends(np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 0.006]]), 0.003, SIGHT, 1e-4)

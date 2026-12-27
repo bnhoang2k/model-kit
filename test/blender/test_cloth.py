@@ -153,6 +153,49 @@ def test_drape_is_repeatable_touching_and_fringed(tmp_path):
     assert r["props"] == {"listed": "t", "group": "t", "shape": "lathe", "on": "throw_a"}
 
 
+UNITS = """
+from model_kit.core.errors import ManifestError
+def hung(name, u):
+    root = build.piece(name + "Seat")
+    arm = build.slab("arm", -0.07*u, 0.07*u, 0.0, 0.62*u, -0.25*u, 0.25*u, MATS["Wood"], root, r=0.02*u,
+                     seg=4, props={"listed": "a", "group": "a", "shape": "box"})
+    before = tuple(bpy.context.scene.gravity)
+    d = cloth.drape("throw", root, MATS["Wool"], size=(0.50*u, 0.20*u), thickness=0.012*u,
+                    cell=0.01*u, pose=cut.pose((-0.05*u, 0.62*u, 0.0)), colliders=[arm],
+                    hold=cloth.Hold((0.0, 0.08), (-1.0, 1.0)), frames=40, listed="t", on="arm",
+                    sight=Sight(SIGHT.gap*u, 35.0), units_per_metre=u)
+    assert tuple(bpy.context.scene.gravity) == before
+    return d
+one, half = hung("one", 1.0), hung("half", 0.5)
+apart = {}
+for u in (0.5, 0.001, 39.37):  # half metres, a thousandth of a unit to a metre, inches
+    d = half if u == 0.5 else hung("u" + str(u).replace(".", "_"), u)
+    apart[u] = float(np.abs(d.grid / u - one.grid).max())
+# A stranger in the sheet's way, with a Collision modifier of its own: only what is named is met.
+stands = build.slab("stranger", -0.4, -0.1, 0.45, 0.55, -0.25, 0.25, MATS["Wood"], build.piece("Other"), r=0.02,
+                    seg=4, props={"listed": "b", "group": "b", "shape": "box"})
+stands.modifiers.new("own", "COLLISION")
+beside = float(np.abs(hung("beside", 1.0).grid - one.grid).max())
+told = None
+try:
+    cloth.fringe("fringe", half, MATS["Yarn"], edges=("s0",), length=0.025, thick=0.002, knot=0.004,
+                 pitch=0.006, sight=Sight(SIGHT.gap*0.5, 35.0))
+except ManifestError as exc:
+    told = str(exc)
+show(apart=apart, beside=beside, told=told, left=[o.name for o in bpy.data.objects if "drape_tmp" in o.name],
+     fell=float(np.ptp(one.grid[..., 1])))
+"""
+
+
+def test_a_throw_hangs_the_same_in_any_unit(tmp_path):
+    r = _run(tmp_path, UNITS)
+    assert r["fell"] > 0.1
+    assert max(r["apart"].values()) < 0.001, r  # metres: a tenth of a cell of the sheet
+    assert r["beside"] == 0.0, "the sheet met an object that is no collider of it"
+    assert r["left"] == []
+    assert "units_per_metre" in r["told"] and "0.5" in r["told"]
+
+
 # A sheet's point hanging far outside a leaning knife-edge pillow, as beside an armchair, and one point inside the pillow. The point outside has its nearest point on the
 # pillow's sharp seam, and the nearest face there looks away from it.
 SUNK = """

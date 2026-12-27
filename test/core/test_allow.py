@@ -1,3 +1,5 @@
+import pytest
+
 from model_kit.core.allow import Allowlist
 from model_kit.core.metagate import Finding
 
@@ -69,3 +71,24 @@ def test_a_line_that_matches_a_spared_check_is_never_stale(tmp_path):
     stale = [p.item for p in al.problems(ran=["crossings", "clearance", "reach"],
                                          spared=["crossings"])]
     assert stale == ["reach | y"]
+
+
+@pytest.mark.parametrize("item", [
+    "dj holds[0]: DJ on decks:Deck_L side", "dj targets[2]", "dj holds[0]", "dj holds[11]: x"])
+def test_an_item_copied_from_a_finding_matches_itself(tmp_path, item):
+    al = _allow(tmp_path, f"sides | {item} | meant\n")
+    kept, allowed = al.apply([Finding("sides", item, "x")])
+    assert (kept, len(allowed), al.problems()) == ([], 1, [])
+
+
+@pytest.mark.parametrize("line, item, matches", [
+    ("dj holds[0]: *", "dj holds[0]: DJ on decks:Deck_L side", True),
+    ("dj holds[1]: *", "dj holds[0]: DJ on decks:Deck_L side", False),
+    ("dj holds[[]0]: *", "dj holds[0]: DJ on decks:Deck_L side", True),
+    ("arm_[lr]", "arm_l", True),
+    ("arm_[lr]", "arm_x", False),
+])
+def test_brackets_beside_wildcards(tmp_path, line, item, matches):
+    al = _allow(tmp_path, f"sides | {line} | meant\n")
+    kept, _ = al.apply([Finding("sides", item, "x")])
+    assert (kept == []) is matches

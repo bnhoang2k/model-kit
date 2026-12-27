@@ -29,7 +29,7 @@ from ..bodies.build import sweep
 from ..bodies.humanoid import humanoid_scene
 from ..bodies.quadruped import quadruped_scene
 from ..bodies.worm import worm_scene
-from .piece_scenes import chosen, tried_and_caught
+from .piece_scenes import caught, chosen, tried_and_caught
 
 BODIES = {"humanoid": humanoid_scene, "quadruped": quadruped_scene, "worm": worm_scene}
 ITEM = re.compile(r"^\S+:\S+ .+ (C rig:\S+ x rig:\S+|self \S+|inverted \S+)$")
@@ -69,11 +69,6 @@ def pose_of(item: str) -> str:
 
 def kind_of(item: str) -> str:
     return re.search(r" (C|self|inverted) ", item).group(1)
-
-
-def caught(check, plant) -> bool:
-    found = check.run(plant.ctx, only=plant.scope, samples=plant.samples)
-    return any(f.item == plant.item for f in found)
 
 
 # --- plants ----------------------------------------------------------------------------------
@@ -585,7 +580,7 @@ def test_the_narrow_faced_fold_is_a_real_crossing_of_faces_narrower_than_the_ski
     assert len(self_cuts(folded)[0]) > 0  # the poke does, judged with no skin at all
 
 
-@pytest.mark.xfail(strict=True, reason=(
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
     "geom.tri_tri_cut measures a cut's depth to the edges of both faces, so a cut is no deeper "
     "than its faces are wide; the self rule keeps only cuts deeper than the skin, so a fold "
     "through faces narrower than the skin is never found (as on a chibi's arm_L/R, shin_L/R, thigh_L/R). "

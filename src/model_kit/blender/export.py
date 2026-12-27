@@ -50,10 +50,9 @@ from model_kit.blender import build
 from model_kit.blender.axes import BLENDER_TO_GLTF
 from model_kit.core.errors import ManifestError
 from model_kit.core.manifest import Clip, Pack, Piece, RigSpec
-from model_kit.core.rig import RigData
-from model_kit.core.scene import REST_SUFFIX, shell_arrays
-
-_SAFE = re.compile(r"[A-Za-z0-9_.-]+")
+from model_kit.core.manifest.records import quat_matrix
+from model_kit.core.rig import RigData, rest_faults
+from model_kit.core.scene import REST_SUFFIX, checked_file_name, shell_arrays
 
 # Guards on the adapter's contract with the numpy forward kinematics, not check tolerances.
 # Blender stores transforms in float32, so a value counts as equal within these.
@@ -62,12 +61,6 @@ ZERO_LOCATION_TOL = 1e-9  # a connected bone's location this close to 0 is unmov
 WORLD_DRIFT_TOL = 1e-6  # the armature object's matrix may not move more during a clip
 STEP_TOL = 1e-9  # how far `end` may sit off the `step` grid from `start`
 MIN_BLENDER = (4, 4, 0)  # action slots
-
-
-def _file_name(name: str, what: str) -> str:
-    if not _SAFE.fullmatch(name) or name in {".", ".."}:
-        raise ManifestError(f"{what} {name!r} cannot be a file name")
-    return name
 
 
 def _new_file(path: Path) -> Path:
@@ -85,20 +78,6 @@ def _mat(matrix) -> np.ndarray:
 def _to_gltf(points: np.ndarray) -> np.ndarray:
     """Blender points (..., 3) to glTF axes."""
     return points @ BLENDER_TO_GLTF[:3, :3].T
-
-
-def _quat_matrix(q: Sequence[float]) -> np.ndarray:
-    """The 3x3 turn of a quaternion given as [x, y, z, w]."""
-    q = np.asarray(q, dtype=float)
-    norm = np.linalg.norm(q)
-    if q.shape != (4,) or not np.isfinite(norm) or norm == 0:
-        raise ManifestError(f"a quaternion is 4 finite numbers, not all 0, got {list(q)}")
-    x, y, z, w = q / norm
-    return np.array([
-        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-    ])
 
 
 def _evaluate() -> bpy.types.Depsgraph:
@@ -136,19 +115,19 @@ def _armature(obj) -> bpy.types.Object:
     return obj
 
 
-def _skinned(armature: bpy.types.Object) -> list[bpy.types.Object]:
+def skinned(armature: bpy.types.Object) -> list[bpy.types.Object]:
     """The meshes an Armature modifier binds to this armature, sorted by name."""
     found = [obj for obj in bpy.context.scene.objects if obj.type == "MESH"
              and any(m.type == "ARMATURE" and m.object == armature for m in obj.modifiers)]
     return sorted(found, key=lambda obj: obj.name)
 
 
-def _deform_groups(armature: bpy.types.Object) -> set[str]:
+def deform_groups(armature: bpy.types.Object) -> set[str]:
     """The vertex group names that can move a vertex: the armature's deform bones."""
     return {bone.name for bone in armature.data.bones if bone.use_deform}
 
 
-def _strongest(obj: bpy.types.Object, deform: Collection[str]) -> list[str | None]:
+def strongest(obj: bpy.types.Object, deform: Collection[str]) -> list[str | None]:
     """Each vertex's strongest deform group by name, or None when it has no deform weight.
 
     Only groups named in `deform` are ranked. A tie in weight goes to the group that comes
@@ -185,7 +164,7 @@ def _members(meshes: list[bpy.types.Object], vertex_groups: Collection[str],
              deform: Collection[str]) -> list[np.ndarray]:
     """Per mesh, the indices of vertices whose strongest deform group is in `vertex_groups`."""
     wanted = set(vertex_groups)
-    return [np.flatnonzero([name in wanted for name in _strongest(obj, deform)])
+    return [np.flatnonzero([name in wanted for name in strongest(obj, deform)])
             for obj in meshes]
 
 
@@ -231,7 +210,7 @@ def _labels(part: str, obj: bpy.types.Object, deform: Collection[str],
             groups: Sequence[str], who: str) -> np.ndarray:
     """Each vertex's strongest deform group as an index into `groups`. A vertex with no deform
     weight, or whose strongest group is not in `groups`, raises."""
-    names = _strongest(obj, deform)
+    names = strongest(obj, deform)
     bare = sum(name is None for name in names)
     if bare:
         raise ManifestError(f"{who}: part {part!r}: {bare} of {len(names)} vertices have no "
@@ -280,7 +259,7 @@ def _faces(part: str, obj: bpy.types.Object) -> np.ndarray:
     return tri.reshape(-1, 3)
 
 
-def _body(piece: Piece, named: Mapping[str, bpy.types.Object], deform: Collection[str],
+def _body(named: Mapping[str, bpy.types.Object], deform: Collection[str],
           who: str, groups: Mapping[str, Sequence[str]] | None = None):
     """(meshes, groups, labels, faces) of a rigged piece's body, each keyed by part name.
     `named` is `_body_meshes(piece)`. `groups` are the rig file's vertex groups per part;
@@ -301,7 +280,7 @@ def _body(piece: Piece, named: Mapping[str, bpy.types.Object], deform: Collectio
 
 def _weighed(armature: bpy.types.Object, bone: str) -> bool:
     """Whether any skinned vertex has a weight above 0 in the vertex group named `bone`."""
-    for obj in _skinned(armature):
+    for obj in skinned(armature):
         group = obj.vertex_groups.get(bone)
         if group is not None and any(e.group == group.index and e.weight > 0
                                      for vert in obj.data.vertices for e in vert.groups):
@@ -470,10 +449,14 @@ def _check_armature(armature: bpy.types.Object, rig: RigSpec, who: str) -> None:
 
 
 def _check_rig_bones(armature: bpy.types.Object, rig: RigSpec, who: str) -> None:
-    """The armature's bone names and parents must be the rig's `bones`."""
+    """The armature's bone names, parents and rest poses must be those of the rig's `bones`."""
     got = {b.name: (b.parent.name if b.parent else None) for b in armature.data.bones}
     want = {b.name: b.parent for b in rig.bones}
     if got == want:
+        rest = {b.name: np.array(b.matrix_local) for b in armature.data.bones}
+        if faults := rest_faults(rig.bones, rest):
+            raise ManifestError(f"{who}: the armature differs from the pack's rig: "
+                                + "; ".join(faults))
         return
     extra, lacking = sorted(set(got) - set(want)), sorted(set(want) - set(got))
     moved = sorted(b for b in set(got) & set(want) if got[b] != want[b])
@@ -486,8 +469,8 @@ def _check_contact_groups(armature: bpy.types.Object, rig: RigSpec,
                           meshes: list[bpy.types.Object], who: str) -> None:
     """Each entry of each contact group must be a deform bone that is the strongest group of at
     least one skinned vertex. Otherwise the group's points would silently leave it out."""
-    deform = _deform_groups(armature)
-    owned = {name for obj in meshes for name in _strongest(obj, deform) if name is not None}
+    deform = deform_groups(armature)
+    owned = {name for obj in meshes for name in strongest(obj, deform) if name is not None}
     problems = []
     for group, entries in rig.contact_groups.items():
         for entry in entries:
@@ -517,7 +500,7 @@ def _rig_data(armature, effector_vertex_groups: Mapping[str, Sequence[str]], *,
     """
     armature = _armature(armature)
     _check_bones(armature, pose=False)
-    meshes = _skinned(armature)
+    meshes = skinned(armature)
     _check_hidden(meshes, hide_modifiers)
     order = _bone_order(armature)
     bones = armature.data.bones
@@ -525,7 +508,7 @@ def _rig_data(armature, effector_vertex_groups: Mapping[str, Sequence[str]], *,
     arm_world = _mat(armature.matrix_world)
     mids: dict[str, np.ndarray] = {}
     if effector_vertex_groups:
-        deform = _deform_groups(armature)
+        deform = deform_groups(armature)
         saved = armature.data.pose_position
         try:
             armature.data.pose_position = "REST"
@@ -625,15 +608,15 @@ def export_rig(armature, pack: Pack, piece: str, out: Path, *, clips: Sequence[s
     armature = _armature(armature)
     _check_armature(armature, rig, who)
     _check_rig_bones(armature, rig, who)
-    _check_contact_groups(armature, rig, _skinned(armature), who)
+    _check_contact_groups(armature, rig, skinned(armature), who)
     meshes = _body_meshes(pack.pieces[piece])
     _check_skinning(armature, meshes, rig.outline_modifiers, who)
-    named, groups, labels, faces = _body(pack.pieces[piece], meshes, _deform_groups(armature),
+    named, groups, labels, faces = _body(meshes, deform_groups(armature),
                                          who)
     weights, weight_groups = _skin(named, groups)
-    folder = Path(out) / "rigs" / _file_name(pack.name, "pack")
-    path = folder / f"{_file_name(piece, 'piece')}.json"
-    rest_path = folder / f"{_file_name(piece, 'piece')}{REST_SUFFIX}"
+    folder = Path(out) / "rigs" / checked_file_name(pack.name, "pack")
+    path = folder / f"{checked_file_name(piece, 'piece')}.json"
+    rest_path = folder / f"{checked_file_name(piece, 'piece')}{REST_SUFFIX}"
     data = _rig_data(armature, effectors, hide_modifiers=rig.outline_modifiers)
     shells = _rest_shells(armature, named, rig.outline_modifiers)
     if rest_path.exists():
@@ -688,7 +671,7 @@ def _piece_objects(piece: Piece) -> tuple[bpy.types.Object, list[bpy.types.Objec
         _armature(root)
     meshes = {obj.name: obj for obj in (root, *root.children_recursive) if obj.type == "MESH"}
     if piece.rig is not None:
-        meshes.update({obj.name: obj for obj in _skinned(root)})
+        meshes.update({obj.name: obj for obj in skinned(root)})
     return root, [meshes[n] for n in sorted(meshes)]
 
 
@@ -709,7 +692,7 @@ def export_pieces(pack: Pack, out_dir: Path, *, pieces: Sequence[str],
     """
     if len(set(pieces)) != len(pieces):
         raise ManifestError(f"pieces repeat a name: {list(pieces)}")
-    folder = Path(out_dir) / "pieces" / _file_name(pack.name, "pack")
+    folder = Path(out_dir) / "pieces" / checked_file_name(pack.name, "pack")
     found = []
     problems = []
     for name in pieces:
@@ -729,7 +712,7 @@ def export_pieces(pack: Pack, out_dir: Path, *, pieces: Sequence[str],
             _check_hidden(named.values(), piece.rig.outline_modifiers)
     made = []
     for piece, root, named in found:
-        path = folder / f"{_file_name(piece.name, 'piece')}.npz"
+        path = folder / f"{checked_file_name(piece.name, 'piece')}.npz"
         if path.exists():
             raise ManifestError(f"{path}: already written; export into a fresh folder")
         hidden = {*hide_modifiers, *(piece.rig.outline_modifiers if piece.rig else ())}
@@ -1025,7 +1008,7 @@ def export_samples(armature, action, pack: Pack, piece: str, clip: Clip, out: Pa
     armature = _armature(armature)
     who = f"{pack.name}:{piece}"
     _check_armature(armature, rig, who)
-    name = _file_name(clip.name, "clip")
+    name = checked_file_name(clip.name, "clip")
     path = Path(out) / "samples" / f"{name}.npz"
     times = _sample_times(clip.frames[0], clip.frames[1], step)
     bone_names = [b.name for b in armature.pose.bones]
@@ -1034,18 +1017,18 @@ def export_samples(armature, action, pack: Pack, piece: str, clip: Clip, out: Pa
         if prop.bone not in bone_names:
             raise ManifestError(f"prop {pid!r}: bone {prop.bone!r} is not in the armature")
         offset = np.eye(4)
-        offset[:3, :3] = _quat_matrix(prop.offset_quaternion)
+        offset[:3, :3] = quat_matrix(prop.offset_quaternion)
         offset[:3, 3] = np.asarray(prop.offset_position, dtype=float)
         offsets[pid] = offset
     hide_modifiers = rig.outline_modifiers
-    meshes = _skinned(armature)
+    meshes = skinned(armature)
     _check_hidden(meshes, hide_modifiers)
     _check_contact_groups(armature, rig, meshes, who)
-    deform = _deform_groups(armature)
+    deform = deform_groups(armature)
     members = {g: _members(meshes, names, deform) for g, names in rig.contact_groups.items()}
     named = _body_meshes(pack.pieces[piece])  # a mesh and part that disagree: fix that first
     rig_file, rig_world = _rig_world(Path(out), pack.name, piece, name)
-    named, _, labels, faces = _body(pack.pieces[piece], named, deform, who,
+    named, _, labels, faces = _body(named, deform, who,
                                     _rig_groups(Path(out), pack.name, piece, name))
     objects = list({obj.name: obj for obj in (*meshes, *named.values())}.values())
     ridden = {prop.bone: pid for pid, prop in clip.props.items()}

@@ -2,7 +2,9 @@
 //
 //   const bake = await loadBake('bake/bake.json', renderer);
 //   const gltf = await new GLTFLoader().loadAsync('bake/<layout>.glb');
-//   applyBake(gltf.scene, bake);
+//   const lit = applyBake(gltf.scene, bake);  // how many baked parts it found under the scene
+//   const baked = Object.keys(bake.info.uv_channel).length;
+//   if (lit < baked) throw new Error(`${baked - lit} baked parts are not in this .glb`);
 //   setLights(bake, { window: { color: [1, 0.9, 0.7], strength: 2 }, lamp: { color: [1, 1, 1], strength: 0 } });
 //   scene.add(...liveLights(bake.info.lights, values).made);  // the direct light an `indirect` bake leaves out
 //   const glowing = glowParts(gltf.scene, bake.info.lights, values);  // a lamp's shade shows its bulb
@@ -335,8 +337,10 @@ function makeTarget(renderer, width, height = width) {
   return target;
 }
 
-/** Throw unless `info` (`bake.json`'s content) is a record this mixer reads: version 1, layer
- * pictures in "irradiance/pi", reflection pictures in "radiance". The kit's Python reader
+const MODES = ['full', 'indirect'];  // every `mode` a bake record can have
+
+/** Throw unless `info` (`bake.json`'s content) is a record this mixer reads: version 1, a `mode`
+ * it knows, layer pictures in "irradiance/pi", reflection pictures in "radiance". The kit's Python reader
  * (`core/bake_record.py`) refuses the same records. */
 function checkRecord(info) {
   if (info.bake !== 1) {
@@ -344,6 +348,9 @@ function checkRecord(info) {
   }
   if (info.units !== 'irradiance/pi') {
     throw new Error(`bake-mixer: units is ${JSON.stringify(info.units)}; only "irradiance/pi" is read`);
+  }
+  if (!MODES.includes(info.mode)) {
+    throw new Error(`bake-mixer: mode is ${JSON.stringify(info.mode)}; only ${MODES.map((m) => `"${m}"`).join(' and ')} are read`);
   }
   if ((info.reflections || info.reflection_units != null) && info.reflection_units !== 'radiance') {
     throw new Error(`bake-mixer: the bake gives reflections in the unit ${JSON.stringify(info.reflection_units)}; only "radiance" is read (reflection_units)`);
@@ -359,10 +366,24 @@ function checkRecord(info) {
  * The Bake's `reflections` maps each point to its layer textures (`textures`), its sum
  * (`sum`, an equirectangular render target) and its filtered environment (`env`, the
  * PMREMGenerator's render target, whose texture is the meshes' `envMap`).
+ *
+ * Throws for a bake with more layers than the graphics card reads pictures in one shader
+ * (`renderer.capabilities.maxTextures`: WebGL 2 promises 16), and for a layer picture that is not
+ * `size` x `size`.
  */
 export function makeBake(info, pictures, renderer, reflections = {}) {
   checkRecord(info);
   const names = Object.keys(info.layers);
+  const { maxTextures } = renderer.capabilities;
+  if (names.length > maxTextures) {
+    throw new Error(`bake-mixer: this bake has ${names.length} layers, and this graphics card reads ${maxTextures} pictures at once: the light map would stay black. Bake fewer layers`);
+  }
+  for (const name of names) {
+    const { width, height } = pictures[name];
+    if (width !== info.size || height !== info.size) {
+      throw new Error(`bake-mixer: the picture of layer "${name}" is ${width}x${height}, not ${info.size}x${info.size}`);
+    }
+  }
   const textures = Object.fromEntries(names.map((n) => [n, pictureTexture(pictures[n])]));
   const filters = new Map(); // picture width -> PMREMGenerator; one generator keeps one size
   const points = {};
@@ -398,17 +419,27 @@ export function makeBake(info, pictures, renderer, reflections = {}) {
   return bake;
 }
 
+/** The response to a fetch of `url`. Throws, naming the file and the status, when the server does
+ * not send it: its error page would be read as a picture. */
+async function fetched(url) {
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`bake-mixer: cannot fetch ${url.href}: ${response.status} ${response.statusText}`.trim());
+  }
+  return response;
+}
+
 /** Fetch `bake.json` at `url`, every layer picture and every reflection picture beside it. */
 export async function loadBake(url, renderer) {
   const base = new URL(url, document.baseURI);
-  const info = await (await fetch(base)).json();
+  const info = await (await fetched(base)).json();
   checkRecord(info);
   const files = {};
   for (const [name, layer] of Object.entries(info.layers)) {
-    files[name] = await (await fetch(new URL(layer.picture, base))).arrayBuffer();
+    files[name] = await (await fetched(new URL(layer.picture, base))).arrayBuffer();
   }
   for (const file of reflectionFiles(info)) {
-    files[file] = await (await fetch(new URL(file, base))).arrayBuffer();
+    files[file] = await (await fetched(new URL(file, base))).arrayBuffer();
   }
   return bakeFromFiles(info, files, renderer);
 }
@@ -551,7 +582,8 @@ export function bakeName(object, known) {
 }
 
 // In `full` mode a still mesh takes no live light: after the light loop, direct light and the
-// ambient and hemisphere irradiance are cleared, so only the light map (added next) is left.
+// ambient and hemisphere irradiance are cleared, so only the light map (added next) is left. A
+// clear coat and a sheen gather their direct light in sums of their own, so those are cleared too.
 // `physical` is null, or the text of `lights_physical_pars_fragment` less ENV_DIFFUSE_LINE
 // (`dropEnvDiffuse`) for a mesh with a reflection; its program takes its own cache key.
 function dropLiveLight(material, physical = null) {
@@ -561,6 +593,12 @@ function dropLiveLight(material, physical = null) {
       `#include <lights_fragment_begin>
       reflectedLight.directDiffuse = vec3(0.0);
       reflectedLight.directSpecular = vec3(0.0);
+      #ifdef USE_CLEARCOAT
+      clearcoatSpecularDirect = vec3(0.0);
+      #endif
+      #ifdef USE_SHEEN
+      sheenSpecularDirect = vec3(0.0);
+      #endif
       #if defined( RE_IndirectDiffuse )
       irradiance = vec3(0.0);
       #endif`);

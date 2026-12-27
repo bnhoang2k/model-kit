@@ -41,7 +41,8 @@ The density. The stage's `texels_per_m` is divided by the view's nearest distanc
 gave the arm 256 shipped texels a metre, a texel 3.9 mm wide. At 128, `lightmap-density` found the
 arm's light still changing with density: loss 0.0001191 over noise 7.146e-05. No smooth bevel on
 the arm is narrower than a texel. Its narrowest smooth part is the cord, 4 mm across, and the
-finding stays with the cord left off (loss 0.0001047 over noise 7.148e-05). So, as `AGENTS.md`
+finding stays with the cord left off (loss 0.0001047 over noise 7.148e-05). With the
+floor cut 0.1 m past the arm it is found as well: loss 0.0001089 over noise 6.049e-05. So, as `AGENTS.md`
 step 6 says, the density was doubled and the arm baked again: the stage's `texels_per_m` is 256,
 512 shipped texels a metre. That number is the check's answer, not a guess. At 256 the gate on the
 whole scene passes.
@@ -80,9 +81,10 @@ PIPING = 0.002  # CHOICE: the piping reads as a line about 1.5 px wide, a cord a
 FLOOR_T = 0.05  # CHOICE: it only needs a top to stand on
 REACH = 0.18  # how far out the arm's top reaches from its inside foot (x 0): typed in, rounded from
 # the built arm's 0.1802 m; it only places the slab's edge, so the slab does not follow the arm
-# CHOICE: the slab reaches 0.45 m past the arm on each side and behind it, where its shadow falls,
-# and 0.65 m in front of it, so a camera at the nearest distance stands over the slab
-FLOOR = (-REACH - 0.45, 0.45, -FLOOR_T, 0.0, -0.45, LENGTH + 0.65)  # x0 x1 y0 y1 z0 z1
+# CHOICE: the slab reaches 0.1 m past the arm all round. The arm is what the bake is judged on, and
+# the slab takes a share of the light map's texels by its size: at 0.45 m it took most of them, and the
+# bake cost 970 s of processor time, not 406 s
+FLOOR = (-REACH - 0.1, 0.1, -FLOOR_T, 0.0, -0.1, LENGTH + 0.1)  # x0 x1 y0 y1 z0 z1
 
 # --- how the arm is seen ------------------------------------------------------------------------
 NEAREST = 0.5

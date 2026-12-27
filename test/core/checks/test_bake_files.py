@@ -19,13 +19,14 @@ from model_kit.core.checks import bake_files
 from model_kit.core.checks.bake_files import BakeFiles
 from model_kit.core.checks.lightmap_density import LightmapDensity
 from model_kit.core.checks.seam_jump import SeamJump
-from model_kit.core.metagate import run_gate
+from model_kit.core.metagate import Unmeasured, catches, run_gate
 
 from ..scenes import make_ctx as reach_ctx
 from . import assembly_scenes, manifest_scenes
 from .bake_scenes import (
     BRASS,
     GLASS,
+    LAID_OUT,
     LIGHT_NOISE,
     MATT,
     REFLECTION_FILE,
@@ -179,7 +180,7 @@ def test_no_seen_placement_has_a_not_applicable_noise_unit():
     ctx = dataclasses.replace(ctx, bake=dataclasses.replace(ctx.bake, uv={}))
     units = [u for u in CHECK.plants(ctx) if u.not_applicable]
     assert [u.item for u in units] == ["bake reflection", "bake noise", "bake error",
-                                       "bake left_out"]
+                                       "bake placement", "bake stale", "bake left_out"]
     verdict = run_gate([BakeFiles()], ctx, None)
     assert any("not applicable" in c for c in verdict.coverage)
 
@@ -205,6 +206,7 @@ def test_plants_are_built_from_the_record_alone(monkeypatch):
     monkeypatch.setattr(bake_files, "_reflection_missing", refuse)
     monkeypatch.setattr(bake_files, "_reflection_resized", refuse)
     monkeypatch.setattr(bake_files, "_wrongly_left_out", refuse)
+    monkeypatch.setattr(bake_files, "_stale", refuse)
     for make, planted in ((slab_and_boxes, 7), (REFLECTION_SCENES["slab_and_boxes_reflecting"], 10)):
         assert sum(bool(u.candidates) for u in BakeFiles().plants(make())) == planted
 
@@ -380,3 +382,102 @@ def test_with_every_seen_part_dark_the_left_out_plant_is_not_applicable():
     (unit,) = [u for u in CHECK.plants(ctx) if u.item == "bake left_out"]
     assert unit.not_applicable
     assert CHECK.run(ctx) == []
+
+
+# --- the layout that was baked ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", LAID_OUT)
+def test_a_placement_the_bake_lost_is_found_and_one_that_moves_is_quiet(name):
+    """Each scene has a placement listed as live, which the baked .glb does not hold."""
+    ctx = LAID_OUT[name]()
+    assert CHECK.run(ctx) == [] and "mover" in ctx.layouts["room"].placements
+    lost = dataclasses.replace(ctx, bake=dataclasses.replace(ctx.bake, live=frozenset()))
+    (found,) = CHECK.run(lost)
+    assert (found.item, found.rule) == ("bake placement mover missing", bake_files.PLACEMENT)
+    assert found.item in {f.item for f in CHECK.run(lost, only={found.item})}
+
+
+def test_a_bake_of_a_layout_the_scene_does_not_hold_is_found():
+    ctx = LAID_OUT["slab_and_boxes"]()
+    (found,) = CHECK.run(dataclasses.replace(ctx, layouts={}))
+    assert found.item == "bake layout room missing" and found.rule == bake_files.PLACEMENT
+
+
+def test_another_layout_of_the_scene_is_not_the_one_baked():
+    ctx = LAID_OUT["shelf_of_planks"]()
+    room = ctx.layouts["room"]
+    seed = room.placements["mover"]
+    hall = dataclasses.replace(room, name="hall", placements={
+        "coat": dataclasses.replace(seed, id="coat")})
+    assert CHECK.run(dataclasses.replace(ctx, layouts={"room": room, "hall": hall})) == []
+
+
+# --- a scene that changed after its bake --------------------------------------------------------
+
+
+def moved(ctx, placement: str, by: float):
+    room = ctx.layouts["room"]
+    place = room.placements[placement]
+    x, y, z = place.position
+    return dataclasses.replace(ctx, layouts={"room": dataclasses.replace(room, placements={
+        **room.placements, placement: dataclasses.replace(place, position=(x, y, z + by))})})
+
+
+@pytest.mark.parametrize("name", LAID_OUT)
+def test_a_placement_moved_after_the_bake_is_found(name):
+    """A millimetre is found, in a scene in metres. A move that float32 cannot hold is not, and a
+    placement that moves was never baked."""
+    ctx = LAID_OUT[name]()
+    first = max(ctx.bake.uv).rsplit("/", 1)[0]
+    (found,) = CHECK.run(moved(ctx, first, 0.001))
+    assert (found.item, found.rule) == (f"bake part {first}/body stale", bake_files.STALE)
+    assert "0.001 off" in found.detail
+    assert CHECK.run(moved(ctx, first, 1e-9)) == [] == CHECK.run(moved(ctx, "mover", 1.0))
+
+
+@pytest.mark.parametrize("name", LAID_OUT)
+def test_a_placement_turned_after_the_bake_is_found(name):
+    ctx = LAID_OUT[name]()
+    room = ctx.layouts["room"]
+    first = min(ctx.bake.uv).rsplit("/", 1)[0]
+    turned = dataclasses.replace(room.placements[first], quaternion=(0.0, 1.0, 0.0, 0.0))
+    (found,) = CHECK.run(dataclasses.replace(ctx, layouts={"room": dataclasses.replace(
+        room, placements={**room.placements, first: turned})}))
+    assert found.item == f"bake part {first}/body stale"
+
+
+@pytest.mark.parametrize("name", LAID_OUT)
+def test_a_record_that_does_not_say_what_stood_off_judges_no_move(name):
+    """An older bake of a compressed .glb and one whose piece moved look the same. The run says that
+    it cannot tell, and a part or a placement that is gone is still found."""
+    ctx = LAID_OUT[name]()
+    old = dataclasses.replace(ctx, bake=dataclasses.replace(ctx.bake, box_off=None))
+    assert CHECK.run(old) == [] == CHECK.coverage(old)
+    first = max(old.bake.uv).rsplit("/", 1)[0]
+    off = moved(old, first, 0.001)
+    assert CHECK.run(off) == []
+    (line,) = CHECK.coverage(off)
+    assert isinstance(line, Unmeasured) and f"placement {first} not compared" in line
+    (plant,) = [c for u in CHECK.plants(old) for c in u.candidates if c.rule == bake_files.STALE]
+    assert catches(CHECK, plant)
+
+
+def test_a_piece_whose_parts_changed_after_the_bake_is_found():
+    """The piece's one part is renamed: the bake lit a part that is gone, and lacks the new one."""
+    ctx = LAID_OUT["shelf_of_planks"]()
+    ((key, geom),) = [(k, g) for k, g in ctx.pieces.items() if "body" in g.parts]
+    renamed = dataclasses.replace(geom, parts={"board": geom.parts["body"]})
+    found = {f.item: f.detail for f in CHECK.run(
+        dataclasses.replace(ctx, pieces={**ctx.pieces, key: renamed}))}
+    assert len(found) == 6 and "has no such part" in found["bake part plank_a/body stale"]
+    assert "the baked .glb lacks it" in found["bake part plank_a/board stale"]
+
+
+def test_a_placement_taken_out_after_the_bake_is_found():
+    ctx = LAID_OUT["slab_and_boxes"]()
+    room = ctx.layouts["room"]
+    kept = {k: v for k, v in room.placements.items() if k != "slab"}
+    (found,) = CHECK.run(dataclasses.replace(
+        ctx, layouts={"room": dataclasses.replace(room, placements=kept)}))
+    assert found.item == "bake part slab/body stale" and "no longer places" in found.detail

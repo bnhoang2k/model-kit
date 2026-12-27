@@ -8,7 +8,7 @@ bearing surface. The helper reads the two meshes, both in one frame, and answers
 - `off_host`: the joint is not where the manifest says, or the guest does not rest on the host
   part. The point lies further than `locate` from the guest, or from the host part (a point inside
   a part's solid is no distance from it), or the two
-  have no contact (`bearing.contact_patch`, within `locate`, a part allowed to sit `locate` into
+  have no contact (`geom.contact_faces`, within `locate`, a part allowed to sit `locate` into
   its host). `locate` is the guest piece's contact length (`sight.contact_length`), so a plug
   pulled out by more than that, its body off the face, is off its host. The `receiver` check's
   touch rule is this one.
@@ -26,7 +26,7 @@ A peg is a piece of the guest that reaches past the mouth: the triangles with a 
 float noise (`WELD_OF_PIECE_SIZE` times the size of the two parts) below it, joined by shared
 corners (the blades of a plug, not its body). Each is read on
 its own centre line, from the far end of the host (or its own tip) up to the mouth. At a spread of
-points along that line the host's wall must ring it (`bearing.ringed`: rays all round, at right
+points along that line the host's wall must ring it (`_faces.ringed`: rays all round, at right
 angles to the axis, meet the host within the peg's own radius plus `locate`) and the point must not
 lie inside the host's solid. The host must be a closed solid to tell a void from material; the
 caller checks that in the host's own frame (a turn blurs the exact corners `geom.is_closed` matches)
@@ -49,9 +49,10 @@ from dataclasses import dataclass
 import numpy as np
 
 from model_kit.core import geom
-from model_kit.core.checks import bearing
+from model_kit.core.checks import _faces
 from model_kit.core.checks._contact import place_corners
 from model_kit.core.checks.pieces import DUMMY_SIDE, PartMesh, box_mesh
+from model_kit.core.joined import root_of
 from model_kit.core.scene import SceneCtx
 from model_kit.core.tolerances import CALIBRATION_FAIL, ENGAGE_SAMPLES, WELD_OF_PIECE_SIZE
 
@@ -126,18 +127,12 @@ def _pegs(tris: np.ndarray, axis: np.ndarray, mouth: float, noise: float) -> lis
     ids = np.array([corner.setdefault(tuple(k), len(corner)) for k in keys]).reshape(-1, 3)
     parent = list(range(len(corner)))
 
-    def find(i: int) -> int:
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
     for a, b, c in ids:
-        parent[find(int(b))] = find(int(a))
-        parent[find(int(c))] = find(int(a))
+        parent[root_of(parent, int(b))] = root_of(parent, int(a))
+        parent[root_of(parent, int(c))] = root_of(parent, int(a))
     groups: dict[int, list[int]] = {}
     for n, a in enumerate(ids[:, 0]):
-        groups.setdefault(find(int(a)), []).append(n)
+        groups.setdefault(root_of(parent, int(a)), []).append(n)
     return [deep[rows] for rows in groups.values()]
 
 
@@ -157,7 +152,7 @@ def _held(peg: np.ndarray, host: PartMesh, axis: np.ndarray, mouth: float, locat
         return 0, 0, 0
     at = lo + (np.arange(ENGAGE_SAMPLES) + 0.5) * (hi - lo) / ENGAGE_SAMPLES
     points = line + np.outer(at, axis)
-    ring = bearing.ringed(host.tris, points, axis, radius + locate)
+    ring = _faces.ringed(host.tris, points, axis, radius + locate)
     inside = geom.inside(host.tris, points)
     return int((ring & ~inside).sum()), int(inside.sum()), len(points)
 
@@ -180,7 +175,7 @@ def seat(ctx: SceneCtx, *, guest: PartMesh, host: PartMesh, point, locate: float
         return JointResult(OFF_HOST, f"the joint point is {_mm(ctx, held)} from the host part "
                                      f"{host.name}, over the {_mm(ctx, locate)} it may be",
                            POINT_OFF_HOST)
-    on_guest, _ = bearing.contact_patch(guest.tris, host.tris, locate, locate)
+    on_guest, _ = geom.contact_faces(guest.tris, host.tris, locate, locate)
     if not on_guest.any():
         gap = geom.surface_gap(guest.tris, host.tris, 4 * locate)
         far = (f"{_mm(ctx, gap)} from" if np.isfinite(gap) and gap > locate

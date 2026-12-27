@@ -21,14 +21,13 @@ def fake_blender(monkeypatch, *results: runner.RunResult) -> list[str]:
     the list that collects each run's device."""
     devices, left = [], list(results)
 
-    def run(_script, args, *, timeout, cpu_timeout=None):
+    def run(_script, args, *, timeout, cpu_timeout=None, on_line=None):
         spec = json.loads(args[0])
         devices.append(spec["device"])
         result = left.pop(0)
         if result.ok:
-            Path(spec["out"]).mkdir(parents=True)
             (Path(spec["out"]) / "bake.json").write_text(json.dumps({
-                "bake": 1, "layout": "room", "size": 8, "units": "irradiance/pi", "layers": {}}))
+                "bake": 1, "layout": "room", "mode": "full", "size": 8, "units": "irradiance/pi", "layers": {}}))
         return result
 
     monkeypatch.setattr(bake.runner, "run_blender", run)

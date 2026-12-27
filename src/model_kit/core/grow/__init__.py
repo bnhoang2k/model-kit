@@ -15,5 +15,5 @@ from .rules import (
 from .skeleton import Skeleton, load_skeleton, same_skeleton, save_skeleton
 
 __all__ = ["KIT_RULES", "Fit", "GrowthRules", "Param", "Range", "RuleReader", "RuleRow",
-           "Skeleton", "Source", "grow", "grow_buds", "load_rules", "load_skeleton",
+           "Skeleton", "Source", "grow_buds", "load_rules", "load_skeleton",
            "same_skeleton", "save_skeleton"]

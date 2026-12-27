@@ -19,6 +19,7 @@ from model_kit.core.errors import BlindCheck
 from model_kit.core.metagate import run_gate
 
 from .bake_scenes import (
+    LAID_OUT,
     REFLECTION_SCENES,
     shelf_of_planks,
     slab_and_boxes,
@@ -48,11 +49,11 @@ def blind_extra(monkeypatch):
 
 
 def blind_overlap(monkeypatch):
-    monkeypatch.setattr(lightmap_overlap, "_overlaps", lambda bake, only=None: {})
+    monkeypatch.setattr(lightmap_overlap, "_overlaps", lambda *a, **k: {})
 
 
 def blind_own_overlap(monkeypatch):
-    monkeypatch.setattr(lightmap_overlap, "_own_overlaps", lambda bake, only=None: {})
+    monkeypatch.setattr(lightmap_overlap, "_own_overlaps", lambda *a, **k: {})
 
 
 def blind_size(monkeypatch):
@@ -73,6 +74,14 @@ def blind_error(monkeypatch):
 
 def blind_finite(monkeypatch):
     monkeypatch.setattr(bake_files, "_not_finite", lambda bake: [])
+
+
+def blind_placement(monkeypatch):
+    monkeypatch.setattr(bake_files, "_unbaked", lambda ctx: [])
+
+
+def blind_stale(monkeypatch):
+    monkeypatch.setattr(bake_files, "_stale", lambda ctx: [])
 
 
 def blind_reflection_missing(monkeypatch):
@@ -103,6 +112,10 @@ SCENES = {
     "bake-files-error-planks": (BakeFiles, blind_error, shelf_of_planks),
     "bake-files-finite": (BakeFiles, blind_finite, slab_and_boxes),
     "bake-files-finite-planks": (BakeFiles, blind_finite, shelf_of_planks),
+    "bake-files-placement": (BakeFiles, blind_placement, LAID_OUT["slab_and_boxes"]),
+    "bake-files-placement-planks": (BakeFiles, blind_placement, LAID_OUT["shelf_of_planks"]),
+    "bake-files-stale": (BakeFiles, blind_stale, LAID_OUT["slab_and_boxes"]),
+    "bake-files-stale-planks": (BakeFiles, blind_stale, LAID_OUT["shelf_of_planks"]),
     "bake-files-reflection-missing": (
         BakeFiles, blind_reflection_missing, REFLECTION_SCENES["slab_and_boxes_reflecting"]),
     "bake-files-reflection-missing-planks": (

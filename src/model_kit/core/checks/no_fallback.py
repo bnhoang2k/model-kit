@@ -8,16 +8,27 @@ is read as a syntax tree, and these fail:
 - `<x>.get(<key>, <default>)` where `<x>` is a name or an attribute whose lowercase name has a
   token `anchor`, `hold`, `mount`, `clamp`, `seat` or `use` (or its plural). The tokens are the
   words of a snake_case or CamelCase name, so `mount_point`, `holds` and `AnchorMap` match and
-  `amount`, `house` and `threshold` do not. A default there turns a missed lookup into
-  a made-up point. Item `<file> get-default <name>`.
+  `amount`, `house` and `threshold` do not. A table read out of another (`pack["mounts"]`)
+  or returned by a call (`load_mounts()`) counts when the word is a plural: `parts["clamp"]` is one
+  clamp, and `clamp(x, 0, 1)` no table. One picked with `or` counts under its own name. A default there
+  turns a missed lookup into a made-up point. Item `<file> get-default <name>`.
 - the same `<x>.get(<key>)` with one argument: a miss returns `None`, which the build then
   carries as if it were a point. Item `<file> get-no-default <name>`.
 - `<x>[<key>] if <key> in <x> else <default>` on the same watched names: the lookup written out
   by hand, with the default in the `else`. Both sides must name the same table and the same key
-  (compared as syntax trees). Item `<file> conditional-index <name>`.
+  (compared as syntax trees); `in <x>.keys()` and `not in` count too. Item `<file>
+  conditional-index <name>`.
+- the same as an `if` statement: one branch sets a name from `<x>[<key>]` and the other sets the
+  same name from something else. A branch that raises is fine. Item `<file> conditional-set
+  <name>`.
+- `try:` with a lookup `<x>[<key>]` on a watched name, and an `except` that takes a missed key
+  (`KeyError`, `LookupError`, `Exception`, `BaseException` or bare), sets or returns a value and
+  neither raises nor ends the script (`sys.exit`): the miss is caught and replaced. One that prints
+  and then returns a whole number, a bool or nothing reports the miss, and is fine. Item `<file>
+  caught-miss <name>`.
 - a `print` whose text holds `fallback` (any case) or `MISMATCH` (as written, upper case): a
   build that announces a mismatch and goes on. Item `<file> print <word>`.
-- `except Exception: pass` (and a bare `except: pass`, or `BaseException`, alone or among the
+- `except Exception: pass` (`...` for `pass` is the same; and a bare `except: pass`, or `BaseException`, alone or among the
   names of a tuple such as `except (Exception, KeyError): pass`): an error swallowed. Item
   `<file> except-pass`.
 
@@ -63,9 +74,14 @@ ANNOUNCED = ("fallback", "MISMATCH")
 ANNOUNCED_ANY_CASE = ("fallback",)
 # The errors an `except` ... `pass` may not swallow (a bare `except` is the same fault).
 SWALLOWED = ("Exception", "BaseException")
+# The errors a missed key raises.
+MISSED = ("KeyError", "LookupError", *SWALLOWED)
+# The calls that end a script, as a `raise` does.
+ENDS = ("exit", "quit", "_exit", "abort")
 
 GET_DEFAULT, GET_NO_DEFAULT = "get-default", "get-no-default"
 CONDITIONAL_INDEX = "conditional-index"
+CONDITIONAL_SET, CAUGHT_MISS = "conditional-set", "caught-miss"
 PRINT, EXCEPT_PASS = "print", "except-pass"
 RETURNED, WRONG_ERROR = "returned a value", "wrong error"
 
@@ -83,6 +99,14 @@ try:
     work()
 except Exception:
     pass
+if key in uses:
+    use = uses[key]
+else:
+    use = (0, 0, 0)
+try:
+    grip = clamps[key]
+except KeyError:
+    grip = (0, 0, 0)
 """
 
 # What PLANT_SOURCE holds, as `<rule> <name>` (the item without its file name). A test pins this
@@ -94,6 +118,8 @@ PLANT_FAULTS = (
     "get-no-default holds",
     "conditional-index seats",
     "except-pass",
+    "conditional-set uses",
+    "caught-miss clamps",
 )
 
 
@@ -114,6 +140,18 @@ def with_anchor(ctx: SceneCtx, fn: Callable[..., Any]) -> SceneCtx:
 
 
 def _name_of(node: ast.AST) -> str | None:
+    """The name a value goes by: its own, or for a table read from another by a fixed key the key and
+    for a call the function's (each only when it names many things, as a table does), and for
+    `a or b` the first watched one."""
+    if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant) \
+            and isinstance(node.slice.value, str):
+        return node.slice.value if _many(node.slice.value) else None
+    if isinstance(node, ast.Call):
+        name = _name_of(node.func)
+        return name if name and _many(name) else None
+    if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
+        names = [n for v in node.values if (n := _name_of(v))]
+        return next((n for n in names if _watched(n)), names[0] if names else None)
     if isinstance(node, ast.Name):
         return node.id
     if isinstance(node, ast.Attribute):
@@ -121,11 +159,19 @@ def _name_of(node: ast.AST) -> str | None:
     return None
 
 
+def _tokens(name: str) -> list[str]:
+    """The words of a name: between underscores and at the humps of a CamelCase name."""
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower().split("_")
+
+
 def _watched(name: str) -> bool:
-    """Whether a name has a watched token, in the singular or the plural. Tokens are the words
-    between underscores and at the humps of a CamelCase name, never pieces inside a word."""
-    tokens = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower().split("_")
-    return any(t in WATCHED or t.removesuffix("s") in WATCHED for t in tokens)
+    """Whether a name has a watched token, in the singular or the plural, never a piece of a word."""
+    return any(t in WATCHED or t.removesuffix("s") in WATCHED for t in _tokens(name))
+
+
+def _many(name: str) -> bool:
+    """Whether a name has a watched token in the plural: `mounts`, not `mount`."""
+    return any(t.endswith("s") and t[:-1] in WATCHED for t in _tokens(name))
 
 
 def _caught(node: ast.expr) -> list[ast.expr]:
@@ -133,15 +179,100 @@ def _caught(node: ast.expr) -> list[ast.expr]:
     return list(node.elts) if isinstance(node, ast.Tuple) else [node]
 
 
+def _branches(node: ast.If | ast.IfExp) -> tuple[ast.Compare, Any, Any] | None:
+    """(the test, the branch where the key is there, the branch where it is not) of a condition on
+    `k in T` or `k not in T`, or None for another condition."""
+    test = node.test
+    if not (isinstance(test, ast.Compare) and len(test.ops) == 1):
+        return None
+    if isinstance(test.ops[0], ast.In):
+        return test, node.body, node.orelse
+    return (test, node.orelse, node.body) if isinstance(test.ops[0], ast.NotIn) else None
+
+
+def _looks_up(value: ast.AST, test: ast.Compare) -> bool:
+    """Whether `value` is `T[k]` for the `k in T` (or `k in T.keys()`) of `test`."""
+    table = test.comparators[0]
+    if isinstance(table, ast.Call) and not table.args and isinstance(table.func, ast.Attribute) \
+            and table.func.attr == "keys":
+        table = table.func.value
+    return (isinstance(value, ast.Subscript) and ast.dump(test.left) == ast.dump(value.slice)
+            and ast.dump(table) == ast.dump(value.value))
+
+
 def _indexed_when_present(node: ast.IfExp) -> str | None:
     """The table's name in `T[k] if k in T else d`, or None when `node` is not that form."""
-    body, test = node.body, node.test
-    if not (isinstance(body, ast.Subscript) and isinstance(test, ast.Compare)
-            and len(test.ops) == 1 and isinstance(test.ops[0], ast.In)):
+    if (parts := _branches(node)) is None:
         return None
-    same_key = ast.dump(test.left) == ast.dump(body.slice)
-    same_table = ast.dump(test.comparators[0]) == ast.dump(body.value)
-    return _name_of(body.value) if same_key and same_table else None
+    test, there, _ = parts
+    return _name_of(there.value) if _looks_up(there, test) else None
+
+
+def _set_in(body: list[ast.stmt]) -> dict[str, ast.expr]:
+    """What each assignment of a branch sets, by the target as a syntax tree, with its value."""
+    out = {}
+    for stmt in body:
+        if isinstance(stmt, ast.Assign):
+            out.update({ast.dump(target): stmt.value for target in stmt.targets})
+        elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+            out[ast.dump(stmt.target)] = stmt.value
+    return out
+
+
+def _raises(body: list[ast.stmt]) -> bool:
+    """Whether a branch raises or ends the script."""
+    return any(isinstance(n, ast.Raise)
+               or (isinstance(n, ast.Call) and _called(n) in ENDS)
+               for stmt in body for n in ast.walk(stmt))
+
+
+def _reports(body: list[ast.stmt]) -> bool:
+    """Whether a handler says what went wrong and returns a status, not a value to build with."""
+    returns = [n for stmt in body for n in ast.walk(stmt) if isinstance(n, ast.Return)]
+    sets = any(isinstance(n, (ast.Assign, ast.AnnAssign)) for stmt in body for n in ast.walk(stmt))
+    return bool(returns) and not sets and all(
+        r.value is None or (isinstance(r.value, ast.Constant)
+                            and isinstance(r.value.value, (int, type(None)))) for r in returns) and any(
+        isinstance(n, ast.Call) and _called(n) == "print" for stmt in body for n in ast.walk(stmt))
+
+
+def _called(call: ast.Call) -> str | None:
+    """The last word of the called name: `exit` for `sys.exit(...)`."""
+    return call.func.attr if isinstance(call.func, ast.Attribute) else getattr(call.func, "id", None)
+
+
+def _set_when_present(node: ast.If) -> str | None:
+    """The table's name when one branch sets a name from `T[k]` and the other sets the same name,
+    or None."""
+    if (parts := _branches(node)) is None:
+        return None
+    test, there, missing = parts
+    if _raises(missing):
+        return None
+    instead = _set_in(missing)
+    return next((_name_of(value.value) for target, value in _set_in(there).items()
+                 if _looks_up(value, test) and target in instead), None)
+
+
+def _missed_and_replaced(node: ast.Try) -> str | None:
+    """The first watched table read by key in a `try` whose handler of a missed key sets or returns
+    a value and raises nothing, or None."""
+    replaced = any((h.type is None or any(_name_of(t) in MISSED for t in _caught(h.type)))
+                   and not _raises(h.body) and not _reports(h.body)
+                   and any(isinstance(n, (ast.Assign, ast.AnnAssign, ast.Return))
+                           for stmt in h.body for n in ast.walk(stmt)) for h in node.handlers)
+    if not replaced:
+        return None
+    return next((name for stmt in node.body for n in ast.walk(stmt)
+                 if isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load)
+                 and (name := _name_of(n.value)) and _watched(name)), None)
+
+
+def _does_nothing(stmt: ast.stmt) -> bool:
+    """`pass`, or a lone `...`."""
+    return isinstance(stmt, ast.Pass) or (
+        isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant)
+        and stmt.value.value is Ellipsis)
 
 
 def _text_of(call: ast.Call) -> str:
@@ -182,9 +313,16 @@ def _scan_source(name: str, text: str) -> dict[str, list[int]]:
             table = _indexed_when_present(node)
             if table and _watched(table):
                 hits.setdefault(f"{name} {CONDITIONAL_INDEX} {table}", []).append(node.lineno)
+        elif isinstance(node, ast.If):
+            table = _set_when_present(node)
+            if table and _watched(table):
+                hits.setdefault(f"{name} {CONDITIONAL_SET} {table}", []).append(node.lineno)
+        elif isinstance(node, ast.Try):
+            if (table := _missed_and_replaced(node)) is not None:
+                hits.setdefault(f"{name} {CAUGHT_MISS} {table}", []).append(node.lineno)
         elif isinstance(node, ast.ExceptHandler):
             if ((node.type is None or any(_name_of(t) in SWALLOWED for t in _caught(node.type)))
-                    and all(isinstance(b, ast.Pass) for b in node.body)):
+                    and all(_does_nothing(b) for b in node.body)):
                 hits.setdefault(f"{name} {EXCEPT_PASS}", []).append(node.lineno)
     return hits
 
@@ -197,6 +335,10 @@ _WHY = {
                     "raises",
     CONDITIONAL_INDEX: "`T[k] if k in T else d` is a default on a lookup of anchors, holds, "
                          "mounts, clamps, seats or use stations; index it so a miss raises",
+    CONDITIONAL_SET: "an `if` on whether the key is there sets a made-up point when it is not; "
+                     "index the table so a miss raises",
+    CAUGHT_MISS: "a missed lookup of anchors, holds, mounts, clamps, seats or use stations is "
+                 "caught and replaced; let the miss raise",
     PRINT: "the build announces a fallback or mismatch and carries on; stop it instead",
     EXCEPT_PASS: "`except Exception: pass` swallows an error; let it stop the build",
 }
@@ -257,7 +399,7 @@ def _returns_none(packs: Any, ref: Ref, *, clip: Any = None) -> None:
     """A lookup that falls back to nothing."""
 
 
-def _raises_key_error(packs: Any, ref: Ref, *, clip: Any = None) -> None:
+def _raises_key_error(packs: Any, ref: Ref, *, clip: Any = None) -> None:  # noqa: ARG001
     """A lookup whose miss is an error a build may catch as something else."""
     raise KeyError(ref.id)
 
@@ -272,8 +414,8 @@ def _plant_file(ctx: SceneCtx) -> str:
 class NoFallback:
     name = NAME
     kinds: frozenset[str] = frozenset()  # build scripts and the lookup, not a recipe
-    rules = (GET_DEFAULT, GET_NO_DEFAULT, CONDITIONAL_INDEX, PRINT, EXCEPT_PASS, RETURNED,
-             WRONG_ERROR)
+    rules = (GET_DEFAULT, GET_NO_DEFAULT, CONDITIONAL_INDEX, CONDITIONAL_SET, CAUGHT_MISS, PRINT,
+             EXCEPT_PASS, RETURNED, WRONG_ERROR)
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
         name = _plant_file(ctx)

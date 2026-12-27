@@ -199,6 +199,69 @@ def test_rebuild_is_a_fixed_point(tmp_path):
     assert dataclasses.replace(written, measured={}, view=None) == authored
 
 
+EVERY_FIELD = """
+from model_kit.core.manifest.records import Hold, KeepOff, Mount, PieceLight, Seat, Use
+authored = AUTHORED.pieces["toy"]
+parts = {p.name: p for p in authored.parts}
+full = dataclasses.replace(
+    authored, outlined=False, outlined_why="the look is flat felt",
+    parts=(parts["body"], dataclasses.replace(parts["arm_L"], fastener=True, retains=("body",)),
+           parts["arm_R"]),
+    uses=(Use("front", (0.0, 0.0, 0.5), (0.0, 0.0, -1.0), "stand"),),
+    holds=(Hold("grip", "front", "R", ("body",), None, (0.0, 0.5, 0.1), (0.0, 0.0, 1.0), True),),
+    seats=(Seat("lap", "front", (0.0, 0.4, 0.1), (0.0, 0.0, 1.0), ("body",)),),
+    mounts=(Mount("back", "rest", (0.0, 0.5, -0.1), (0.0, 0.0, -1.0), "peg", None, "body"),),
+    keep_off=(KeepOff("eye", (0.0, 0.6, 0.1), 0.02, "the eye stays clear"),),
+    lights=(PieceLight("glow", "point", (0.0, 0.5, 0.0), "body", ("body",), "a test bulb"),))
+pack = dataclasses.replace(AUTHORED, pieces={"toy": full})
+builder, root, armature = build_toy(pack, OUT)
+builder.finish(["toy"])
+back = load_pack(OUT / "toy.pack.json", STYLE).pieces["toy"]
+def differ(a, b):
+    return [f.name for f in dataclasses.fields(a) if getattr(a, f.name) != getattr(b, f.name)]
+print("PIECE", json.dumps(differ(back, full)))
+print("PARTS", json.dumps([[p.name, differ(p, q)] for p, q in zip(back.parts, full.parts, strict=True)]))
+lists = {f.name for f in dataclasses.fields(full) if str(f.type).startswith("tuple[")}
+print("LISTS", json.dumps(sorted(lists - {"listed", "parts"} ^ set(build.PIECE_RECORDS))))
+print("EMPTY", json.dumps([name for name in build.PIECE_RECORDS if not getattr(full, name)]))
+runner.done()
+"""
+
+
+def test_an_authored_piece_comes_back_whole(tmp_path):
+    """Every field of the authored piece and its parts is in the written pack, but for what
+    `finish` measures. A connector is not tried, for it needs a layout, and no part of a rigged
+    piece may name a `rests_on`."""
+    result = _run(tmp_path, EVERY_FIELD)
+    assert _lines(result, "PIECE") == [["measured"]], result.log
+    assert _lines(result, "PARTS") == [[["body", []], ["arm_L", []], ["arm_R", []]]], result.log
+    assert _lines(result, "LISTS") == [[]], result.log  # a new list of records is carried too
+    assert _lines(result, "EMPTY") == [["connectors"]], result.log
+
+
+MATERIALS = """
+mats = build.slots({"Felt": (1, 1, 1), "Silk": (0, 0, 1)})
+piece = AUTHORED.pieces["toy"]
+piece = dataclasses.replace(piece, parts=tuple(
+    dataclasses.replace(p, materials=("Felt",)) for p in piece.parts))
+builder = build.PackBuilder("toy", 0.5, OUT, None, crease_deg=35)
+try:
+    soft.build_piece(builder, piece, {p.name: mats["Silk"] for p in piece.parts})
+    print("NO RAISE")
+except ManifestError as exc:
+    print("RAISED", json.dumps(str(exc)))
+print("MADE", json.dumps([o.name for o in bpy.data.objects if o.name.startswith("toy")]))
+runner.done()
+"""
+
+
+def test_a_part_given_another_material_than_it_names_raises(tmp_path):
+    result = _run(tmp_path, MATERIALS)
+    (told,) = _lines(result, "RAISED")
+    assert "body" in told and "Felt" in told and "Silk" in told
+    assert _lines(result, "MADE") == [[]]
+
+
 REFUSALS = """
 def raises(label, fn):
     try:

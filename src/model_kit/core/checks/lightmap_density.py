@@ -79,7 +79,7 @@ import dataclasses
 import math
 from collections.abc import Collection
 
-from model_kit.core.bake_data import BakeData, by_reason, counted_hidden, no_light_map
+from model_kit.core.bake_data import BakeData, by_reason, counted_hidden, no_light_map, placement_of
 from model_kit.core.checks.entries import unit
 from model_kit.core.metagate import Finding, PlantUnit, Unmeasured
 from model_kit.core.scene import SceneCtx
@@ -97,17 +97,13 @@ SOURCE = ("A bake has converged when a doubled density changes the light by no m
 PLANT_FACTOR = 4.0  # the plant's error as a multiple of its noise: loss = sqrt(15.25) x noise
 
 
-def _placement(node: str) -> str:
-    return node.rsplit("/", 1)[0]
-
-
 def _hidden(bake: BakeData) -> tuple[dict[str, str], set[str]]:
     """The seen parts that show no light map, with why (`bake_data.no_light_map`), and the
     placements whose every seen part is one: those placements are not judged."""
     hidden = no_light_map(bake)
     parts: dict[str, list[str]] = {}
     for node in bake.uv:
-        parts.setdefault(_placement(node), []).append(node)
+        parts.setdefault(placement_of(node), []).append(node)
     dark = {p for p, nodes in parts.items() if all(n in hidden for n in nodes)}
     return hidden, dark
 
@@ -214,7 +210,7 @@ def _shown_lines(bake: BakeData) -> list[str]:
     recorded = {p for one in bake.layers.values() for p in one.noise}
     groups: dict[str, dict[str, str]] = {}
     for part, why in hidden.items():
-        groups.setdefault(_placement(part), {})[part] = why
+        groups.setdefault(placement_of(part), {})[part] = why
     out = []
     for placement, parts in sorted(groups.items()):
         for why, names in by_reason(parts).items():

@@ -64,7 +64,7 @@ points along the normal of the face it acts on, and never holds like glue (Baraf
 source `bearing` cites). So a host carries a piece only by a face that looks up:
 
 - **carried** (rule of the `rests on` item): where the two share space, and over the pieces of the
-  resting piece's surface that lie on the host (`bearing.faces_overlap`), some face of the host looks
+  resting piece's surface that lie on the host (`_faces.faces_overlap`), some face of the host looks
   up more than sideways (`BEARING_WALL_COSINE`), or the pushes of several add up to one that does
   (`_push_up`): the two walls of a groove, or a steep slope and the upright wall that keeps the piece
   on it. Each touching face is weighed by its own size, so small feet far apart carry a table. A
@@ -97,7 +97,7 @@ as at the point of a foot. Two places have no host under them whatever way is sh
 piece has gone right through its host further than it is wide there (a post through a board), and one
 where the host comes out through the piece's top (a beam through a rug).
 
-How deep the piece is sunk is said, not judged: a line of coverage gives the depth of a resting pair,
+How deep the piece is sunk is said, not judged, but for a seated plug (below): a line of coverage gives the depth of a resting pair,
 the longest way up at a place that holds it, when it is over the contact length, and one for each
 `against` pair says that its depth is not measured. When the two cross and a part of them is open (an
 edge held by an odd number of triangles), it has no inside, and a pair whose side hangs on that is
@@ -120,11 +120,12 @@ geometry (a printed or cable part, or one the scene has no triangles for), or a 
 part with geometry, excuses nothing and says so in a plain line: the parts are never guessed from
 the geometry.
 
-A seated plug excuses contact, not penetration. For each excused pair the surface samples of each
-part that lie inside the other (a closed one) give a shared depth, the thinnest extent of those
-samples (`_contact.extent_as_drawn`), and a depth over the contact length is a finding of the pair
-(the shorter of the two pieces' lengths): a plug sunk into, or driven through, the part its socket
-sits on. A blade in a cut bore shares none. The facets are read as they are drawn, so a round plug
+A seated plug excuses contact, not penetration. The depth of each excused pair is the shortest move
+that takes the two parts apart (`_contact.depth_as_drawn`), read on closed parts. Faces that only
+touch have none. A depth over the contact length (the shorter of the two pieces' lengths) is a
+finding of the pair: a plug sunk into, or driven through, the part its socket sits on. It is judged as well when the layout names the two placements in `rests_on` or `against`:
+that makes their contact a meant one, and says nothing of a plug driven in. It is then a rule of
+the pair's first item (`rests on` before `against`). A blade in a cut bore shares none. The facets are read as they are drawn, so a round plug
 that fits its socket exactly can read as sunk by slivers between facets that do not line up. When
 both parts are declared turned (shape `lathe`) and their meshes are full rounds about one axis as
 placed, the finding is dropped if the true rounds share no space (`_turned`). Otherwise check that
@@ -182,8 +183,14 @@ from itertools import combinations
 import numpy as np
 
 from model_kit.core import kinds as recipe_kinds
-from model_kit.core.checks._contact import extent_as_drawn, fit_of, place_corners
-from model_kit.core.checks.bearing import faces_overlap, has_face, patch_extent, wide
+from model_kit.core.checks._contact import (
+    Side,
+    depth_as_drawn,
+    fit_of,
+    place_corners,
+    under_skin,
+)
+from model_kit.core.checks._faces import faces_overlap, has_face, patch_extent, wide
 from model_kit.core.checks.pieces import (
     DUMMY_SIDE,
     PieceView,
@@ -200,6 +207,7 @@ from model_kit.core.geom import (
     DEPTH_DIRECTIONS,
     NO_DIRECTION,
     PAIR_BLOCK,
+    PARALLEL_SHARE,
     Nearest,
     SurfaceIndex,
     contact_faces,
@@ -215,7 +223,7 @@ from model_kit.core.geom import (
     tri_tri_cut,
     unique_rows,
 )
-from model_kit.core.manifest import Layout, LayoutPlacement, Placement
+from model_kit.core.manifest import Layout, LayoutPlacement
 from model_kit.core.metagate import Finding, Plant, PlantUnit, Unmeasured
 from model_kit.core.scene import PieceGeom, SceneCtx, part_key, piece_key
 from model_kit.core.tolerances import (
@@ -463,15 +471,16 @@ class _Solid:
         rows = np.zeros(1, dtype=int) if self.islands is None else self.islands
         return self.tris[rows, 0]
 
-    def samples(self, spacing: float) -> np.ndarray:
-        """`surface_samples` of the part at `spacing`, made once per spacing: `_shared_depth` asks
-        for the same part's samples once for each part it is seated with. Read-only."""
+    def samples(self, spacing: float, noise: float) -> np.ndarray:
+        """`surface_samples` of the part `under_skin` at `spacing`, made once for each pair of
+        numbers: `_shared_depth` asks for the same part's samples once for each part it is seated
+        with. Read-only."""
         cache = self.__dict__.setdefault("_samples", {})
-        if spacing not in cache:
-            points = surface_samples(self.tris, spacing)
+        if (spacing, noise) not in cache:
+            points = surface_samples(under_skin(self.tris, noise), spacing)
             points.flags.writeable = False  # shared by every caller: a write raises
-            cache[spacing] = points
-        return cache[spacing]
+            cache[spacing, noise] = points
+        return cache[spacing, noise]
 
 
 @dataclass(eq=False)
@@ -487,10 +496,6 @@ class _Body:
 
 def _index(tris: np.ndarray) -> SurfaceIndex | None:
     return SurfaceIndex(tris) if len(tris) else None
-
-
-def _placement(p: LayoutPlacement) -> Placement:
-    return Placement(p.id, p.piece, p.pack, p.position, p.quaternion)
 
 
 def _flat(tris: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -529,8 +534,8 @@ def _islands(tris: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 def _body(view: PieceView, p: LayoutPlacement) -> _Body | None:
     """The placement's solid parts that have triangles and are not cables, or None with none."""
-    placed = _placement(p)
-    solids = [_Solid(placed.to_world(part.tris), part.name, is_closed(part.tris),
+    placed = p.placement()
+    solids = [_Solid(place_corners(part.tris, placed.to_world), part.name, is_closed(part.tris),
                      *_islands(part.tris), part.tris, placed.to_world, turned=part.turned,
                      solid=has_inside(part.tris))
               for part in view.solids()
@@ -560,7 +565,7 @@ def _gap(a: _Body, b: _Body, within: float, seated: Seated = frozenset()) -> flo
                 continue
             gap = surface_gap(x.index, y.index, within)
             boxes_meet = bool((x.lo <= y.hi).all() and (y.lo <= x.hi).all())
-            if gap == 0.0 or (gap > within and boxes_meet and _nested(x, y)):
+            if gap == 0.0 or (boxes_meet and _nested(x, y)):
                 return 0.0
             best = min(best, gap)
     return best
@@ -871,19 +876,13 @@ def _stays_in(corners: SurfaceIndex, solid: _Solid, faces: SurfaceIndex, move: C
     return bool(len(at)) and bool(solid.holds(at).any() or (faces.closest(at).dist <= within).any())
 
 
-def _shared_depth(x: _Solid, y: _Solid, spacing: float) -> float:
-    """How far two parts share space (0 for none), read by `_contact.extent_as_drawn` from samples
-    `spacing` apart. A part that is not closed holds no sample of the other."""
-    if (x.lo > y.hi).any() or (y.lo > x.hi).any():
+def _shared_depth(x: _Solid, y: _Solid, spacing: float, noise: float) -> float:
+    """How far one part has gone into the other (0 when they share no space), read by
+    `_contact.depth_as_drawn` from samples `spacing` apart, just under the skin of each part by more
+    than the float `noise`. A part that is not closed holds no sample of the other."""
+    if (x.lo > y.hi).any() or (y.lo > x.hi).any() or not (x.closed or y.closed):
         return 0.0
-    sides = []
-    for held, holder in ((x, y), (y, x)):
-        if holder.closed:
-            points = held.samples(spacing)
-            points = points[((points >= holder.lo) & (points <= holder.hi)).all(axis=1)]
-            if len(points):
-                sides.append((points, holder.index))
-    return extent_as_drawn(sides)
+    return depth_as_drawn([Side(s.tris, s.index, s.closed, s.samples(spacing, noise)) for s in (x, y)])
 
 
 def _meeting(filler: _Solid, start: np.ndarray, end: np.ndarray) -> np.ndarray:
@@ -990,7 +989,7 @@ def _hits(filler: _Solid, start: np.ndarray, end: np.ndarray) -> np.ndarray:
         rows = slice(at, at + step)
         pvec = np.cross(unit[rows, None, :], e2[None])
         det = np.einsum("tk,mtk->mt", e1, pvec)
-        live = np.abs(det) > 1e-12 * scale
+        live = np.abs(det) > PARALLEL_SHARE * scale
         inv = 1.0 / np.where(live, det, 1.0)
         tvec = start[rows, None, :] - a[None]
         qvec = np.cross(tvec, e1[None])
@@ -1297,6 +1296,12 @@ class _Pair:
         return named == 2 or (named == 1 and self.a.rests_on == self.b.id)
 
     @property
+    def first(self) -> bool:
+        """Whether this is the first item of its two placements: the one their seated plug is
+        judged on. A host named in `rests_on` and `against` has two items."""
+        return not (self.joint == AGAINST and self.a.rests_on == self.b.id)
+
+    @property
     def by_length(self) -> bool:
         """Whether the pair's rule reads the contact length of `a`'s piece: a meant contact
         touches within it, and near places of a gap pair held apart by a chain lie that far
@@ -1481,9 +1486,19 @@ class _Scan:
             needed = [pair.a]
         else:
             return None
+        return self._no_length(needed)
+
+    def _no_length(self, needed: Collection[LayoutPlacement]) -> str | None:
+        """Why the contact length of one of these placements cannot be read, None when all can."""
         if any(self.touch(p) is None for p in needed):
             return "a piece declares no view, so it has no contact length"
         return None
+
+    def depth_unread(self, pair: _Pair) -> str | None:
+        """Why how deep the pair's seated plug sinks cannot be judged, or None when it can. The
+        bound is the shorter of the two pieces' contact lengths, so both must have one, whichever
+        of the two a meant contact reads."""
+        return self._no_length((pair.a, pair.b))
 
     def measurable(self, layout: Layout) -> list[str]:
         """The ids of the placements with a solid to measure, in the layout's order."""
@@ -1505,8 +1520,7 @@ class _Scan:
 
     def _read_pair(self, pair: _Pair, a: _Body, b: _Body) -> list[Finding]:
         """The pair's findings, one for each rule it fails. The gap's reading is kept. A pair whose
-        gap cannot be read (its places are too many) is kept in `lost`, and its plug is still
-        judged."""
+        gap or meant contact cannot be read is kept in `lost`, and its plug is still judged."""
         if pair.meant:
             faults = []
             try:
@@ -1521,7 +1535,7 @@ class _Scan:
                 faults.append((self._faults[pair.item], GAP))
             except Unmeasurable as err:
                 self.lost[pair.item] = str(err)
-            faults.append((self._sunk(pair), SUNK))
+        faults.append((self._sunk(pair), SUNK))
         return [Finding(NAME, pair.item, detail, rule) for detail, rule in faults
                 if detail is not None]
 
@@ -1603,7 +1617,7 @@ class _Scan:
 
         def depth(x: _Solid, y: _Solid) -> float:
             """The depth as drawn; 0 when it is a finding and the true rounds share no space."""
-            drawn = _shared_depth(x, y, touch)
+            drawn = _shared_depth(x, y, touch, noise)
             if drawn > touch:
                 fit = fit_of(x.tris, y.tris, x.turned and y.turned, self.ctx.style.crease_deg, noise)
                 if fit is not None and fit.apart():
@@ -1616,10 +1630,11 @@ class _Scan:
         return depths, list(dict.fromkeys(lost))
 
     def _sunk(self, pair: _Pair) -> str | None:
-        """A seated plug excuses contact, not penetration: a pair it excuses that shares more
-        space than the contact length is a fault. A blade in its cut bore shares none."""
+        """A seated plug excuses contact, not penetration, and so does a meant contact: a pair of
+        parts it seats that shares more space than the contact length is a fault. A blade in its
+        cut bore shares none."""
         seated = self.seated(pair.layout, pair.a, pair.b)
-        if not seated or self.unjudged(pair):
+        if not seated or not pair.first or self.depth_unread(pair):
             return None
         touch = min(self.touch(pair.a), self.touch(pair.b))
         worst = max(self._depths(pair, seated)[0], default=(0.0, "", ""))
@@ -1646,7 +1661,7 @@ class _Scan:
         held: set[str] = set()  # the rules some layout has a pair for
         for layout in self.ctx.layouts.values():
             pairs = self._plantable(layout)
-            plugged = [p for p in pairs if not p.meant and not self.unjudged(p)
+            plugged = [p for p in pairs if p.first and not self.depth_unread(p)
                        and self.seated(layout, p.a, p.b)]
             for rule, kind, make in (
                     (GAP, [p for p in pairs if not p.meant], self._gap_unit),
@@ -1713,7 +1728,7 @@ class _Scan:
         """The way up of the placement that carries the pair's piece on top: of the three axes of
         its frame, either way round, the one nearest straight up. A room and a rug tilted together
         so read as level ones do."""
-        placed = _placement(pair.between[0])
+        placed = pair.between[0].placement()
         axes = placed.to_world(np.eye(3)) - placed.to_world(np.zeros((1, 3)))
         axis = axes[int(np.abs(axes @ UP).argmax())]
         return axis if axis @ UP > 0.0 else -axis
@@ -1821,7 +1836,7 @@ class _Scan:
             face = hi[0] if end is None else end
             boxes.append((np.array([face, lo[1] - side / 2, lo[2]]),
                           np.array([face + side, hi[1] + side, hi[2]])))
-        view, back = self.view(pair.b), _placement(pair.b).to_piece
+        view, back = self.view(pair.b), pair.b.placement().to_piece
         parts = dict(self.ctx.pieces[view.key].parts)
         built = (part or b.solids[0]).name
         parts[built] = np.concatenate([
@@ -1876,7 +1891,7 @@ class _Scan:
                         for view, name in zip(views, names, strict=True))
         touch = min(self.touch(cable), self.touch(host))
         middle = centroid(socket)
-        there = _placement(cable).to_piece(_placement(host).to_world(middle))
+        there = cable.placement().to_piece(host.placement().to_world(middle))
         way = there - centroid(plug)
         apart = float(np.linalg.norm(way))
 
@@ -1923,13 +1938,17 @@ class _Scan:
                 lines.append(f"{NAME}: not applicable (no solid part): {layout.name} {pid}")
         ids = self.measurable(layout)
         for pair in _pairs(layout, ids):
+            if pair.joint and (back := _joint(pair.b, pair.a)):
+                lines.append(f"{NAME}: {pair.item}: {pair.b.id} also names {pair.a.id} ({back}), and "
+                             "only the contact in this item is judged: name it on one of the two")
+            seated = self.seated(layout, pair.a, pair.b)
+            but = ", but for its seated plug" if seated else ""
             if pair.joint == AGAINST:
                 lines.append(f"{NAME}: {pair.item}: only the touch and its side are judged, not "
-                             "how deep the two sink into each other")
+                             f"how deep the two sink into each other{but}")
             if self.sinks.get(pair.item):
                 lines.append(f"{NAME}: {pair.item}: it is sunk {self.sinks[pair.item]:.4f} into "
-                             "its host, which is said and not judged")
-            seated = self.seated(layout, pair.a, pair.b)
+                             f"its host, which is said and not judged{but}")
             if seated:
                 first, second = sorted((pair.a.id, pair.b.id))
                 lines.append(f"{NAME}: {layout.name} {first} x {second}: a connector seats a plug "
@@ -1945,7 +1964,13 @@ class _Scan:
             elif pair.item in self.unplanted:
                 lines.append(Unmeasured(f"{NAME}: skipped ({self.unplanted[pair.item]}): "
                                         f"{pair.item}"))
-            if seated and why is None:
+            if not seated or not pair.first:
+                continue
+            if (unread := self.depth_unread(pair)) is not None:
+                if why is None:
+                    lines.append(Unmeasured(f"{NAME}: skipped (how deep the seated plug sits "
+                                            f"cannot be read: {unread}): {pair.item}"))
+            else:
                 lines += [Unmeasured(f"{NAME}: skipped (how deep the seated plug sits cannot be "
                                      f"read: {lost}): {pair.item}")
                           for lost in self._depths(pair, seated)[1]]

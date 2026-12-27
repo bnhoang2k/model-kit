@@ -25,7 +25,7 @@ def blind(rule, module=material_export):
 
 # One entry per rule, on each scene.
 SCENES = {f"material-export-{rule}-{make.__name__}": (MaterialExport, blind(f"_{rule}"), make)
-          for rule in ("missing", "dropped", "differs", "undeclared", "moved")
+          for rule in ("missing", "dropped", "differs", "undeclared", "moved", "extra")
           for make in (panel_row, plank_shelf)}
 SCENES.update({f"pattern-blank-{make.__name__}": (PatternBlank, blind("_blank_pictures", pattern_blank),
                                                    make)

@@ -1,6 +1,7 @@
 """The bar.json format, the generated index and the wheel that ships the bars."""
 
 import json
+import re
 import shutil
 import subprocess
 import zipfile
@@ -316,3 +317,12 @@ def test_the_gate_reads_the_bar_allowlist_and_fails_an_unallowed_finding(tmp_pat
     reach = [ln for ln in err.splitlines() if ln.startswith("reach | ")]
     allowed = [ln for ln in err.splitlines() if ln.startswith("allowed: reach | ")]
     assert (len(reach), len(allowed)) == ((0, 1) if last == "partial" else (1, 0)), err
+
+
+def test_a_guide_names_only_bars_the_sheet_can_draw():
+    """`--bar <slug>` in a guide is a command a reader copies: a folder with no bar.json stops it."""
+    slugs = {p.parent.name for p in (REPO / "bars").glob("*/bar.json")}
+    guides = [*REPO.glob("*.md"), *(REPO / "bars").glob("**/*.md"), *(REPO / "src").glob("**/*.md")]
+    asked = {(g.relative_to(REPO).as_posix(), slug) for g in guides
+             for slug in re.findall(r"--bar[ =](\d\d-[\w-]+)", g.read_text())}
+    assert {(g, s) for g, s in asked if s not in slugs} == set()

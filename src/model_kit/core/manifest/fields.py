@@ -102,6 +102,19 @@ def _positive(at: _At, raw: Any) -> float:
     return float(_checked(at, raw, _positive_problem(raw)))
 
 
+def _non_negative(at: _At, raw: Any) -> float:
+    value = _num(at, raw)
+    if value < 0:
+        at.fail(f"must be 0 or more, got {raw!r}")
+    return value
+
+
+def _count(at: _At, raw: Any, *, minimum: int) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < minimum:
+        at.fail(f"must be a whole number of at least {minimum}, got {raw!r}")
+    return raw
+
+
 def _cone_deg(at: _At, raw: Any) -> float:
     return float(_checked(at, raw, _cone_problem(raw)))
 

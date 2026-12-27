@@ -16,14 +16,17 @@ is tested with 5.2. A log byte that is not UTF-8 is replaced, never fatal.
 from __future__ import annotations
 
 import os
-import resource
 import shutil
 import signal
 import stat
 import subprocess
 import sys
+import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from model_kit.core.errors import ManifestError
 
@@ -31,8 +34,10 @@ DONE_LINE = "MODEL_KIT_DONE"
 REPORT_MARK = "MODEL_KIT_REPORT "  # starts each line a script means for the person
 BLENDER_ENV = "MODEL_KIT_BLENDER"
 
-# The folder that holds the `model_kit` package. Blender ignores PYTHONPATH, so the runner
-# puts this folder on Blender's `sys.path` before the script runs.
+# The folder that holds the `model_kit` package. Blender ignores PYTHONPATH, so the runner puts
+# this folder at the END of Blender's `sys.path` before the script runs. In an install the folder
+# is the whole site-packages, numpy included, built for the user's Python: ahead of Blender's own
+# folders it would hide Blender's numpy, and another Python version cannot load it.
 KIT_SRC = Path(__file__).resolve().parents[2]
 
 
@@ -60,7 +65,8 @@ def _ok(code: int, log: str) -> bool:
 
 
 def run_blender(script: Path, args: list[str], *, blend: Path | None = None,
-                timeout: float, cpu_timeout: float | None = None) -> RunResult:
+                timeout: float, cpu_timeout: float | None = None,
+                on_line: Callable[[str], None] | None = None) -> RunResult:
     """Run `script` in headless Blender with `args` after `--`.
 
     Blender starts from factory settings, opens `blend` when given (pass a `frozen_copy`, never
@@ -72,16 +78,21 @@ def run_blender(script: Path, args: list[str], *, blend: Path | None = None,
     about the same on a quiet machine and a busy one, while clock time grows with the load, so a
     caller that runs beside other work limits the work with `cpu_timeout` and keeps `timeout`
     only as a backstop for a run that hangs without computing.
+
+    `on_line`, when given, is called with each line of the log as Blender writes it, on another
+    thread than the caller's. Without it nothing is seen until Blender ends.
     """
     cmd = [str(blender_path()), "--background", "--factory-startup", "--python-exit-code", "1"]
     if blend is not None:
         cmd.append(str(blend))
-    cmd += ["--python-expr", f"import sys; sys.path.insert(0, {str(KIT_SRC)!r})",
+    cmd += ["--python-expr", f"import sys; sys.path.append({str(KIT_SRC)!r})",
             "--python", str(script), "--", *args]
+    options = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT, "encoding": "utf-8",
+               "errors": "replace",
+               "preexec_fn": None if cpu_timeout is None else _cpu_limit(cpu_timeout)}
     try:
-        done = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              encoding="utf-8", errors="replace", timeout=timeout, check=False,
-                              preexec_fn=None if cpu_timeout is None else _cpu_limit(cpu_timeout))
+        done = (subprocess.run(cmd, timeout=timeout, check=False, **options) if on_line is None
+                else _run_live(cmd, on_line, timeout, **options))
     except subprocess.TimeoutExpired as exc:
         out = exc.stdout or ""
         if isinstance(out, bytes):
@@ -94,6 +105,45 @@ def run_blender(script: Path, args: list[str], *, blend: Path | None = None,
     return RunResult(ok=_ok(done.returncode, done.stdout), code=done.returncode, log=done.stdout)
 
 
+def _run_live(cmd: list[str], on_line: Callable[[str], None], timeout: float,
+              **options: Any) -> subprocess.CompletedProcess[str]:
+    """`subprocess.run` of `cmd`, which also gives each line to `on_line` as it comes. A thread
+    reads the lines, so a program that says nothing still stops at `timeout`. An error in
+    `on_line` stops the calls, never the reading (a full pipe would block the program), and is
+    raised at the end."""
+    end = time.monotonic() + timeout
+    lines: list[str] = []
+    failed: list[Exception] = []
+    process = subprocess.Popen(cmd, **options)
+
+    def read() -> None:
+        for line in process.stdout:
+            lines.append(line)
+            if not failed:
+                try:
+                    on_line(line)
+                except Exception as exc:  # noqa: BLE001 (raised at the end, in the caller's thread)
+                    failed.append(exc)
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    try:
+        reader.join(timeout)  # the lines end when the program does
+        process.wait(max(0.0, end - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        reader.join(1)
+        raise subprocess.TimeoutExpired(cmd, timeout, output="".join(lines)) from None
+    except BaseException:  # the person's Ctrl-C: `subprocess.run` ends the program too
+        process.kill()
+        process.wait()
+        raise
+    if failed:
+        raise failed[0]
+    return subprocess.CompletedProcess(cmd, process.returncode, "".join(lines))
+
+
 def reported(log: str) -> list[str]:
     """The lines a script gave to `report()`, in order, without the mark."""
     return [line.removeprefix(REPORT_MARK) for line in log.splitlines()
@@ -103,6 +153,8 @@ def reported(log: str) -> list[str]:
 def _cpu_limit(seconds: float):
     """A `preexec_fn` that limits the child to `seconds` of CPU time, rounded up to whole
     seconds as RLIMIT_CPU counts them. Past the soft limit the kernel sends SIGXCPU."""
+    import resource  # Unix only: at the top it would stop every command on Windows
+
     whole = max(1, int(-(-seconds // 1)))
 
     def limit() -> None:

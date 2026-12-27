@@ -78,6 +78,27 @@ def link_glow(light_ob, glow: Sequence) -> list:
     return made
 
 
+def own_glow(materials) -> dict:
+    """The materials of `materials` that glow by themselves (the .glb's `emissiveFactor` and
+    `emissiveTexture`): each such material -> its shaders' Emission Strength inputs. An input is
+    counted when its strength is linked or above 0 and its Emission Color is linked or not
+    black."""
+    glowing = {}
+    for mat in materials:
+        if mat is None or mat in glowing or not mat.use_nodes:
+            continue
+        inputs = []
+        for node in mat.node_tree.nodes:
+            if node.type == "BSDF_PRINCIPLED":
+                strength, colour = node.inputs["Emission Strength"], node.inputs["Emission Color"]
+                if ((strength.is_linked or strength.default_value > 0)
+                        and (colour.is_linked or any(colour.default_value[:3]))):
+                    inputs.append(strength)
+        if inputs:
+            glowing[mat] = inputs
+    return glowing
+
+
 def glow_object(light: dict, name: str):
     """The scene object a light's `glow` names. A name that is no object raises `ManifestError`."""
     ob = bpy.data.objects.get(name)

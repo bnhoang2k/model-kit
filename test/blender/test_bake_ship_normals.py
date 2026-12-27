@@ -3,7 +3,7 @@ give one verdict on every edge.
 
 The sliver scenes of `bake_fixtures` are built, then the triangles of the flat face get stored
 normals tilted by 0, 3e-4 or 4e-4 in the pack's .glb: two neighbours then differ by a little less
-or a little more than the rule allows (`seam_jump.same_normal`: 1.7e-4 plus the slivers' own
+or a little more than the rule allows (`islands.same_normal`: 1.7e-4 plus the slivers' own
 float32 noise). Blender's own encoding moves a sliver's normal by up to 2.9e-4, enough to turn
 such a verdict.
 """
@@ -20,8 +20,8 @@ from run_limits import HANG
 from model_kit import bake
 from model_kit.blender import runner
 from model_kit.core.bake_data import load_bake
-from model_kit.core.checks.seam_jump import normal_noise, same_normal
 from model_kit.core.glb import glb_mesh_attributes
+from model_kit.core.islands import normal_noise, same_normal
 
 pytestmark = pytest.mark.blender
 # scene -> the part's node in the bake

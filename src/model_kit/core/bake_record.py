@@ -2,8 +2,8 @@
 
 The Blender script writes the record (`blender/bake_render.py`, `export`). Every Python reader
 gets it from `read_record`, which refuses a record it does not know: another `bake` version, a
-picture in another unit, or a layer or reflection point out of shape. So no reader checks these
-again. The page's mixer checks the version and the units itself (`checkRecord` in
+picture in another unit, a `mode` that is not one of `MODES`, or an entry out of shape. So no reader checks these
+again. The page's mixer checks the version, the mode and the units itself (`checkRecord` in
 `js/bake-mixer.js`); `test/fixtures/bad_bake_records.json` holds bad records both must refuse.
 
 Uses the standard library only.
@@ -20,7 +20,9 @@ from model_kit.core.errors import ManifestError
 
 MANIFEST = "bake.json"
 VERSION = 1  # the record's `bake` key
+MODES = ("indirect", "full")  # what a layer picture holds: bounced light, or all light
 UNITS = "irradiance/pi"  # a layer picture's texel; the mixer's UNITS undoes the pi
+BOX_OFF = "box_off"  # how far a placement's baked parts stood from the scene's when it was baked
 REFLECTION_UNITS = "radiance"  # a reflection picture's pixel
 
 
@@ -37,8 +39,9 @@ def reflection_file(point: str, layer: str) -> str:
 def read_record(path: Path) -> dict[str, Any]:
     """The bake record in the file `path`, as the JSON holds it. Raises `ManifestError`, naming
     the file, when it cannot be read or is not a JSON object, when `bake` is not `VERSION`,
-    `units` not `UNITS`, `layout` not a string or `size` not a whole number above 0, and when a
-    layer (`_check_layers`) or a reflection point (`_check_reflections`) is out of shape."""
+    `units` not `UNITS`, `mode` not in `MODES`, `layout` not a string or `size` not a whole number
+    above 0, when `BOX_OFF` holds no distances, and when a layer (`_check_layers`), a light or a list of names (`_check_stage`) or a
+    reflection point (`_check_reflections`) is out of shape."""
     path = Path(path)
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
@@ -53,13 +56,21 @@ def read_record(path: Path) -> dict[str, Any]:
     if record.get("units") != UNITS:
         raise ManifestError(f"{path}: units is {record.get('units')!r}; only {UNITS!r} is read. "
                             "Bake the scene again")
+    if record.get("mode") not in MODES:
+        raise ManifestError(f"{path}: mode is {record.get('mode')!r}; only 'full' and 'indirect' "
+                            "are read. Bake the scene again")
     if not isinstance(record.get("layout"), str):
         raise ManifestError(f"{path}: layout must be a string, got {record.get('layout')!r}")
     size = record.get("size")
     if isinstance(size, bool) or not isinstance(size, int) or size < 1:
         raise ManifestError(f"{path}: size must be a whole number above 0, got {size!r}")
     _check_layers(path, record)
+    _check_stage(path, record)
     _check_reflections(path, record)
+    off = record.get(BOX_OFF, {})
+    if not isinstance(off, dict) or not all(_number(v) and math.isfinite(v) and v >= 0
+                                            for v in off.values()):
+        raise ManifestError(f"{path}: {BOX_OFF} must map each placement to a distance, got {off!r}")
     return record
 
 
@@ -84,6 +95,36 @@ def _check_layers(path: Path, record: dict[str, Any]) -> None:
             if not isinstance(table, dict) or not all(_number(v) for v in table.values()):
                 raise ManifestError(f"{at}.{key} must map each placement to a number, "
                                     f"got {table!r}")
+
+
+def _check_stage(path: Path, record: dict[str, Any]) -> None:
+    """What the record repeats of its stage, each checked only when the record has it (an older
+    bake has none): `live` is a list of placements, `full_layers` a list of the record's layers,
+    and `lights` a list of objects, each with its own `id`, its `kind` and its `layer`."""
+    for key in ("live", "full_layers"):
+        names = record.get(key, [])
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            raise ManifestError(f"{path}: {key} must be a list of names, got {names!r}")
+    for layer in record.get("full_layers", []):
+        if layer not in record["layers"]:
+            raise ManifestError(f"{path}: full_layers names layer {layer!r}, which the record "
+                                "lacks")
+    lights = record.get("lights", [])
+    if not isinstance(lights, list):
+        raise ManifestError(f"{path}: lights must be a list, got {lights!r}")
+    taken = set()
+    for i, light in enumerate(lights):
+        at = f"{path}: lights[{i}]"
+        if not isinstance(light, dict):
+            raise ManifestError(f"{at} must be an object, got {light!r}")
+        for key in ("id", "kind", "layer"):
+            if not isinstance(light.get(key), str):
+                raise ManifestError(f"{at}.{key} must be a name, got {light.get(key)!r}")
+        if light["layer"] not in record["layers"]:
+            raise ManifestError(f"{at}.layer names {light['layer']!r}, which the record lacks")
+        if light["id"] in taken:
+            raise ManifestError(f"{at}.id {light['id']!r} is another light's id too")
+        taken.add(light["id"])
 
 
 def _check_reflections(path: Path, record: dict[str, Any]) -> None:

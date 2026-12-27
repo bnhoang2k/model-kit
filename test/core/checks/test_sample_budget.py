@@ -1,7 +1,7 @@
 """The sample budget of the surface-sampling checks (crossings, take-apart, bearing).
 
-A part can hold two shells in one mesh, a panel sunk 0.018 mm inside a slab. Its thickness at
-its centre then reads that gap, the checks space their samples a quarter of it apart, and an
+A part can be a hollow shell with a wall of 0.02 mm. Its thickness at its centre then reads that
+wall, the checks space their samples a quarter of it apart, and an
 uncapped gate would ask for about 2e10 points, over 100 GB. The planted fault here is that part,
 on two pieces: the checks refuse it in seconds, in under 500 MB, and say which part is thin and
 where, so the run is partial and never passes.
@@ -24,10 +24,18 @@ from model_kit.core.metagate import Unmeasured, run_gate
 from model_kit.core.tolerances import CROSS_SAMPLE_OF_THICKNESS, MAX_SURFACE_SAMPLES
 
 from ..shapes import box
-from .piece_scenes import SLIVER, make_ctx, post_on_base, sunk_panel_monitor, sunk_sheet_base
+from .piece_scenes import (
+    SLIVER,
+    make_ctx,
+    post_on_base,
+    sunk_panel,
+    thin_walled,
+    thin_walled_base,
+    thin_walled_monitor,
+)
 
-PLANTED = {"monitor": (sunk_panel_monitor, "kit:Thing display"),
-           "post on base": (sunk_sheet_base, "kit:Thing base")}
+PLANTED = {"monitor": (thin_walled_monitor, "kit:Thing display"),
+           "post on base": (thin_walled_base, "kit:Thing base")}
 MEMORY = 500e6  # bytes: what the planted fault may take at its peak
 SECONDS = 20.0
 
@@ -52,7 +60,7 @@ def _sliver_part(view, name):
 
 @pytest.mark.parametrize("spacing", [0.5, 0.1, 0.03])
 def test_the_bound_is_never_under_the_points_made(spacing):
-    for tris in (box((0, 0, 0), (1, 0.2, 0.4)), sunk_panel_monitor()[0]["display"]):
+    for tris in (box((0, 0, 0), (1, 0.2, 0.4)), sunk_panel()):
         assert geom.lattice_bound(tris, spacing) >= len(geom.surface_samples(tris, spacing))
 
 
@@ -91,6 +99,12 @@ def test_the_planted_sliver_would_have_asked_for_billions(name):
     assert geom.lattice_bound(tris, CROSS_SAMPLE_OF_THICKNESS * thickness) > 100 * MAX_SURFACE_SAMPLES
 
 
+def test_a_panel_sunk_into_a_slab_is_one_solid_and_no_sliver():
+    """The 0.02 mm the two shells share is no wall: the part is as thick as the slab."""
+    tris = sunk_panel()
+    assert geom.local_thickness(tris, pieces.centroid(tris)) == pytest.approx(0.042, rel=0.2)
+
+
 @pytest.mark.parametrize("name", PLANTED)
 def test_the_sliver_is_refused_fast_naming_the_part_and_its_thin_spot(name):
     make, part = PLANTED[name]
@@ -110,7 +124,7 @@ def test_the_sliver_is_refused_fast_naming_the_part_and_its_thin_spot(name):
     assert seconds < SECONDS and peak < MEMORY, (seconds, peak)
 
 
-def test_a_part_under_the_cap_is_sampled_as_before():
+def test_a_part_is_sampled_a_quarter_of_its_thickness_apart():
     ctx = make_ctx(post_on_base())
     view = next(pieces.measured_pieces(ctx, {"assembly"}))
     made = made_of(view, ctx.style.crease_deg)
@@ -125,7 +139,8 @@ def test_bearing_reads_an_over_cap_seat_as_unmeasured_naming_the_pair(monkeypatc
     Unmeasured. (Crossings keeps its own reference to the real budget.)"""
     real = geom.check_sample_budget
     monkeypatch.setattr(geom, "check_sample_budget", lambda tris, spacing: real(tris, spacing, 1000))
-    parts, specs = sunk_panel_monitor(gap=0.002)  # a panel 2 mm into the slab: no sliver
+    parts, specs = thin_walled_monitor()
+    parts = {**parts, "display": thin_walled((-0.27, 0.10, -0.075), (0.27, 0.36, -0.033), 0.002)}
     verdict, _, _ = _gated(make_ctx(parts, specs), [Bearing()])
     lines = [line for line in verdict.coverage
              if isinstance(line, Unmeasured) and "over the kit's cap" in line]

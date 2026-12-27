@@ -1,7 +1,7 @@
 """The bake's strip layout: a thin lightmap island is laid as a straight strip.
 
 `seam-jump` reads the light on both sides of an edge two islands share, with 4 bilinear taps that
-must lie inside the island (`seam_jump.least_readable_width`). An island narrower than that has
+must lie inside the island (`islands.least_readable_width`). An island narrower than that has
 no tap inside it, so its seams cannot be read. The 6 mm side of a panel is such an island: at the
 usual density it is a tenth of a texel wide. `lay_strips` re-lays every thin island as a strip
 `strips.strip_texels()` shipped texels wide. The pure maths is in `model_kit.core.strips`; this
@@ -75,8 +75,7 @@ import math
 
 import numpy as np
 
-from model_kit.core import strips
-from model_kit.core.checks import seam_jump
+from model_kit.core import islands, strips
 
 THICK_GRID = 8  # points of `thickness`' grid across an island's mean width
 THICK_POINTS = 4e5  # the most grid points `thickness` tries; the step grows until it fits
@@ -84,7 +83,7 @@ THICK_CHUNK = 4000  # grid points `thickness` tests at a time
 THICK_EXACT = 1e-9  # the pattern search's last step as a share of the grid's, and the least gain
 # Pixels at the doubled size: `seam-jump`'s own tolerance for two corners being one place
 # (`SAME_UV`, in shipped texels).
-SAME_PX = 2.0 * seam_jump.SAME_UV
+SAME_PX = 2.0 * islands.SAME_UV
 # The height of the parabola `bow_chain` bends a side into: no corner a seam read pairs moves far
 # enough to stop being the same place.
 BOW_PX = SAME_PX
@@ -341,9 +340,9 @@ class Island:
         self.first, self.last = self.slot[out], self.next_slot[out]
 
 
-def ring_cut(mesh: Mesh, island: Island, loops: np.ndarray, one: np.ndarray, two: np.ndarray,
+def ring_cut(mesh: Mesh, island: Island, loops: np.ndarray, one: np.ndarray,
              cycles: list[list[int]]) -> np.ndarray | None:
-    """Which joined edges (indices into `one` and `two`) to cut to open a ring: the shortest path,
+    """Which joined edges (indices into `one`) to cut to open a ring: the shortest path,
     in 3D, along joined edges from the nodes of one outline loop to the nodes of the other. None
     when no path joins them."""
     here = np.searchsorted(loops, one)
@@ -402,7 +401,7 @@ def lay_island(mesh: Mesh, polys: np.ndarray, px: np.ndarray, ppu: float,
     if cycles is not None and len(cycles) > 2:
         return "not laid", f"has {len(cycles)} boundary loops"
     if cycles is not None and len(cycles) == 2:
-        cut = ring_cut(mesh, island, loops, one, two, cycles)
+        cut = ring_cut(mesh, island, loops, one, cycles)
         if cut is None:
             return "not laid", "is a ring with no path across it to cut"
         keep = np.setdiff1d(np.arange(len(one)), cut)
@@ -418,7 +417,7 @@ def lay_island(mesh: Mesh, polys: np.ndarray, px: np.ndarray, ppu: float,
         new = lay_as_band(mesh, polys, loops, island, cycles[0], ppu, width)
     kind = "bands"
     if new is None:
-        new, kind = stretch_island(island.uv, width, thick, mean, island.first, island.last,
+        new, kind = stretch_island(island.uv, width, mean, island.first, island.last,
                                    flat=flat_island(mesh, polys, island))
         if new is None:  # `kind` then says how big the island's hull is
             return "not laid", f"is thin, is no band, and cannot be widened (its hull is {kind})"
@@ -442,7 +441,7 @@ def flat_island(mesh: Mesh, polys: np.ndarray, island: Island) -> bool:
     return 4.0 * area / outline <= float(mesh.noise[island.vert].max())
 
 
-def stretch_island(uv: np.ndarray, width: float, thick: float, mean: float, first: np.ndarray,
+def stretch_island(uv: np.ndarray, width: float, mean: float, first: np.ndarray,
                    last: np.ndarray, flat: bool = False) -> tuple[np.ndarray | None, str]:
     """(uv, kind) the island's nodes `uv` stretched across their narrowest direction until the
     inscribed width (`thickness`) reaches `width`: "stretched", laid at the least target known to
