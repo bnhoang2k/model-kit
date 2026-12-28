@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import json
 import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from model_kit.core import strict_json
 from model_kit.core.errors import ManifestError, RecordError
 
 
@@ -245,10 +245,10 @@ def load_style(path: Path) -> Style:
     """Read a style file. Units are required: the loader never assumes them."""
     path = Path(path)
     try:
-        data = json.loads(path.read_text())
+        data = strict_json.loads(path.read_text())
     except OSError as exc:
         raise ManifestError(f"{path}: cannot read the style file: {exc}") from exc
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:
         raise ManifestError(f"{path}: the style file is not valid JSON: {exc}") from exc
     if not isinstance(data, dict):
         raise ManifestError(f"{path}: the style file must hold a JSON object")

@@ -62,6 +62,7 @@ import numpy as np
 
 from model_kit.core.checks.entries import first_middle_last, unit
 from model_kit.core.checks.overlap import body_parts
+from model_kit.core.checks.pieces import unrigged
 from model_kit.core.errors import Unmeasurable
 from model_kit.core.manifest.rig import bending_joints
 from model_kit.core.metagate import Finding, PlantUnit, Unmeasured
@@ -428,7 +429,7 @@ class BendQuality:
         return [f for f in found if only is None or f.item in only]
 
     def coverage(self, ctx: SceneCtx) -> list[str]:
-        lines: list[str] = []
+        lines: list[str] = unrigged(ctx, NAME)
         for key, scan in self._all(ctx).items():
             lines += scan.lines
             joints = self._prep(ctx, key).joints

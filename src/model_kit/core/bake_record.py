@@ -11,11 +11,11 @@ Uses the standard library only.
 
 from __future__ import annotations
 
-import json
 import math
 from pathlib import Path
 from typing import Any
 
+from model_kit.core import strict_json
 from model_kit.core.errors import ManifestError
 
 MANIFEST = "bake.json"
@@ -40,11 +40,11 @@ def read_record(path: Path) -> dict[str, Any]:
     """The bake record in the file `path`, as the JSON holds it. Raises `ManifestError`, naming
     the file, when it cannot be read or is not a JSON object, when `bake` is not `VERSION`,
     `units` not `UNITS`, `mode` not in `MODES`, `layout` not a string or `size` not a whole number
-    above 0, when `BOX_OFF` holds no distances, and when a layer (`_check_layers`), a light or a list of names (`_check_stage`) or a
+    above 0, when `BOX_OFF` holds no distances or `uv_channel` no UV sets, and when a layer (`_check_layers`), a light or a list of names (`_check_stage`) or a
     reflection point (`_check_reflections`) is out of shape."""
     path = Path(path)
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
+        record = strict_json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise ManifestError(f"{path}: cannot read the bake record: {exc}") from exc
     if not isinstance(record, dict):
@@ -64,6 +64,10 @@ def read_record(path: Path) -> dict[str, Any]:
     size = record.get("size")
     if isinstance(size, bool) or not isinstance(size, int) or size < 1:
         raise ManifestError(f"{path}: size must be a whole number above 0, got {size!r}")
+    channel = record.get("uv_channel", {})
+    if not isinstance(channel, dict) or not all(isinstance(v, int) and not isinstance(v, bool)
+                                                for v in channel.values()):
+        raise ManifestError(f"{path}: uv_channel must map each part to its UV set, got {channel!r}")
     _check_layers(path, record)
     _check_stage(path, record)
     _check_reflections(path, record)
@@ -74,13 +78,43 @@ def read_record(path: Path) -> dict[str, Any]:
     return record
 
 
+# How many numbers each field of a light holds (1: a plain number), and the fields a kind cannot be
+# worked out without. A field a kind has no use for is null.
+_LIGHT_NUMBERS = {"position": 3, "direction": 3, "size": 2, "cone_deg": 1, "blend": 1,
+                  "radius_m": 1, "scale": 1}
+_LIGHT_NEEDS = {"sun": ("direction",), "point": ("position",),
+                "spot": ("position", "direction", "cone_deg"),
+                "area": ("position", "direction", "size"), "hemisphere": ()}
+
+
 def _number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _numbers(value: Any, n: int) -> bool:
+    """Whether `value` is one number (`n` 1), or a list of `n` of them."""
+    if n == 1:
+        return _number(value)
+    return isinstance(value, list) and len(value) == n and all(_number(v) for v in value)
+
+
+def _check_light(at: str, light: dict[str, Any]) -> None:
+    """The numbers of one light. `seam-jump` works out from them how large a step the light can
+    make, and a value that is no number would excuse every step."""
+    for key, n in _LIGHT_NUMBERS.items():
+        value = light.get(key)
+        if value is None and key not in _LIGHT_NEEDS.get(light["kind"], ()):
+            continue
+        if not _numbers(value, n):
+            what = "a number" if n == 1 else f"a list of {n} numbers"
+            raise ManifestError(f"{at}.{key} of a {light['kind']} light must be {what}, "
+                                f"got {value!r}")
+
+
 def _check_layers(path: Path, record: dict[str, Any]) -> None:
     """`layers` maps each layer to an object with its `picture`, a file name, and, when it has
-    them, its `noise` and `error`, each a number per placement."""
+    them, its `noise` and `error`, each a number per placement, and its `baked_lights`, each with
+    its `kind`, its `color` and its `strength`."""
     layers = record.get("layers")
     if not isinstance(layers, dict):
         raise ManifestError(f"{path}: layers must be an object, got {layers!r}")
@@ -95,12 +129,21 @@ def _check_layers(path: Path, record: dict[str, Any]) -> None:
             if not isinstance(table, dict) or not all(_number(v) for v in table.values()):
                 raise ManifestError(f"{at}.{key} must map each placement to a number, "
                                     f"got {table!r}")
+        baked = entry.get("baked_lights", {})
+        if not isinstance(baked, dict):
+            raise ManifestError(f"{at}.baked_lights must be an object, got {baked!r}")
+        for lid, light in baked.items():
+            if not (isinstance(light, dict) and isinstance(light.get("kind"), str)
+                    and _numbers(light.get("color"), 3) and _number(light.get("strength"))):
+                raise ManifestError(f"{at}.baked_lights.{lid} must hold a kind, a color of 3 "
+                                    f"numbers and a strength, got {light!r}")
 
 
 def _check_stage(path: Path, record: dict[str, Any]) -> None:
     """What the record repeats of its stage, each checked only when the record has it (an older
     bake has none): `live` is a list of placements, `full_layers` a list of the record's layers,
-    and `lights` a list of objects, each with its own `id`, its `kind` and its `layer`."""
+    and `lights` a list of objects, each with its own `id`, its `kind`, its `layer` and the numbers
+    its kind needs (`_check_light`)."""
     for key in ("live", "full_layers"):
         names = record.get(key, [])
         if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
@@ -125,6 +168,7 @@ def _check_stage(path: Path, record: dict[str, Any]) -> None:
         if light["id"] in taken:
             raise ManifestError(f"{at}.id {light['id']!r} is another light's id too")
         taken.add(light["id"])
+        _check_light(at, light)
 
 
 def _check_reflections(path: Path, record: dict[str, Any]) -> None:

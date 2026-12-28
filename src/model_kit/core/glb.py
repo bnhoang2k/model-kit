@@ -1,4 +1,4 @@
-"""A .glb's JSON chunk and its node table, read with `struct` and `json` only.
+"""A .glb's JSON chunk and its node table, read with `struct` and `strict_json` only.
 
 `read_glb_json` returns the glTF JSON. `glb_nodes` turns its `nodes` into `GlbNode` records in
 file order: a node's name, its parent's name, its local transform (glTF order, `[x, y, z, w]`
@@ -27,7 +27,6 @@ under `materials/`.
 
 from __future__ import annotations
 
-import json
 import struct
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
@@ -37,6 +36,7 @@ from typing import Any
 
 import numpy as np
 
+from model_kit.core import strict_json
 from model_kit.core.errors import ManifestError
 from model_kit.core.pictures import PictureStats, picture_stats
 from model_kit.core.png import read_png
@@ -113,7 +113,7 @@ def _json_chunk(path: Path, data: bytes) -> dict:
     if kind != _JSON_CHUNK or start + length > len(data):
         raise ManifestError(f"{path}: the .glb's first chunk is not a whole JSON chunk")
     try:
-        return json.loads(data[start:start + length])
+        return strict_json.loads(data[start:start + length])
     except ValueError as exc:
         raise ManifestError(f"{path}: the .glb's JSON chunk is not valid JSON: {exc}") from exc
 
@@ -225,7 +225,8 @@ def _bin_chunk(path: Path, data: bytes) -> bytes:
 
 def _accessor(path: Path, js: dict, blob: bytes, index: int) -> np.ndarray:
     """One accessor as an array of shape (count,) for a scalar, else (count, width). A sparse
-    accessor, or a component type this reader does not know, raises."""
+    accessor, a component type this reader does not know, or a value that is not a number raises
+    (glTF 2.0, "Vertex Attributes": the data must not contain infinite or NaN values)."""
     accessors = js.get("accessors", [])
     if not isinstance(index, int) or not 0 <= index < len(accessors):
         raise ManifestError(f"{path}: accessor {index!r} is not in the file")
@@ -263,6 +264,9 @@ def _accessor(path: Path, js: dict, blob: bytes, index: int) -> np.ndarray:
     rows = np.lib.stride_tricks.as_strided(
         flat[start:], shape=(count, size * width), strides=(stride, 1), writeable=False)
     out = np.ascontiguousarray(rows).view(dtype).reshape(count, width)
+    if not np.isfinite(out).all():
+        raise ManifestError(f"{path}: accessor {index} holds a value that is not a finite number, "
+                            f"in element {int(np.argwhere(~np.isfinite(out))[0, 0])}")
     return out[:, 0].copy() if width == 1 else out.copy()
 
 
@@ -597,10 +601,23 @@ def _unplain(value: Any) -> Any:
     return tuple(value) if isinstance(value, list) else value
 
 
+def _all_numbers(value: Any) -> bool:
+    """Whether every value in a list, a mapping or their nests is a number. (`true` is none.)"""
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        return all(_all_numbers(v) for v in value)
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
 def _stats_from_json(path: Path, where: str, raw: Any) -> PictureStats | None:
     if raw is None:
         return None
     try:
+        for key in ("size", "bits", "lo", "hi", "mean_linear"):
+            if not _all_numbers(raw[key]):
+                raise ManifestError(f"{path}: {where}: a picture's {key} must hold numbers, got "
+                                    f"{raw[key]!r}")
         return PictureStats(role=raw["role"], size=tuple(raw["size"]), bits=raw["bits"],
                             lo=tuple(raw["lo"]), hi=tuple(raw["hi"]),
                             mean_linear=tuple(raw["mean_linear"]))
@@ -630,7 +647,15 @@ def materials_from_json(path: Path, raw: Any) -> dict[str, tuple[GlbMaterial | N
                                     f"law, values and pictures, got {item!r}")
             if not isinstance(item["values"], dict):
                 raise ManifestError(f"{path}: {where}.values must be an object")
+            for key, value in item["values"].items():
+                if not _all_numbers(value):
+                    raise ManifestError(f"{path}: {where}.values.{key} must hold numbers, got "
+                                        f"{value!r}")
             try:
+                for p in item["pictures"]:
+                    if not _all_numbers([p["tex_coord"], p["scale"]]):
+                        raise ManifestError(f"{path}: {where}: a picture's tex_coord and scale "
+                                            f"must be numbers, got {p!r}")
                 pictures = tuple(GlbPicture(
                     role=p["role"], tex_coord=p["tex_coord"], scale=tuple(p["scale"]),
                     stats=_stats_from_json(path, where, p["stats"])) for p in item["pictures"])

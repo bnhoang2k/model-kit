@@ -16,7 +16,7 @@ from model_kit.core.bake_data import diffuse_free, hidden_reason, load_bake, no_
 from model_kit.core.errors import ManifestError
 from model_kit.core.scene import load_scene, save_scene
 
-from .scenes import make_ctx
+from .scenes import make_ctx, whole
 from .test_exr import encode
 
 CORNERS = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype="<f4")
@@ -78,7 +78,7 @@ def write_bake(scene, *, with_glb=True, with_picture=True, extra=()):
 
 def test_no_bake_folder_is_none(tmp_path):
     assert load_bake(tmp_path) is None
-    save_scene(make_ctx(), tmp_path / "scene")
+    save_scene(whole(make_ctx()), tmp_path / "scene")
     assert load_scene(tmp_path / "scene").bake is None
 
 
@@ -123,7 +123,7 @@ def test_a_listed_picture_that_is_not_there_has_no_pixels(tmp_path):
 
 
 def test_load_scene_reads_the_bake(tmp_path):
-    save_scene(make_ctx(), tmp_path / "scene")
+    save_scene(whole(make_ctx()), tmp_path / "scene")
     write_bake(tmp_path / "scene")
     bake = load_scene(tmp_path / "scene").bake
     assert bake is not None and set(bake.uv) == {"p/body"}
@@ -222,7 +222,7 @@ def mid(**change):
     (mid(placements="abc"), r"reflections\.mid\.placements must be a list of strings"),
     (mid(placements={"p": 1}), r"reflections\.mid\.placements must be a list of strings"),
     (mid(position=[0, True, 1]), r"reflections\.mid\.position must be a list of 3 finite"),
-    (mid(position=[0, float("nan"), 1]), r"reflections\.mid\.position must be a list of 3"),
+    (mid(position=[0, float("nan"), 1]), r"reflections\.mid\.position\[1\]: NaN is not a finite"),
     (mid(position=[0, 1]), r"reflections\.mid\.position must be a list of 3 finite"),
     (mid(pictures={"lamp": "lamp.exr"}),
      r"reflections\.mid\.pictures\.lamp must be 'reflect-mid-lamp.exr', got 'lamp.exr'"),

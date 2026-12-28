@@ -30,6 +30,7 @@ This module is the only registry of check names.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import importlib.metadata
 import json
 import os
@@ -79,8 +80,17 @@ from model_kit.core.checks.take_apart import TakeApart
 from model_kit.core.checks.topology import Topology
 from model_kit.core.checks.trace import Trace
 from model_kit.core.errors import BlindCheck, ManifestError
-from model_kit.core.metagate import Check, Timing, emit, emit_lines, exit_code_for, run_gate
-from model_kit.core.scene import load_scene
+from model_kit.core.metagate import (
+    Check,
+    Timing,
+    Unmeasured,
+    Verdict,
+    emit,
+    emit_lines,
+    exit_code_for,
+    run_gate,
+)
+from model_kit.core.scene import SceneCtx, load_scene, piece_key
 from model_kit.core.scope import Scope, parse_pieces
 
 # Coverage is registered last: it is built from the other checks of a run (`build_checks`).
@@ -167,6 +177,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def run(args: argparse.Namespace) -> int:
     """Run the gate for parsed arguments and return its exit code."""
+    ctx = scope = None
     try:
         names = list(CHECKS) if args.checks is None else check_names(args.checks)
         if not args.scene.is_dir():
@@ -179,21 +190,46 @@ def run(args: argparse.Namespace) -> int:
         if args.timing is not None and not args.timing.parent.is_dir():
             raise ManifestError(f"{args.timing}: the timing file's folder is not there")
         ctx = load_scene(args.scene)
-        scope = None if args.pieces is None else parse_pieces(args.pieces, ctx)
+        if args.pieces is not None:
+            scope = parse_pieces(args.pieces, ctx)
         checks = build_checks(names, scope)
         pieces = None if scope is None else sorted(scope.pieces)
         on_timing = (None if args.timing is None
                      else _timing_writer(args.timing, ctx.folder, pieces))
         verdict = run_gate(checks, ctx, allow, scope=scope, on_timing=on_timing)
+        verdict = _with_gaps(verdict, ctx, scope)
     except BlindCheck as exc:  # the findings of the run come first
         if exc.verdict is not None:
-            emit_lines(exc.verdict)
+            emit_lines(exc.verdict if ctx is None else _with_gaps(exc.verdict, ctx, scope))
         return _cannot_start(exc, exit_code_for(exc))
     except ManifestError as exc:  # AnchorMissing is a ManifestError
         return _cannot_start(exc, exit_code_for(exc))
     except Exception as exc:  # noqa: BLE001 - any other error, e.g. a cut-short samples file
         return _cannot_start(exc, CANNOT_START)
     return emit(verdict)
+
+
+def _unbuilt(ctx: SceneCtx, scope: Scope | None) -> list[str]:
+    """A line for each piece a pack lists that the scene holds no geometry for. A check goes from
+    one piece it is given to the next, or knows one kind only, so none of them has to notice."""
+    dropped = frozenset() if scope is None else scope.dropped(ctx)
+    keys = [piece_key(pack.name, name) for pack in ctx.packs.values() for name in pack.pieces]
+    return [Unmeasured(f"gate: skipped (no geometry in the scene): {key}") for key in keys
+            if key not in ctx.pieces and key not in dropped]
+
+
+def _with_gaps(verdict: Verdict, ctx: SceneCtx, scope: Scope | None) -> Verdict:
+    """`verdict`, or a `partial` one that says what no check can: a piece the scene has no geometry
+    for (`_unbuilt`), and a run in which no check had anything to judge, such as a clip check on a
+    scene with no clip. Each check says rightly that it does not apply, and then nothing was
+    measured."""
+    gaps = _unbuilt(ctx, scope)
+    if not verdict.judged:
+        gaps.append(Unmeasured("gate: no check of this run had anything to judge in the scene, so "
+                               "nothing was measured"))
+    if not gaps:
+        return verdict
+    return dataclasses.replace(verdict, status="partial", coverage=[*verdict.coverage, *gaps])
 
 
 def _timing_writer(path: Path, scene: str, pieces: list[str] | None) -> Callable[[Timing], None]:

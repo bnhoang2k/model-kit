@@ -403,12 +403,14 @@ def test_a_half_black_margin_is_not_read(name):
     assert run_gate([SeamJump()], ctx, None).status == "passed"
 
 
-def test_a_layer_with_no_picture_is_skipped():
-    """bake-files reports the missing picture; seam-jump adds no finding and no coverage line."""
+def test_a_layer_with_no_picture_is_unmeasured():
+    """bake-files reports the missing picture; seam-jump adds no finding, and says that it read
+    nothing there."""
     ctx = seamed(1, "slab", step=0.3)
     layer = dataclasses.replace(ctx.bake.layers["lamp"], pixels=None)
     ctx = dataclasses.replace(ctx, bake=dataclasses.replace(ctx.bake, layers={"lamp": layer}))
-    assert CHECK.run(ctx) == [] and CHECK.coverage(ctx) == []
+    (line,) = CHECK.coverage(ctx)
+    assert CHECK.run(ctx) == [] and isinstance(line, Unmeasured) and "'lamp'" in line
 
 
 def test_a_placement_with_no_noise_record_is_skipped():

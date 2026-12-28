@@ -65,8 +65,10 @@ model-kit gate <scene>
 ```
 
 It prints `passed`, `partial` or `failed: n`. A partial run is not a pass: a check could not
-measure something or could not show that one of its rules can fail, and the lines above it say what the
-pack leaves out. Fix each failure, build
+measure something or could not show that one of its rules can fail, or the run had nothing to judge,
+and the lines above it say what is left out. `cannot start` with a file's name means that the gate
+refuses that file, for example because it lacks a part or holds a value that is not a number. The line
+gives the reason: fix the build and run it again, never edit the scene. Fix each failure, build
 again and run the gate again. An allow line (`check | item | reason`, in a file named by
 `--allow FILE`) excuses one finding and needs a reason
 a stranger would accept, never "it passes this way". A bar may keep its allow file beside its

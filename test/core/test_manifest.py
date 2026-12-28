@@ -33,6 +33,7 @@ from model_kit.core.manifest import (
     Lift,
     Material,
     Mount,
+    OnTheSpot,
     Pack,
     Part,
     Piece,
@@ -1661,6 +1662,30 @@ def test_a_lift_needs_a_why_and_a_support(tmp_path):
         load_clips_from(tmp_path, _stand_data(lifts=[{"when": [[5, 9]], "why": "a step"}]))
 
 
+def test_on_the_spot_reads_a_velocity_and_a_why(tmp_path):
+    spot = {"velocity": [0, 1.2], "why": "the game walks the body forward"}
+    assert _stand_clip(tmp_path).on_the_spot is None
+    clip = _stand_clip(tmp_path, on_the_spot=spot)
+    assert clip.on_the_spot == OnTheSpot((0, 1.2), "the game walks the body forward")
+    with fails("missing field 'why'"):
+        load_clips_from(tmp_path, _stand_data(on_the_spot={"velocity": [0, 1.2]}))
+    with fails("must be a list of 2 numbers"):
+        load_clips_from(tmp_path, _stand_data(on_the_spot={**spot, "velocity": 1.2}))
+    with fails("must not be 0"):
+        load_clips_from(tmp_path, _stand_data(on_the_spot={**spot, "velocity": [0, 0]}))
+
+
+@pytest.mark.parametrize("velocity, why, said", [
+    ((0.0, 0.0), "a why", "velocity: must not be 0"),
+    ((0.0, float("nan")), "a why", "velocity: must be two finite numbers"),
+    ((1.0, 0.0, 0.0), "a why", "velocity: must be two finite numbers"),
+    ((0.0, 1.2), "  ", "why: "),
+])
+def test_on_the_spot_built_in_code_checks_itself(velocity, why, said):
+    with pytest.raises(ManifestError, match=f"^on_the_spot: {said}"):
+        OnTheSpot(velocity, why)
+
+
 # --- fasteners and retainers ---------------------------------------------------------------
 
 
@@ -1918,6 +1943,7 @@ def test_sit_clip_without_seat_raises_when_built():
     (_STANDS | {"lifts": (Lift("foot.R", ((2, 40),), "a hop"),)}, r"lifts\[0\].when\[0\]",
      "outside the clip's frames"),
     (_STANDS | {"lifts": (Lift("foot.R", (), "a hop"),)}, r"lifts\[0\].when", "must not be empty"),
+    ({"on_the_spot": OnTheSpot((0.0, 1.0), "a walk")}, "on_the_spot", "a seat does not walk"),
 ])
 def test_a_clip_built_in_code_checks_every_rule_the_loader_does(changes, field, match):
     with pytest.raises(ManifestError, match=rf"clip 'sit_idle': {field}: .*{match}"):

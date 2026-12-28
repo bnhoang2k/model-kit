@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from model_kit.core import strict_json
 from model_kit.core.errors import ManifestError, RecordError
 
 from .records import (
@@ -172,12 +172,12 @@ def _no_repeats(pairs: list[tuple[str, Any]]) -> dict:
 
 def _read_json(path: Path, what: str) -> Any:
     try:
-        return json.loads(path.read_text(), object_pairs_hook=_no_repeats)
+        return strict_json.loads(path.read_text(), object_pairs_hook=_no_repeats)
     except _RepeatedKey as exc:
         raise ManifestError(f"{path}: (json): key {exc.args[0]!r} repeats in one object") from exc
     except (OSError, UnicodeDecodeError) as exc:
         raise ManifestError(f"{path}: cannot read the {what} file: {exc}") from exc
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:
         raise ManifestError(f"{path}: the {what} file is not valid JSON: {exc}") from exc
 
 

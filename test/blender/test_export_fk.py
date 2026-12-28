@@ -1408,7 +1408,8 @@ def _seam_scene(scene: Path, build_dir: Path, lift: float) -> None:
     (scene / "samples").mkdir()
     times = np.arange(1.0, 11.0)
     hand = np.tile([[0.2, 0.46 + lift, 0.0]], (len(times), 1, 1))
-    np.savez(scene / "samples" / "touch.npz", times=times, **{"g:hand.R": hand})
+    bones = {f"b:{b}": np.tile(np.eye(4), (len(times), 1, 1)) for b in ("body", "hand.R")}
+    np.savez(scene / "samples" / "touch.npz", times=times, **{"g:hand.R": hand}, **bones)
 
 
 def test_a_packbuilder_piece_exports_loads_and_is_touched(tmp_path):

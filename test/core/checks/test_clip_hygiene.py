@@ -1,7 +1,9 @@
-"""Check clip-hygiene: five rules on a clip's samples.
+"""Check clip-hygiene: six rules on a clip's samples.
 
 - floor: no body vertex under y 0, less `FLOOR_OF_EFFECTOR` times the effector radius;
 - slide: a standing clip's planted support does not move across the floor between samples;
+- drift: a support that stays planted gets no further than `DRIFT_OF_EFFECTOR` times half its own
+  footprint's breadth, however slowly it goes;
 - stand: a standing clip's supports stay down (`SKIN_OF_EFFECTOR` times the support's radius)
   outside the windows where the clip lifts them;
 - pop: a loop's last sample matches its start sample;
@@ -19,6 +21,7 @@ import dataclasses
 import json
 import re
 import tempfile
+import tracemalloc
 from functools import cache
 from pathlib import Path
 
@@ -35,6 +38,7 @@ from model_kit.core.manifest import (
     ClipHold,
     FloorGear,
     Lift,
+    OnTheSpot,
     Pack,
     Prop,
     Ref,
@@ -45,11 +49,12 @@ from model_kit.core.manifest import (
 from model_kit.core.manifest.records import window_problem
 from model_kit.core.metagate import Unmeasured, run_gate
 from model_kit.core.rig import RigData
-from model_kit.core.scene import ClipSamples, SceneCtx, due, rig_spec
-from model_kit.core.supports import support_radius
+from model_kit.core.scene import ClipSamples, RigRest, SceneCtx, due, rig_spec
+from model_kit.core.supports import footprint_radius, support_radius
 from model_kit.core.tolerances import (
     CALIBRATION_FAIL,
     CALIBRATION_PASS,
+    DRIFT_OF_EFFECTOR,
     FLOOR_OF_EFFECTOR,
     POP_OF_EFFECTOR,
     SKIN_OF_EFFECTOR,
@@ -147,6 +152,13 @@ FOOT = np.array([[0.0, 0.0, 0.0], [0.05, 0.0, 0.0], [0.0, 0.05, 0.0], [0.05, 0.0
 HAND = np.array([[0.0, 0.4, 0.0], [0.05, 0.4, 0.0]]) + (0.3, 0.0, 0.0)
 
 
+def foot_rest(half: float) -> RigRest:
+    """The doll at rest: a sole 2 `half` broad and longer than that, bound to `foot.R`."""
+    sole = np.array([[0.0, 0.0, 0.0], [4 * half, 0.0, 0.0], [0.0, 0.0, 2 * half]]) + FOOT_AT
+    return RigRest(shells={"foot": sole[None].astype(np.float32)}, faces={"foot": np.array([[0, 1, 2]])},
+                   labels={"foot": np.zeros(3, dtype=int)}, vertex_groups={"foot": ("foot.R",)})
+
+
 def rod_pose(s):
     """The rod's pose: unit scale, moving a little with the sample."""
     return rest(0.5, 0.2 + 0.01 * s, 0.0)
@@ -190,7 +202,7 @@ def make_ctx(*, loop=False, loop_from=None, seat=False, rod=True, shells=True, g
     pack = kit_pack(foot_radius)
     return SceneCtx(style=STYLE, packs={"kit": pack}, clips={"walk": clip}, pieces={},
                     samples={"walk": clip_samples} if samples else {},
-                    rigs={"kit:Doll": RIG} if rig else {},
+                    rigs={"kit:Doll": RIG} if rig else {}, rests={"kit:Doll": foot_rest(foot_radius)},
                     rig_of_clip={"walk": "kit:Doll"} if rig else {})
 
 
@@ -248,7 +260,8 @@ def test_a_clean_clip_passes_and_every_rules_plant_is_caught():
     ctx = make_ctx(loop=True)
     assert findings(ctx) == []
     assert plants_caught(ClipHygiene(), ctx) == [
-        "walk floor", "walk pop", "walk prop rod", "walk slide foot.R", "walk stand foot.R"]
+        "walk drift foot.R", "walk floor", "walk pop", "walk prop rod", "walk slide foot.R",
+        "walk stand foot.R"]
     verdict = run_gate([ClipHygiene()], ctx, None)
     assert verdict.status == "passed" and verdict.coverage == []
 
@@ -441,8 +454,9 @@ def test_a_foot_that_never_plants_is_a_plain_not_applicable_line():
     foot[:, :, 1] += 1.0
     ctx = edit(ctx, groups={**ctx.samples["walk"].groups, "foot.R": foot})
     assert items(ctx) == []
-    (line,) = [x for x in ClipHygiene().coverage(ctx) if "slide" in x]
-    assert "not applicable" in line and "planted" in line and not isinstance(line, Unmeasured)
+    for rule in ("slide", "drift"):
+        (line,) = [x for x in ClipHygiene().coverage(ctx) if f"walk {rule} foot.R" in x]
+        assert "not applicable" in line and "planted" in line and not isinstance(line, Unmeasured)
 
 
 def test_the_slide_plant_moves_one_planted_sample_by_the_failing_multiple():
@@ -861,8 +875,9 @@ def test_a_loop_clip_needs_shells_for_pop_but_a_plain_clip_does_not():
 
 def test_a_support_with_no_sampled_points_is_unmeasured():
     ctx = make_ctx(groups=False)
-    slide, stand = unmeasured(ctx)
+    slide, drift, stand = unmeasured(ctx)
     assert "walk slide foot.R" in slide and "no points" in slide
+    assert "walk drift foot.R" in drift and "no points" in drift
     assert "walk stand foot.R" in stand and "no points" in stand
 
 
@@ -933,13 +948,15 @@ def test_a_scoped_run_measures_only_the_named_items():
 # Floor, slide and pop are judged only as they will be seen: a finding whose measured size (the
 # depth under y 0, the travel of the planted foot, the jump of the loop) is smaller than one
 # arcminute at the rig piece's nearest viewing distance is dropped and counted. The limits do not
-# move. SEEN is such a length in the test pack's units: more than the floor, slide and pop limits.
+# move. SEEN is such a length in the test pack's units: more than the floor, slide, drift and pop limits.
 
 SEEN = 0.05
 
 FAULTS = {
     "floor": (lambda size: sink(make_ctx(), -size), "walk floor"),
     "slide": (lambda size: slide_foot(make_ctx(), size, s=5), "walk slide foot.R"),
+    "drift": (lambda size: sole_moved(lambda p, s: p + [size * s / (N - 1), 0, 0]),
+              "walk drift foot.R"),
     "pop": (lambda size: pop_last(make_ctx(loop=True), size), "walk pop"),
 }
 
@@ -1227,3 +1244,199 @@ def test_a_carried_seat_is_used_while_the_clip_sits_on_it():
     assert items(shown) == []
     assert "walk prop stool" in plants_caught(ClipHygiene(), shown)
     assert items(on_a_stool(((2.0, 4.0),), seat_when=((2.0, 4.0),))) == []
+
+
+# --- a planted foot that slides slowly --------------------------------------------------------------
+
+DRIFT = DRIFT_OF_EFFECTOR * RADIUS
+
+
+def skate(speed, step, *, frames=24, move=lambda p, t: p, spot=None):
+    """The scene with a sole that stays on the floor for `frames` frames, sampled every `step`
+    frames, and is carried `speed` a frame along x; `move(points, t)` turns or tips it first."""
+    times = np.arange(1.0, 1.0 + frames + step / 2, step)
+    ctx = make_ctx(rod=False)
+    clip = dataclasses.replace(ctx.clips["walk"], frames=(1, 1 + frames), on_the_spot=spot,
+                               lifts=(Lift("foot.R", ((1.0, 1.0 + frames),), "a test lift"),))
+    foot = np.array([move(SOLE.copy(), t - 1) + [speed * (t - 1), 0, 0] for t in times])
+    torso = np.tile(TORSO.astype(np.float32), (len(times), 1, 1))
+    hand = np.tile(HAND, (len(times), 1, 1))
+    return dataclasses.replace(
+        edit(ctx, times=times, groups={"foot.R": foot, "hand.R": hand}, shells={"torso": torso}),
+        clips={"walk": clip})
+
+
+@pytest.mark.parametrize("step", [0.25, 0.5, 1.0, 2.0])
+def test_a_slow_skate_is_found_however_finely_the_clip_is_sampled(step):
+    """Two drift limits in 24 frames: each step is under the slide limit."""
+    (found,) = findings(skate(2 * DRIFT / 24, step))
+    assert (found.item, found.rule) == ("walk drift foot.R", clip_hygiene.DRIFT)
+    assert f"drifted {2 * DRIFT:.4f} between frames 1 and 25" in found.detail
+    assert items(skate(0.5 * DRIFT / 24, step)) == []
+
+
+@pytest.mark.parametrize("step", [0.5, 1.0, 2.0])
+@pytest.mark.parametrize("move", [
+    pytest.param(lambda p, t: p, id="stands"),
+    pytest.param(lambda p, t: tipped(p, 1e-4, toe=int(t) % 4 < 2), id="rocks"),
+    pytest.param(lambda p, t: tipped(p, abs(t - 12) / 6 * FLOOR, toe=t < 12), id="rolls"),
+    pytest.param(lambda p, t: turned_about(p, SOLE[1], 0.05 * t), id="pivots on a corner"),
+    pytest.param(lambda p, t: turned_about(p, SOLE.mean(axis=0), 0.05 * t), id="spins"),
+])
+def test_a_foot_that_stands_rocks_rolls_or_pivots_does_not_drift(move, step):
+    ctx = skate(0.0, step, move=move)
+    assert items(ctx) == []
+    assert "walk drift foot.R" in plants_caught(ClipHygiene(), ctx)
+
+
+def test_a_foot_that_skates_while_it_rolls_is_found():
+    """No point of the sole is on the floor from the first sample to the last."""
+    ctx = skate(2 * DRIFT / 24, 1.0, move=lambda p, t: tipped(p, abs(t - 12) / 6 * FLOOR, toe=t < 12))
+    assert items(ctx) == ["walk drift foot.R"]
+
+
+def test_a_foot_that_slides_there_and_back_is_judged_by_how_far_it_got():
+    """It ends where it began."""
+    ctx = skate(0.0, 1.0, move=lambda p, t: p + [1.5 * DRIFT * (1 - abs(t - 12) / 12), 0, 0])
+    (found,) = findings(ctx)
+    assert found.item == "walk drift foot.R" and f"drifted {1.5 * DRIFT:.4f}" in found.detail
+
+
+def test_a_lift_starts_a_new_plant():
+    """Two plants, each under the limit and together over it, with the foot off the floor between."""
+    def move(p, t):
+        return p + [0, 1.0 if t == 12 else 0.0, 0]
+    assert items(skate(1.4 * DRIFT / 24, 1.0, move=move)) == []
+    assert items(skate(1.4 * DRIFT / 24, 1.0)) == ["walk drift foot.R"]
+
+
+def test_one_jump_is_the_slide_rules_alone():
+    ctx = skate(0.0, 1.0, move=lambda p, t: p + [1.5 * SLIDE * (t >= 12), 0, 0])
+    assert items(ctx) == ["walk slide foot.R"]
+
+
+def test_a_clip_that_walks_on_the_spot_is_judged_where_the_game_shows_the_foot():
+    """The game moves the body 1.2 units a second along x, so a planted foot goes back by 0.05 a
+    frame at 24 fps. With no `on_the_spot` it slides; with a wrong speed it drifts."""
+    back = -0.05
+    assert "walk slide foot.R" in items(skate(back, 1.0))
+    right = skate(back, 1.0, spot=OnTheSpot((1.2, 0.0), "the game walks the body forward"))
+    assert items(right) == []
+    assert {"walk slide foot.R", "walk drift foot.R"} <= set(plants_caught(ClipHygiene(), right))
+    assert run_gate([ClipHygiene()], right, None).status == "passed"
+    wrong = skate(back, 1.0, spot=OnTheSpot((1.3, 0.0), "the game walks the body forward"))
+    assert items(wrong) == ["walk drift foot.R"]
+
+
+def test_the_drift_limit_is_the_foots_own_breadth_and_no_leg_chains_reach():
+    """The adult test body's leg chain has a radius 3 times half its foot's breadth."""
+    ctx = humanoid_scene()
+    spec, rest = rig_spec(ctx, "stand"), ctx.rests["humanoid:Person"]
+    half = footprint_radius(spec, rest, "foot.L")
+    assert support_radius(spec, rest, "foot.L") > 3 * half
+    assert 0.014 < DRIFT_OF_EFFECTOR * half < 0.018  # about 1.5 cm on a foot 86 mm broad
+
+    pack = ctx.packs["humanoid"]  # with no `view`: from where this body is seen 2 cm is too small
+    near = dataclasses.replace(pack, pieces={
+        **pack.pieces, "Person": dataclasses.replace(pack.pieces["Person"], view=None)})
+
+    def slid(far):
+        old = ctx.samples["stand"]
+        foot = np.array(old.groups["foot.L"], dtype=float)
+        foot[:, :, 0] += np.linspace(0.0, far, len(foot))[:, None]
+        clip = dataclasses.replace(ctx.clips["stand"], loop=False)
+        return dataclasses.replace(
+            ctx, clips={"stand": clip}, packs={**ctx.packs, "humanoid": near},
+            samples={"stand": dataclasses.replace(old, groups={**old.groups, "foot.L": foot})})
+
+    assert items(slid(0.010)) == []
+    assert items(slid(0.020)) == ["stand drift foot.L"]
+
+
+def test_a_support_with_no_rest_points_leaves_the_drift_unmeasured():
+    bare = dataclasses.replace(skate(2 * DRIFT / 24, 1.0), rests={})
+    assert items(bare) == []
+    (line,) = [x for x in ClipHygiene().coverage(bare) if "drift" in x]
+    assert isinstance(line, Unmeasured) and "no rest file" in line
+
+
+def with_leg(ctx, times_the_foot):
+    """The scene with a leg chain whose radius is this many times half the foot's breadth."""
+    return dataclasses.replace(ctx, packs={"kit": kit_pack(times_the_foot * RADIUS)})
+
+
+def test_a_jump_past_the_drift_limit_that_a_long_leg_lets_the_slide_rule_pass_is_found():
+    ctx = with_leg(skate(0.0, 1.0, move=lambda p, t: p + [1.5 * DRIFT * (t >= 12), 0, 0]), 3)
+    assert items(ctx) == ["walk drift foot.R"]
+
+
+def stride(t, fps, lift):
+    """How far along (0 to 1) and how high a foot is that stands 0.3 s, swings 0.4 s and stands."""
+    u = np.clip((t / fps - 0.3) / 0.4, 0.0, 1.0)
+    return u * u * (3 - 2 * u), lift * np.sin(np.pi * u)
+
+
+@pytest.mark.parametrize("fps", [24, 30, 60, 120])
+@pytest.mark.parametrize("leg, length, lift", [(1, 1.2, 0.05), (3, 0.8, 0.07), (3, 0.8, 0.03),
+                                               (3, 0.15, 0.005)])
+def test_a_low_step_that_slows_to_the_floor_does_not_drift(fps, leg, length, lift):
+    def move(p, t):
+        along, up = stride(t, fps, lift)
+        return p + [length * along, up, 0]
+    ctx = with_leg(skate(0.0, 1.0, frames=fps, move=move), leg)
+    assert [i for i in items(ctx) if "drift" in i] == []
+
+
+@pytest.mark.parametrize("loop", [True, False])
+def test_a_slide_that_runs_on_over_the_loops_join_is_one_slide(loop):
+    """The foot is planted at both ends of the clip and slides 0.9 of the limit at each. As the clip
+    repeats that is one plant."""
+    far = 0.9 * DRIFT
+
+    def move(p, t):  # down to frame 9, in the air, down again from frame 17
+        if t <= 8:
+            return p + [far * t / 8, 0, 0]
+        return p + [0, 1.0, 0] if t < 16 else p + [far * (t - 24) / 8, 0, 0]
+    ctx = skate(0.0, 1.0, move=move)
+    ctx = dataclasses.replace(ctx, clips={"walk": dataclasses.replace(ctx.clips["walk"], loop=loop)})
+    found = findings(ctx)
+    assert [f.item for f in found] == (["walk drift foot.R"] if loop else [])
+    if loop:
+        assert f"drifted {2 * far:.4f} between frames 17 and 9 of the next loop" in found[0].detail
+    assert "walk drift foot.R" in plants_caught(ClipHygiene(), ctx) or loop
+
+
+def test_two_steps_each_just_under_the_slide_limit_are_found():
+    ctx = skate(0.95 * SLIDE, 1.0, frames=2)
+    assert items(ctx) == ["walk drift foot.R"]
+    assert "walk drift foot.R" in plants_caught(ClipHygiene(), skate(0.0, 1.0, frames=2))
+    (line,) = [x for x in ClipHygiene().coverage(skate(0.0, 1.0, frames=1)) if "drift" in x]
+    assert "the slide rule reads all of its travel" in line
+
+
+def test_a_still_foot_of_many_samples_needs_little_memory():
+    """The furthest two places are found with no table of every sample against every other."""
+    path = np.zeros((20_000, 2))
+    path[10_000:] = (1.0, 0.0)
+    tracemalloc.start()
+    assert clip_hygiene._furthest(path) == (1.0, 9_999, 10_000)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 50e6  # the table alone would take 800 MB
+
+
+def test_the_velocity_is_read_at_the_clips_own_frame_rate_and_said():
+    """1.5 units a second at 30 fps is the 0.05 a frame that 1.2 is at 24."""
+    spot = OnTheSpot((1.5, 0.0), "the game walks the body forward")
+    ctx = skate(-0.05, 1.0, spot=spot)
+    at30 = dataclasses.replace(ctx, clips={"walk": dataclasses.replace(ctx.clips["walk"], fps=30.0)})
+    assert items(at30) == [] and items(ctx) != []
+    (line,) = [x for x in ClipHygiene().coverage(at30) if "on_the_spot" in x]
+    assert "(1.5, 0) units a second" in line and "the game walks the body forward" in line
+    assert not isinstance(line, Unmeasured)
+
+
+def test_the_drift_plant_is_caught_on_two_bodies():
+    for ctx in (humanoid_scene(), quadruped_scene()):
+        named = {i.split()[1] for i in plants_caught(ClipHygiene(), ctx)}
+        assert "drift" in named

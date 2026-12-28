@@ -434,6 +434,21 @@ def test_not_applicable_unit_prints_one_coverage_line():
     assert verdict.status == "passed"
     assert verdict.coverage == ["units: not applicable (no contact): a"]
     assert len(check.measured) == 1  # no plant ran
+    assert not verdict.judged
+
+
+def test_a_verdict_says_whether_any_check_had_something_to_judge():
+    skipped = PlantUnit("a", (), not_applicable="no contact")
+    tried = PlantUnit("b", (_plant("first", "b", True),))
+    assert run_gate([Units([skipped, tried])], {"a": False}, None).judged
+    assert run_gate([Units([skipped])], {"a": True}, None).judged  # a finding, and no plant
+    assert not run_gate([Units([])], {"a": False}, None).judged
+
+
+def test_an_allowed_finding_counts_as_something_judged(tmp_path):
+    check = Units([PlantUnit("a", (_plant("first", "a", True),))])
+    verdict = run_gate([check], {"a": True}, _allowing(tmp_path, "a"))
+    assert verdict.allowed and verdict.judged
 
 
 def test_each_check_is_timed_in_three_phases():

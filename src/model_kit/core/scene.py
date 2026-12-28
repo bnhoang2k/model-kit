@@ -34,11 +34,13 @@ and their `times` are clip frame numbers, the same unit as a hold's `when` windo
     bake/                          a light bake (`model-kit bake` writes it; see `core.bake_data`);
                                    optional, read into `SceneCtx.bake`
 
-Load checks what the checks would otherwise meet late: each geometry key is a part name (not a
-Blender object name) and the piece's hold and seat surface parts all have geometry; sample
-times are finite and strictly increasing; shell faces and labels are in range; and each rig file
-is the rig of the rigged piece its path names (the folder is the loaded pack, the stem the
-piece), with the same bones and parents as that piece's rig. Two packs may each have a rigged
+Load checks what the checks would otherwise meet late, or would pass unseen: each geometry key is a
+part name (not a Blender object name), and every part the pack lists for the piece has at least one
+triangle; every number is a finite number (each comparison with NaN is false, so a check that read
+one would find no fault); sample times are strictly increasing, and a clip that a rig poses carries
+every bone and contact group of the rig and every prop of the clip; shell faces and labels are in
+range; and each rig file is the rig of the rigged piece its path names (the folder is the loaded
+pack, the stem the piece), with the same bones and parents as that piece's rig. Two packs may each have a rigged
 piece of one name. A skeleton file must belong to a piece the pack has, and that piece must be
 a branching one.
 """
@@ -55,6 +57,7 @@ from pathlib import Path
 
 import numpy as np
 
+from model_kit.core import strict_json
 from model_kit.core.bake_data import BakeData, load_bake
 from model_kit.core.errors import ManifestError
 from model_kit.core.geom import seams_joined
@@ -567,11 +570,20 @@ def _write_data(ctx: SceneCtx, dir: Path) -> None:
             raise ManifestError(f"rules[{name!r}]: cannot copy {rules.path}: {exc}") from exc
 
 
+def _check_finite(where: str, what: str, values: np.ndarray, row: str) -> None:
+    """Every value is a finite number; the message names the first `row` that holds another."""
+    if not np.isfinite(values).all():
+        first = int(np.argwhere(~np.isfinite(values))[0, 0])
+        raise ManifestError(f"{where}: {what} holds a value that is not a finite number, the first "
+                            f"in {row} {first}")
+
+
 def _tris(where: str, part: str, tris) -> np.ndarray:
     tris = np.asarray(tris, dtype=float)
     if tris.ndim != 3 or tris.shape[1:] != (3, 3):
         raise ManifestError(f"{where}: part {part!r} must be (N, 3, 3) triangles, "
                             f"got {tris.shape}")
+    _check_finite(where, f"part {part!r}", tris, "triangle")
     return tris
 
 
@@ -588,8 +600,9 @@ def shell_arrays(shells, faces, labels, weights=None, weight_groups=None
 
 
 def _check_shells(where: str, arrays: dict[str, np.ndarray], n: int) -> None:
-    """Each part with a shell key has all three, `v` over `n` samples, faces inside `v`'s vertex
-    count and one label per vertex. (Whether a label names a group needs the rig.)"""
+    """Each part with a shell key has all three, `v` over `n` samples, at least one face, faces
+    inside `v`'s vertex count and one label per vertex. (Whether a label names a group needs the
+    rig.)"""
     parts = sorted({k[2:] for k in arrays if k[:2] in ("v:", "f:", "l:")})
     for part in parts:
         missing = [f"{p}:{part}" for p in "vfl" if f"{p}:{part}" not in arrays]
@@ -599,13 +612,17 @@ def _check_shells(where: str, arrays: dict[str, np.ndarray], n: int) -> None:
         v, f, lab = arrays[f"v:{part}"], arrays[f"f:{part}"], arrays[f"l:{part}"]
         if v.ndim != 3 or v.shape[0] != n or v.shape[2] != 3:
             raise ManifestError(f"{where}: v:{part} must have shape ({n}, V, 3), got {v.shape}")
+        _check_finite(where, f"v:{part}", v, "sample")
         if f.ndim != 2 or f.shape[1] != 3 or not np.issubdtype(f.dtype, np.integer):
             raise ManifestError(f"{where}: f:{part} must be (T, 3) integers, got {f.shape} "
                                 f"of {f.dtype}")
+        if not len(f):
+            raise ManifestError(f"{where}: f:{part} holds no triangle, so nothing would measure "
+                                "that part of the body")
         if lab.ndim != 1 or lab.shape[0] != v.shape[1] or not np.issubdtype(lab.dtype, np.integer):
             raise ManifestError(f"{where}: l:{part} must be ({v.shape[1]},) integers, one per "
                                 f"vertex of v:{part}, got {lab.shape} of {lab.dtype}")
-        if f.size and (f.min() < 0 or f.max() >= v.shape[1]):
+        if f.min() < 0 or f.max() >= v.shape[1]:
             raise ManifestError(f"{where}: f:{part} names vertices outside 0..{v.shape[1] - 1} "
                                 f"(its range is {f.min()}..{f.max()})")
 
@@ -640,7 +657,29 @@ def _check_samples(where: str, arrays: dict[str, np.ndarray]) -> None:
             raise ManifestError(f"{where}: unknown sample key {key!r}")
         if not ok:
             raise ManifestError(f"{where}: {key} must have shape {want}, got {arr.shape}")
+        if not arr.size:
+            raise ManifestError(f"{where}: {key} holds no point, so nothing would measure it")
+        _check_finite(where, key, arr, "sample")
     _check_shells(where, arrays, n)
+
+
+def _check_tracks(samples: dict[str, ClipSamples], rig_of_clip: dict[str, str],
+                  packs: dict[str, Pack], clips: dict[str, Clip], dir: Path) -> None:
+    """A clip posed by a rig carries every bone and contact group of the rig and every prop of the
+    clip, as the exporter writes them. A check reads what a file holds, so one left out would be
+    measured by nothing."""
+    for name, s in samples.items():
+        if name not in rig_of_clip:
+            continue
+        pack_name, _, piece = rig_of_clip[name].partition(":")
+        spec = packs[pack_name].pieces[piece].rig
+        for prefix, have, want in (("b", s.bones, [b.name for b in spec.bones]),
+                                   ("g", s.groups, spec.contact_groups),
+                                   ("p", s.props, clips[name].props)):
+            if lost := [f"{prefix}:{k}" for k in want if k not in have]:
+                raise ManifestError(f"{dir / 'samples' / f'{name}.npz'}: the samples lack {lost}, "
+                                    f"which rig {rig_of_clip[name]!r} or the clip names; sample "
+                                    "the clip again")
 
 
 def _check_body(samples: dict[str, ClipSamples], rig_of_clip: dict[str, str],
@@ -690,7 +729,7 @@ def _check_rest_parts(path: Path, packs: dict[str, Pack], key: str, rest: RigRes
 
 def _rig_json(path: Path) -> dict:
     try:
-        raw = json.loads(path.read_text())
+        raw = strict_json.loads(path.read_text())
     except (OSError, ValueError) as exc:
         raise ManifestError(f"{path}: cannot read the rig file: {exc!r}") from exc
     if not isinstance(raw, dict):
@@ -789,15 +828,26 @@ def _read_rig(path: Path) -> tuple[RigData, list[str]]:
     return _rig_from(path, _rig_json(path))
 
 
+def _rig_array(path: Path, what: str, raw, shape: tuple[int, ...]) -> np.ndarray:
+    """A matrix or a point of a rig file. NumPy reads `null` as NaN and `true` as 1, so only
+    numbers are taken."""
+    values = np.asarray(raw, dtype=object)
+    if values.shape != shape or not all(type(v) in (int, float) for v in values.flat):
+        raise ManifestError(f"{path}: {what} must hold {' x '.join(map(str, shape))} numbers, "
+                            f"got {raw!r}")
+    return values.astype(float)
+
+
 def _rig_from(path: Path, raw: dict) -> tuple[RigData, list[str]]:
     """The rig and the clips it poses, from the JSON `raw` of the rig file at `path`."""
     try:
         rig = RigData(
             order=tuple(raw["order"]),
             parent=dict(raw["parent"]),
-            rest={b: np.asarray(m, dtype=float) for b, m in raw["rest"].items()},
-            world=np.asarray(raw["world"], dtype=float),
-            effector_mid={b: np.asarray(v, dtype=float) for b, v in raw["effector_mid"].items()},
+            rest={b: _rig_array(path, f"rest[{b!r}]", m, (4, 4)) for b, m in raw["rest"].items()},
+            world=_rig_array(path, "world", raw["world"], (4, 4)),
+            effector_mid={b: _rig_array(path, f"effector_mid[{b!r}]", v, (3,))
+                          for b, v in raw["effector_mid"].items()},
         )
         clips = list(raw["clips"])
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -806,19 +856,20 @@ def _rig_from(path: Path, raw: dict) -> tuple[RigData, list[str]]:
 
 
 def _check_parts(path: Path, piece: Piece, geom: PieceGeom) -> None:
-    """Each geometry key is a part name, and every hold and seat surface part has geometry."""
+    """Each geometry key is a part name, and every part the pack lists has a triangle: a check
+    measures the parts the file holds, so one left out would be measured by nothing. (A hold's or a
+    seat's surface names parts of the piece.)"""
     for part in geom.parts:
         if not _PART.fullmatch(part):
             raise ManifestError(f"{path}: {part!r} is not a part name (letters, digits, '_' or "
                                 "'-'); an exporter must key parts by the pack's part names, "
                                 "not by Blender object names")
-    for kind, items in (("hold", piece.holds), ("seat", piece.seats)):
-        for item in items:
-            missing = [p for p in item.surface if p not in geom.parts]
-            if missing:
-                raise ManifestError(f"{path}: {kind} {item.id!r} names surface parts "
-                                    f"{missing} that have no geometry; the file holds "
-                                    f"{sorted(geom.parts)}")
+    if missing := [p.name for p in piece.parts if p.name not in geom.parts]:
+        raise ManifestError(f"{path}: the pack lists parts {missing} that have no geometry here; "
+                            f"the file holds {sorted(geom.parts)}. Build the piece again")
+    if empty := [name for name, tris in geom.parts.items() if not len(tris)]:
+        raise ManifestError(f"{path}: parts {empty} hold no triangle, so nothing would measure "
+                            "them")
 
 
 def _seams_joined(parts: dict[str, np.ndarray], piece: Piece) -> dict[str, np.ndarray]:
@@ -826,8 +877,8 @@ def _seams_joined(parts: dict[str, np.ndarray], piece: Piece) -> dict[str, np.nd
     (`geom.seams_joined`), so every check gets the same answer to "is this part closed?". A part
     that is an open surface by shape (a leaf sheet, a cable) is left as it is."""
     points = [t.reshape(-1, 3) for t in parts.values() if len(t)]
-    if not points or not all(np.isfinite(p).all() for p in points):
-        return parts  # no size, or a corner that is no place: the checks report it
+    if not points:
+        return parts  # no size
     size = float(np.linalg.norm(np.max([p.max(axis=0) for p in points], axis=0)
                                 - np.min([p.min(axis=0) for p in points], axis=0)))
     open_shapes = {p.name for p in piece.parts if p.open_surface}
@@ -972,6 +1023,7 @@ def load_scene(dir: Path, *, bake: bool = True) -> SceneCtx:
         if piece_key(path.parent.name, path.name.removesuffix(REST_SUFFIX)) not in rigs:
             raise ManifestError(f"{path}: rest shells with no rig file "
                                 f"{path.name.removesuffix(REST_SUFFIX)}.json beside them")
+    _check_tracks(samples, rig_of_clip, packs, clips, dir)
     _check_body(samples, rig_of_clip, rests, dir)
     check_clip_rigs(packs, clips, rig_of_clip)
     if (dir / "layouts").is_dir():
@@ -1070,7 +1122,7 @@ def _read_nodes(path: Path, packs: dict[str, Pack]) -> list[GlbNode]:
         raise ManifestError(f"{path}: a node table for pack {path.stem!r}, which is not loaded "
                             f"(loaded: {sorted(packs)})")
     try:
-        raw = json.loads(path.read_text())
+        raw = strict_json.loads(path.read_text())
     except (OSError, ValueError) as exc:
         raise ManifestError(f"{path}: cannot read the node table: {exc}") from exc
     if not isinstance(raw, dict) or set(raw) != {"nodes"}:
@@ -1083,7 +1135,7 @@ def _read_materials(path: Path, packs: dict[str, Pack]) -> dict[str, tuple[GlbMa
         raise ManifestError(f"{path}: a materials table for pack {path.stem!r}, which is not "
                             f"loaded (loaded: {sorted(packs)})")
     try:
-        raw = json.loads(path.read_text())
+        raw = strict_json.loads(path.read_text())
     except (OSError, ValueError) as exc:
         raise ManifestError(f"{path}: cannot read the materials table: {exc}") from exc
     return materials_from_json(path, raw)

@@ -901,7 +901,7 @@ class SeamJump:
         if ctx.bake is None:
             return []
         rows = _not_judged(ctx.bake)
-        return _hidden_lines(ctx.bake) + [Unmeasured(
+        return _unread_pictures(ctx.bake) + _hidden_lines(ctx.bake) + [Unmeasured(
             f"{NAME}: {unread} of {need} seam edges of {part} with a bend under 1 cannot be read: "
             "a side's island holds no bilinear read inside it at both depths (the unwrap is too "
             "thin there), so the light across them is not judged")
@@ -917,6 +917,24 @@ class SeamJump:
                 "anything from 0 to its near read there, and the step is past its line for some "
                 "of that range")
                 for part, layer, unsure, of in _unsure(ctx.bake)]
+
+
+def _unread_pictures(bake: BakeData) -> list[str]:
+    """An `Unmeasured` line for each layer whose picture shows this check nothing: no file, another
+    size than the record's, or pixels that are not finite numbers, on which no step is over its
+    line."""
+    lines = []
+    for name, one in sorted(bake.layers.items()):
+        if one.pixels is None:
+            why = "its picture is not in the bake folder"
+        elif one.pixels.shape[:2] != (bake.size, bake.size):
+            why = "its picture is not of the size the record gives"
+        elif bad := int((~np.isfinite(one.pixels).all(axis=2)).sum()):
+            why = f"{bad} pixels of its picture are not finite numbers"
+        else:
+            continue
+        lines.append(Unmeasured(f"{NAME}: layer {name!r}: its seams are not all judged: {why}"))
+    return lines
 
 
 def _hidden_lines(bake: BakeData) -> list[str]:

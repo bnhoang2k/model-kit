@@ -106,6 +106,7 @@ DESCRIBED = {
     "Joint": (RIG, ("joints",)), "Chain": (RIG, ("chains",)), "Avoid": (RIG, ("avoid",)),
     "Clip": (CLIP, None), "ClipHold": (CLIP, ("holds",)), "Dangle": (CLIP, ("holds",)),
     "Cross": (CLIP, ("holds",)), "Target": (CLIP, ("targets",)), "Lift": (CLIP, ("lifts",)),
+    "OnTheSpot": (CLIP, ("on_the_spot",)),
     "Placement": (CLIP, ("floor_gear",)), "Prop": (CLIP, ("floor_gear",)),
     "Layout": (LAYOUT, None), "Stand": (LAYOUT, ("stands",)), "LayoutPlacement": (PLACED, None),
 }

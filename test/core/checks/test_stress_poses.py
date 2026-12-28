@@ -306,10 +306,14 @@ def test_rig_with_no_bending_joints_is_not_applicable():
     assert run_gate([check], rigid, None).status == "passed"
 
 
-def test_a_scene_with_no_rig_has_nothing_to_say():
+def test_a_rigged_piece_with_no_rig_file_is_unmeasured():
     ctx = dataclasses.replace(scene("humanoid"), rigs={})
     check = StressPoses()
-    assert check.coverage(ctx) == [] and check.plants(ctx) == [] and check.run(ctx) == []
+    key, _ = rig_of(scene("humanoid"))
+    assert check.coverage(ctx) == [f"{check.name}: skipped (no rig file): {key}"]
+    assert isinstance(check.coverage(ctx)[0], Unmeasured)
+    assert check.plants(ctx) == [] and check.run(ctx) == []
+    assert run_gate([check], ctx, None).status == "partial"
 
 
 def test_coverage_says_how_many_poses_were_taken():

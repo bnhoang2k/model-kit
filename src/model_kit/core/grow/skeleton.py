@@ -16,6 +16,7 @@ from typing import Any
 
 import numpy as np
 
+from model_kit.core import strict_json
 from model_kit.core.errors import ManifestError
 from model_kit.core.grow.shape import LEAF_FRAME_EPS, SEGMENT_EPS
 
@@ -290,7 +291,10 @@ def load_skeleton(path: Path) -> Skeleton:
         kw |= {name: float(z[name]) for name in _SCALARS}
         kw |= {name: tuple(str(v) for v in z[name]) for name in _NAMES}
         kw["lite"] = bool(z["lite"])
-        kw["info"] = json.loads(str(z["info"]))
+        try:
+            kw["info"] = strict_json.loads(str(z["info"]))
+        except ValueError as exc:
+            raise ManifestError(f"{path}: info: {exc}") from exc
     sk = Skeleton(**kw)
     check_skeleton(sk, str(path))
     return sk

@@ -391,10 +391,14 @@ def test_an_arm_with_an_inner_wall_reads_as_the_same_arm_without():
 
 
 
-def test_a_scene_with_no_rig_has_nothing_to_say():
+def test_a_rigged_piece_with_no_rig_file_is_unmeasured():
     ctx = dataclasses.replace(scene("humanoid"), rigs={})
     check = BendQuality()
-    assert check.coverage(ctx) == [] and check.plants(ctx) == [] and check.run(ctx) == []
+    key, _ = rig_of(scene("humanoid"))
+    assert check.coverage(ctx) == [f"{check.name}: skipped (no rig file): {key}"]
+    assert isinstance(check.coverage(ctx)[0], Unmeasured)
+    assert check.plants(ctx) == [] and check.run(ctx) == []
+    assert run_gate([check], ctx, None).status == "partial"
 
 
 # --- the check's face ------------------------------------------------------------------------

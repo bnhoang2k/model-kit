@@ -32,6 +32,9 @@ behind that are all allowed, no fault was planted and nothing fails the run. The
 skipped unit's dummy. With no dummy it prints an `Unmeasured` line, so the run is `partial` and never
 reads as proven. One tried unit is enough: a check proven on another item gets no line.
 
+`Verdict.judged` says whether any check had a finding or a unit to try. The verdict of a run with
+neither says only that no check applies: `gate` calls such a run `partial`, because it measured nothing.
+
 A scoped run (`run_gate(..., scope=...)`, see `core.scope`) measures only the named pieces in
 the checks marked `scope = "piece"` (`scope_of`): they judge each piece alone. Every other check
 reads the whole scene and runs on it. The first coverage line is an `Unmeasured`, so a scoped run
@@ -256,6 +259,7 @@ class Verdict:
     coverage: list[str]
     allowed: list[str] = field(default_factory=list)
     timings: list[Timing] = field(default_factory=list)
+    judged: bool = True  # whether any check had a finding or a unit to try
 
     def __post_init__(self) -> None:
         if self.status == "passed" and self.failed:
@@ -316,6 +320,7 @@ def _run_gate(checks: list[Check], ctx: Any, allow: Allowlist | None,
     standing = {(f.check, f.item) for f in findings}  # the findings that fail the run
     coverage: list[str] = [scope.line()] if scope is not None else []
     blind: list[str] = []
+    judged = bool(findings or allowed)
     for check in checks:
         start = clock()
         said = list(check.coverage(seen(check)))
@@ -328,6 +333,7 @@ def _run_gate(checks: list[Check], ctx: Any, allow: Allowlist | None,
         skipped: dict[str, list[PlantUnit]] = {}  # by rule
         start = clock()
         units = list(check.plants(seen(check)))
+        judged = judged or any(not unit.not_applicable for unit in units)
         for unit in units:
             named |= {unit.rule, *unit.rules}
             if unit.not_applicable:
@@ -369,7 +375,7 @@ def _run_gate(checks: list[Check], ctx: Any, allow: Allowlist | None,
     unmeasured = any(isinstance(line, Unmeasured) for line in coverage)
     status = "partial" if unmeasured else "failed" if findings else "passed"
     verdict = Verdict(status, len(findings), [f.line() for f in findings], coverage, allowed,
-                      timings)
+                      timings, judged)
     if blind:
         raise BlindCheck("; ".join(blind), verdict=verdict, blind=tuple(blind))
     return verdict

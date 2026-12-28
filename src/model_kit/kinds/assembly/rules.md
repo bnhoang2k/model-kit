@@ -13,7 +13,9 @@ more connector.
 
 A check of several rules names each. Every rule has a plant, a dummy or a `not applicable` line that says
 why the scene gives it nothing to judge. A rule with none of these is not proven: the gate says so and the
-run is `partial`.
+run is `partial`. It says the same of a run in which no check had anything to judge, and of a piece the
+pack lists and the scene has no geometry for. A listed part with no geometry, or a value that is not a
+finite number, stops the run before any check.
 
 The body, clip, layout and scene checks (`must-touch`, `reach`, `trace`, `sides`, `mirror-pair`,
 `no-fallback`, `overlap`, `solver-error`, `clip-hygiene`, `stress-poses`, `bend-quality`,

@@ -3,7 +3,8 @@
 `rig.supports` names them (two feet, four paws, a snake's belly). A body check reads this list
 instead of guessing the feet from the rig's top bone. Each support carries a radius `r`, the length
 the clip-hygiene tolerances are shares of (`FLOOR_OF_EFFECTOR`, `SLIDE_OF_EFFECTOR`,
-`SKIN_OF_EFFECTOR`):
+`SKIN_OF_EFFECTOR`). Only the drift tolerance (`DRIFT_OF_EFFECTOR`) is a share of the footprint
+below for every support (`footprint_radius`):
 
 - a support that is a chain's effector group uses that chain's `effector_radius`;
 - any other support uses its own footprint: half the smaller horizontal extent (x and z, glTF y
@@ -45,6 +46,16 @@ def support_radius(spec: RigSpec, rest: RigRest | None, group: str) -> float:
     if rest is None:
         raise Unmeasurable(f"support {group!r} is no chain's effector group and the scene holds "
                            "no rest file to measure its footprint from")
+    return footprint_radius(spec, rest, group)
+
+
+def footprint_radius(spec: RigSpec, rest: RigRest | None, group: str) -> float:
+    """Half the breadth of a support's own footprint at rest, whether or not a chain ends in it: a
+    leg chain's `effector_radius` is a reach along the bone, about 3 times that on an adult's foot.
+    Raises `Unmeasurable` when there are no rest points to read it from."""
+    if rest is None:
+        raise Unmeasurable(f"the scene holds no rest file to measure the footprint of support "
+                           f"{group!r} from")
     points = group_rest_points(spec, rest, group)
     if len(points) == 0:
         raise Unmeasurable(f"support {group!r} has no rest points to measure its footprint from")

@@ -12,11 +12,11 @@ from model_kit.core.metagate import Finding, Plant, PlantUnit
 from model_kit.core.scene import save_scene
 
 from .checks.piece_scenes import two_pieces
-from .scenes import make_ctx
+from .scenes import make_ctx, whole
 
 
 def test_unknown_check_exits_2(tmp_path, capsys):
-    save_scene(make_ctx(), tmp_path / "scene")
+    save_scene(whole(make_ctx()), tmp_path / "scene")
     assert gate.main([str(tmp_path / "scene"), "--checks", "reach,no-such-check"]) == 2
     out, err = capsys.readouterr()
     assert out == ""
@@ -26,8 +26,8 @@ def test_unknown_check_exits_2(tmp_path, capsys):
 
 def test_gate_runs_named_checks_on_saved_scene(tmp_path, capsys):
     near, far = tmp_path / "near", tmp_path / "far"
-    save_scene(make_ctx(at=(0.5, 0.0, 0.0)), near)
-    save_scene(make_ctx(at=(1.2, 0.0, 0.0)), far)
+    save_scene(whole(make_ctx(at=(0.5, 0.0, 0.0))), near)
+    save_scene(whole(make_ctx(at=(1.2, 0.0, 0.0))), far)
 
     assert gate.main([str(near), "--checks", "must-touch,reach"]) == 0
     out, _ = capsys.readouterr()
@@ -44,7 +44,7 @@ def _without_times(err):
 
 
 def test_checks_is_optional_and_means_every_check(tmp_path, capsys):
-    save_scene(make_ctx(at=(1.2, 0.0, 0.0)), tmp_path / "far")
+    save_scene(whole(make_ctx(at=(1.2, 0.0, 0.0))), tmp_path / "far")
     assert gate.main([str(tmp_path / "far")]) == 1
     default = capsys.readouterr()
     assert gate.main([str(tmp_path / "far"), "--checks", ",".join(gate.CHECKS)]) == 1
@@ -56,7 +56,7 @@ def test_checks_is_optional_and_means_every_check(tmp_path, capsys):
 def test_allowlist_lets_a_finding_through_with_its_reason(tmp_path, capsys):
     """The finding does not fail the run. It is the scene's one reach target, so no plant was tried:
     the run says that and is partial, not a pass."""
-    save_scene(make_ctx(at=(1.2, 0.0, 0.0)), tmp_path / "far")
+    save_scene(whole(make_ctx(at=(1.2, 0.0, 0.0))), tmp_path / "far")
     allow = tmp_path / "proof.allow"
     allow.write_text("reach | * -> kit:Plate.top_R | the plate is out of reach on purpose\n")
     assert gate.main([str(tmp_path / "far"), "--checks", "reach", "--allow", str(allow)]) == 1
@@ -67,7 +67,7 @@ def test_allowlist_lets_a_finding_through_with_its_reason(tmp_path, capsys):
 
 
 def test_no_checks_is_partial(tmp_path, capsys):
-    save_scene(make_ctx(), tmp_path / "scene")
+    save_scene(whole(make_ctx()), tmp_path / "scene")
     assert gate.main([str(tmp_path / "scene"), "--checks", ""]) == 1
     assert capsys.readouterr().out == "partial\n"
 
@@ -77,7 +77,7 @@ def test_no_checks_is_partial(tmp_path, capsys):
     ["{scene}", "--checks", "reach", "--allow", "{missing}"],
 ])
 def test_a_missing_file_cannot_start(tmp_path, capsys, args):
-    save_scene(make_ctx(), tmp_path / "scene")
+    save_scene(whole(make_ctx()), tmp_path / "scene")
     names = {"scene": str(tmp_path / "scene"), "missing": str(tmp_path / "nothing")}
     assert gate.main([a.format(**names) for a in args]) == 2
     assert capsys.readouterr().out == ""
@@ -89,7 +89,7 @@ def test_usage_error_exits_2(capsys):
 
 
 def test_module_entry_point(tmp_path):
-    save_scene(make_ctx(), tmp_path / "scene")
+    save_scene(whole(make_ctx()), tmp_path / "scene")
     done = subprocess.run([sys.executable, "-m", "model_kit.core.gate", str(tmp_path / "scene"),
                            "--checks", "reach"], capture_output=True, text=True, check=False)
     assert (done.returncode, done.stdout) == (0, "passed\n")
@@ -107,7 +107,7 @@ def test_the_registry_holds_the_assembly_checks_and_ends_with_coverage():
 
 
 def test_coverage_in_a_run_sees_the_other_checks_of_that_run(tmp_path, capsys):
-    save_scene(make_ctx(), tmp_path / "scene")
+    save_scene(whole(make_ctx()), tmp_path / "scene")
     scene = str(tmp_path / "scene")
     assert gate.main([scene, "--checks", "coverage"]) == 1  # nothing else ran: no part measured
     assert "coverage | kit:Plate top | " in capsys.readouterr().err
@@ -125,7 +125,7 @@ def _cannot_start(capsys, kind):
 
 def test_a_cut_short_samples_file_cannot_start(tmp_path, capsys):
     scene = tmp_path / "scene"
-    save_scene(make_ctx(), scene)
+    save_scene(whole(make_ctx()), scene)
     samples = scene / "samples" / "reach.npz"
     samples.write_bytes(samples.read_bytes()[: samples.stat().st_size // 2])
     assert gate.main([str(scene), "--checks", "reach"]) == 2
@@ -146,7 +146,7 @@ def test_a_blind_check_cannot_start(tmp_path, capsys, monkeypatch):
             return []
 
     monkeypatch.setitem(gate.CHECKS, "blind", Blind)
-    save_scene(make_ctx(), tmp_path / "scene")
+    save_scene(whole(make_ctx()), tmp_path / "scene")
     assert gate.main([str(tmp_path / "scene"), "--checks", "blind"]) == 2
     out = capsys.readouterr()
     assert out.out == ""
@@ -170,7 +170,7 @@ def test_a_blind_run_appends_its_timing_rows(tmp_path, capsys, monkeypatch):
             return []
 
     monkeypatch.setitem(gate.CHECKS, "blind", Blind)
-    save_scene(make_ctx(), tmp_path / "scene")
+    save_scene(whole(make_ctx()), tmp_path / "scene")
     log = tmp_path / "times.jsonl"
     assert gate.main([str(tmp_path / "scene"), "--checks", "blind", "--timing", str(log)]) == 2
     assert capsys.readouterr().out == ""
@@ -206,7 +206,7 @@ def test_a_blind_run_prints_the_findings_then_cannot_start(tmp_path, capsys, mon
 
     monkeypatch.setitem(gate.CHECKS, "always_fail", AlwaysFail)
     monkeypatch.setitem(gate.CHECKS, "blind", Blind)
-    save_scene(make_ctx(), tmp_path / "scene")
+    save_scene(whole(make_ctx()), tmp_path / "scene")
     assert gate.main([str(tmp_path / "scene"), "--checks", "always_fail,blind"]) == 2
     out = capsys.readouterr()
     assert out.out == ""
@@ -218,14 +218,14 @@ def test_a_blind_run_prints_the_findings_then_cannot_start(tmp_path, capsys, mon
 
 def test_a_manifest_error_from_loading_the_scene_cannot_start(tmp_path, capsys):
     scene = tmp_path / "scene"
-    save_scene(make_ctx(), scene)
+    save_scene(whole(make_ctx()), scene)
     (scene / "samples" / "ghost.npz").write_bytes((scene / "samples" / "reach.npz").read_bytes())
     assert gate.main([str(scene), "--checks", "reach"]) == 2
     _cannot_start(capsys, "ManifestError")
 
 
 def test_timing_appends_one_json_line_per_check_and_phase(tmp_path):
-    save_scene(make_ctx(), tmp_path / "scene")
+    save_scene(whole(make_ctx()), tmp_path / "scene")
     log = tmp_path / "times.jsonl"
     assert gate.main([str(tmp_path / "scene"), "--checks", "must-touch,reach",
                       "--timing", str(log)]) == 0
@@ -236,7 +236,7 @@ def test_timing_appends_one_json_line_per_check_and_phase(tmp_path):
 
 
 def test_timing_in_a_missing_folder_cannot_start(tmp_path, capsys):
-    save_scene(make_ctx(), tmp_path / "scene")
+    save_scene(whole(make_ctx()), tmp_path / "scene")
     log = tmp_path / "none" / "t.jsonl"
     assert gate.main([str(tmp_path / "scene"), "--timing", str(log)]) == 2
     out, err = capsys.readouterr()
@@ -260,7 +260,7 @@ def test_a_run_that_stops_keeps_the_rows_of_the_phases_that_ended(tmp_path, caps
             return []
 
     monkeypatch.setitem(gate.CHECKS, "boom", Boom)
-    save_scene(make_ctx(), tmp_path / "scene")
+    save_scene(whole(make_ctx()), tmp_path / "scene")
     log = tmp_path / "times.jsonl"
     assert gate.main([str(tmp_path / "scene"), "--checks", "reach,boom",
                       "--timing", str(log)]) == 2

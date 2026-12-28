@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from core.scenes import make_ctx
+from core.scenes import make_ctx, whole
 
 from model_kit import bars as bars_module
 from model_kit.bars import INDEX_HEADER, bar_for, bars_root, load_bar, read_bars, render_index
@@ -310,7 +310,7 @@ def test_the_gate_reads_the_bar_allowlist_and_fails_an_unallowed_finding(tmp_pat
     allowed target is the only one, so no reach plant was tried and the run is partial."""
     folder = _with_allow(tmp_path, "redbud.allow", line + "\n")
     (folder / "scene").rmdir()
-    save_scene(make_ctx(at=(1.2, 0.0, 0.0)), folder / "scene")
+    save_scene(whole(make_ctx(at=(1.2, 0.0, 0.0))), folder / "scene")
     assert gate.main([*load_bar(folder).gate_args(), "--checks", "reach"]) == code
     out, err = capsys.readouterr()
     assert out.splitlines()[-1] == last

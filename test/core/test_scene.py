@@ -63,8 +63,12 @@ def shop_ctx() -> SceneCtx:
         piece_key("shop", "Bench"): PieceGeom("Bench", {
             "leg_L": block(0.04, 0.45), "leg_R": block(0.04, 0.45), "seat_top": plate(0.6, 0.02),
         }),
-        piece_key("shop", "Lamp"): PieceGeom("Lamp", {"stem": block(0.012, 1.2)}),
+        piece_key("shop", "Lamp"): PieceGeom("Lamp", {
+            "base": block(0.1, 0.02), "stem": block(0.012, 1.2), "lead": block(0.004, 0.3),
+        }),
     }
+    doll = pack.pieces["Doll"].rig  # the rig file and the samples agree with the pack's rig
+    bones = tuple(b.name for b in doll.bones)
     rng = np.random.default_rng(7)
     times = np.arange(1.0, 48.5, 0.5)
     s = len(times)
@@ -73,12 +77,10 @@ def shop_ctx() -> SceneCtx:
             clip="sit_reach",
             times=times,
             groups={"hand.R": rng.normal(size=(s, 5, 3)), "foot.R": rng.normal(size=(s, 4, 3))},
-            bones={"hand.R": np.tile(np.eye(4), (s, 1, 1)), "body": rng.normal(size=(s, 4, 4))},
+            bones={b: rng.normal(size=(s, 4, 4)) for b in bones},
             props={"lamp": rng.normal(size=(s, 4, 4))},
         ),
     }
-    doll = pack.pieces["Doll"].rig  # the rig file agrees with the pack's rig
-    bones = tuple(b.name for b in doll.bones)
     rig = RigData(
         order=bones,
         parent={b.name: b.parent for b in doll.bones},
@@ -143,7 +145,8 @@ def test_scene_round_trip(tmp_path):
     assert (out / "rigs" / "shop" / "Doll.json").is_file()
     with np.load(out / "samples" / "sit_reach.npz") as npz:
         assert sorted(npz.files) == sorted(
-            ["times", "g:hand.R", "g:foot.R", "b:hand.R", "b:body", "p:lamp"])
+            ["times", "g:hand.R", "g:foot.R", "p:lamp",
+             *(f"b:{b}" for b in ctx.samples["sit_reach"].bones)])
     with np.load(out / "pieces" / "shop" / "Bench.npz") as npz:
         assert sorted(npz.files) == ["leg_L", "leg_R", "seat_top"]
     pack_json = json.loads((out / "packs" / "shop.pack.json").read_text())
@@ -356,14 +359,15 @@ def test_load_refuses_sample_times_that_are_not_finite_and_increasing(tmp_path, 
     ctx = shop_ctx()
     s = ctx.samples["sit_reach"]
     n = len(times)
-    short = ClipSamples("sit_reach", np.linspace(1.0, 48.0, n), {"hand.R": s.groups["hand.R"][:n]},
-                        {}, {})
+    short = ClipSamples("sit_reach", np.linspace(1.0, 48.0, n),
+                        *({k: v[:n] for k, v in table.items()}
+                          for table in (s.groups, s.bones, s.props)))
     save_scene(dataclasses.replace(ctx, samples={"sit_reach": short}), tmp_path / "scene")
     path = tmp_path / "scene" / "samples" / "sit_reach.npz"
     _rewrite(path, times=np.array(times))
     with pytest.raises(ManifestError, match=words):
         load_scene(tmp_path / "scene")
-    _rewrite(path, times=np.zeros(0), **{"g:hand.R": np.zeros((0, 5, 3))})
+    _rewrite(path, times=np.zeros(0))
     with pytest.raises(ManifestError, match="no times"):
         load_scene(tmp_path / "scene")
 
@@ -493,11 +497,11 @@ def test_load_refuses_geometry_keyed_by_an_object_name(tmp_path):
         load_scene(tmp_path / "scene")
 
 
-def test_load_refuses_geometry_that_lacks_a_surface_part(tmp_path):
+def test_load_refuses_geometry_that_lacks_a_part(tmp_path):
     save_scene(shop_ctx(), tmp_path / "scene")
     path = tmp_path / "scene" / "pieces" / "shop" / "Bench.npz"
     _rewrite(path, seat_top=None)
-    with pytest.raises(ManifestError, match=r"hold 'edge_R'.*'seat_top'"):
+    with pytest.raises(ManifestError, match=r"Bench\.npz: the pack lists parts \['seat_top'\]"):
         load_scene(tmp_path / "scene")
 
 

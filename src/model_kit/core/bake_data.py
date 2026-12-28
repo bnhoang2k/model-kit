@@ -469,8 +469,9 @@ def _world_normals(attrs: dict, tri: np.ndarray, moves: np.ndarray,
 
 def load_bake(scene: Path) -> BakeData | None:
     """The bake of scene folder `scene`, or None when it has no `bake/` folder. A `bake/` with
-    no `bake.json` or no .glb, a part the record names that the .glb lacks, or a picture the
-    reader cannot read raises `ManifestError`; so does a record `read_record` refuses."""
+    no `bake.json` or no .glb, a part the record names that the .glb lacks, a still part of the
+    .glb that the record does not name (`_check_recorded`), or a picture the reader cannot read
+    raises `ManifestError`; so does a record `read_record` refuses."""
     folder = Path(scene) / BAKE_DIR
     if not folder.is_dir():
         return None
@@ -489,6 +490,7 @@ def load_bake(scene: Path) -> BakeData | None:
         raise ManifestError(f"{folder}: {MANIFEST} names layout {layout!r}, but {glb.name} "
                             "is not there")
     layout_file = GlbFile(glb)
+    materials = glb_materials(layout_file)
     files = frozenset(p.name for p in folder.glob("*.exr") if not p.name.startswith("."))
     names = {n.name for n in glb_nodes(layout_file)}
     worlds = node_worlds(layout_file)
@@ -509,15 +511,34 @@ def load_bake(scene: Path) -> BakeData | None:
         stored[node] = attrs["POSITION"][tri]
         positions[node] = in_world(moves, attrs["POSITION"])[tri]
         normals[node] = _world_normals(attrs, tri, moves, positions[node])
+    _check_recorded(manifest, glb, materials, channel, unseen, record.get("live", ()))
+    if not record["layers"]:
+        raise ManifestError(f"{manifest}: the record lists no layer, so there is no light to check; "
+                            "bake again")
     lights = {light["id"]: light for light in record.get("lights", ())}
     return BakeData(mode=mode, layers=_read_layers(folder, record, files), uv=uv,
                     positions=positions, normals=normals, size=size, unseen=unseen, files=files,
-                    stored=stored, materials=glb_materials(layout_file),
+                    stored=stored, materials=materials,
                     gltf_materials=gltf_node_materials(read_glb_json(layout_file)),
                     reflections=_read_reflections(folder, record, files),
                     lights=lights, full_layers=tuple(record.get("full_layers", ())),
                     left_out=_read_left_out(manifest, record), layout=layout,
                     live=frozenset(record.get("live", ())), box_off=record.get(BOX_OFF))
+
+
+def _check_recorded(manifest: Path, glb: Path, parts: Iterable[str], channel: Mapping[str, int],
+                    unseen: frozenset[str], live: Iterable[str]) -> None:
+    """The record says of each still part of the .glb whether a camera sees it: it stands in
+    `uv_channel` or in `unseen`. The checks go through `uv_channel`, so a part in neither would be
+    measured by none, and a record with no seen part would leave them nothing."""
+    if not channel:
+        raise ManifestError(f"{manifest}: uv_channel names no part, so no light map would be "
+                            "checked; bake again")
+    lost = sorted(p for p in parts
+                  if p not in channel and p not in unseen and placement_of(p) not in set(live))
+    if lost:
+        raise ManifestError(f"{manifest}: {glb.name} holds {lost}, which the record names neither "
+                            "in uv_channel nor in unseen; bake again")
 
 
 def _read_left_out(manifest: Path, record: dict) -> dict[str, str] | None:

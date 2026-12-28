@@ -1228,6 +1228,32 @@ class Lift:
 
 
 @dataclass(frozen=True)
+class OnTheSpot:
+    """A clip that walks (or runs) without moving off its place: the game moves the body."""
+
+    velocity: tuple[float, float]
+    """How the game moves the body while the clip plays: along x and z, in the pack's units per
+    second."""
+    why: str
+
+    def __post_init__(self) -> None:
+        self.validate("on_the_spot")
+
+    def validate(self, where: str) -> None:
+        """Raise a `RecordError` naming `where` and the field when the velocity is not two finite
+        numbers that move the body, or the why says nothing."""
+        speed = self.velocity
+        if len(speed) != 2 or not all(_finite(v) for v in speed):
+            raise RecordError(where, "velocity", "must be two finite numbers, along x and along z, "
+                                                 f"got {list(speed)!r}")
+        if not any(speed):
+            raise RecordError(where, "velocity", "must not be 0: a clip the game does not move needs "
+                                                 "no on_the_spot")
+        if why := _text_problem(self.why):
+            raise RecordError(where, "why", why)
+
+
+@dataclass(frozen=True)
 class Clip:
     name: str
     frames: tuple[int, int]
@@ -1250,14 +1276,17 @@ class Clip:
     """What the body does (one of `CLIP_POSTURES`); None for a clip written before posture."""
     lifts: tuple[Lift, ...] = ()
     """Supports that may leave the floor, and when; only on a `stand` clip."""
+    on_the_spot: OnTheSpot | None = None
+    """How the game moves the body, for a clip that walks on the spot; None for one that moves the
+    body itself or stands still. Only on a clip with no seat."""
 
     def __post_init__(self) -> None:
         self.validate(f"clip {self.name!r}")
 
     def validate(self, where: str) -> None:
         """Raise a `RecordError` naming `where` and the field when the clip is not legal: frames,
-        fps, authoring, targets, seat, posture, lifts, loop or mirror that disagree with each
-        other, a ref slot that two placements claim, or a window (of a hold, a lift or the seat)
+        fps, authoring, targets, seat, posture, lifts, on_the_spot, loop or mirror that disagree
+        with each other, a ref slot that two placements claim, or a window (of a hold, a lift or the seat)
         that is not forward and inside the frames."""
 
         def fail(field: str | None, why: str):
@@ -1291,6 +1320,8 @@ class Clip:
         if self.lifts and self.posture != "stand":
             fail("lifts", f"only a 'stand' clip has lifts, but this clip's posture is "
                           f"{self.posture!r}")
+        if self.on_the_spot is not None and self.seat is not None:
+            fail("on_the_spot", "a clip with a seat does not walk")
         if not isinstance(self.loop, bool):
             fail("loop", f"must be true or false, got {self.loop!r}")
         if self.loop_from is not None:

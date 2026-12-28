@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-from core.scenes import make_ctx
+from core.scenes import make_ctx, whole
 from test_bars_format import make_bar as make_bar_folder
 from test_sheet import make_pack
 
@@ -22,9 +22,9 @@ from model_kit.core.scene import save_scene
 
 
 def test_gate_runs_all_checks_by_default(tmp_path, capsys):
-    # make_ctx holds pieces with no geometry (a stick, a doll): the piece checks list them as
-    # unmeasured, so the run is partial, not passed.
-    save_scene(make_ctx(), tmp_path / "scene")
+    # the scene has no build source, no body shells and no node table: the checks that read them
+    # list each as unmeasured, so the run is partial, not passed.
+    save_scene(whole(make_ctx()), tmp_path / "scene")
     assert cli.main(["gate", str(tmp_path / "scene")]) == 1
     default = capsys.readouterr()
     assert default.out == "partial\n"
@@ -40,7 +40,7 @@ def test_gate_runs_all_checks_by_default(tmp_path, capsys):
 
 
 def test_gate_unknown_check_exits_2(tmp_path, capsys):
-    save_scene(make_ctx(), tmp_path / "scene")
+    save_scene(whole(make_ctx()), tmp_path / "scene")
     assert cli.main(["gate", str(tmp_path / "scene"), "--checks", "no-such-check"]) == 2
     out, err = capsys.readouterr()
     assert out == ""
@@ -48,7 +48,7 @@ def test_gate_unknown_check_exits_2(tmp_path, capsys):
 
 
 def test_gate_keeps_its_exit_codes(tmp_path, capsys):
-    save_scene(make_ctx(at=(1.2, 0.0, 0.0)), tmp_path / "far")
+    save_scene(whole(make_ctx(at=(1.2, 0.0, 0.0))), tmp_path / "far")
     assert cli.main(["gate", str(tmp_path / "far"), "--checks", "reach"]) == 1
     assert capsys.readouterr().out == "failed: 1\n"
     assert cli.main(["gate", str(tmp_path / "far"), "--checks", ""]) == 1
@@ -250,7 +250,7 @@ def test_profile_missing_script_exits_2(tmp_path, capsys):
 
 
 def test_args_after_dashes_are_for_build_and_profile_only(tmp_path, capsys):
-    save_scene(make_ctx(), tmp_path / "scene")
+    save_scene(whole(make_ctx()), tmp_path / "scene")
     assert cli.main(["gate", str(tmp_path / "scene"), "--", "extra"]) == 2
     assert "after `--`" in capsys.readouterr().err
 

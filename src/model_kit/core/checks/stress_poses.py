@@ -74,6 +74,7 @@ from model_kit.core.checks.overlap import (
     has_body_test,
     room_ladder,
 )
+from model_kit.core.checks.pieces import unrigged
 from model_kit.core.errors import Unmeasurable
 from model_kit.core.geom import SurfaceIndex, face_normals, self_cuts, weld
 from model_kit.core.manifest import RigSpec
@@ -754,7 +755,7 @@ class StressPoses:
         return found
 
     def coverage(self, ctx: SceneCtx) -> list[str]:
-        lines: list[str] = []
+        lines: list[str] = unrigged(ctx, NAME)
         for key in ctx.rigs:
             rig, said = self._prepare(ctx, key)
             lines += said

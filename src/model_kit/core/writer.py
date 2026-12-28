@@ -346,6 +346,8 @@ def _clip_json(c: Clip) -> dict:
         "posture": c.posture,
         "lifts": [{"support": x.support, "when": _windows(x.when), "why": x.why}
                   for x in c.lifts] or None,
+        "on_the_spot": None if c.on_the_spot is None else {
+            "velocity": _vec(c.on_the_spot.velocity), "why": c.on_the_spot.why},
     })
 
 

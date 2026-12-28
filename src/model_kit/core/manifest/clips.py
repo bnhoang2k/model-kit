@@ -32,6 +32,7 @@ from .records import (
     Dangle,
     FloorGear,
     Lift,
+    OnTheSpot,
     Placement,
     Prop,
     Target,
@@ -60,7 +61,7 @@ def _clip(at: _At, name: str, raw: Any) -> Clip:
     only `frames` is checked first, because a target's key and a prop's windows are read against it."""
     _fields(at, raw, ("frames", "fps", "authoring", "holds"),
             ("seat", "seat_when", "targets", "floor_gear", "props", "mirror_of", "loop",
-             "loop_from", "frame", "posture", "lifts"))
+             "loop_from", "frame", "posture", "lifts", "on_the_spot"))
     start, end = _vec(at.key("frames"), raw["frames"], 2)
     if (why := frames_problem(raw["frames"])) is not None:
         at.key("frames").fail(why)
@@ -89,6 +90,8 @@ def _clip(at: _At, name: str, raw: Any) -> Clip:
         seat_when=_windows(at.key("seat_when"), raw["seat_when"])
         if "seat_when" in raw else None,
         posture=raw.get("posture"), lifts=lifts,
+        on_the_spot=None if raw.get("on_the_spot") is None
+        else _on_the_spot(at.key("on_the_spot"), raw["on_the_spot"]),
     ))
 
 
@@ -96,6 +99,12 @@ def _lift(at: _At, raw: Any) -> Lift:
     _fields(at, raw, ("support", "when", "why"))
     return Lift(support=_name(at.key("support"), raw["support"], _BONE),
                 when=_windows(at.key("when"), raw["when"]), why=_why(at, raw))
+
+
+def _on_the_spot(at: _At, raw: Any) -> OnTheSpot:
+    _fields(at, raw, ("velocity", "why"))
+    x, z = _vec(at.key("velocity"), raw["velocity"], 2)
+    return _built(at, lambda: OnTheSpot((x, z), _why(at, raw)))
 
 
 def _clip_hold(at: _At, raw: Any) -> ClipHold:

@@ -1,12 +1,12 @@
-"""Check clip-hygiene: five rules on a clip's samples.
+"""Check clip-hygiene: six rules on a clip's samples.
 
-Items are `<clip> floor`, `<clip> slide <support>`, `<clip> stand <support>`, `<clip> pop` and
-`<clip> prop <prop id>`, so one allow line covers a whole clip and rule. A finding carries the worst
+Items are `<clip> floor`, `<clip> slide <support>`, `<clip> drift <support>`,
+`<clip> stand <support>`, `<clip> pop` and `<clip> prop <prop id>`, so one allow line covers a whole clip and rule. A finding carries the worst
 excess over the clip. The body's feet are the rig's `supports` (`core.supports`), never a guess from
 the top bone. A support has a radius `r` (a chain's effector radius, or its own footprint: see
 `core.supports`). The floor rule and the pop rule use `base`, the smallest radius over the rig's
 chains and supports (the strictest, as pose overlap takes it for its skin); slide and stand use the
-support's own. The length factors are reference lengths over the mitt radius, so on the
+support's own, and drift half the breadth of its footprint, chain or not. The length factors are reference lengths over the mitt radius, so on the
 reference rig they give those lengths back.
 
 - **floor**: no body vertex of any sampled part under y 0 of the clip's world, less
@@ -28,6 +28,28 @@ reference rig they give those lengths back.
   two feet of one support, a heel and a toe that part), have no place between them: there the point
   that moves least is read. A pair with no point on the floor at both samples (a roll faster than the
   samples) shows neither a slide nor its absence, so it is `Unmeasured`: sample the clip finer.
+- **drift**: the same friction holds a planted foot for as long as it is planted, so a slide made
+  slowly is a slide too. While a support stays planted, the drift is the sum of its steps, each the
+  step across the floor that the slide rule reads (the place that moves least), and the furthest
+  apart that sum ever gets within one unbroken planted run may be at most `DRIFT_OF_EFFECTOR` times
+  half the breadth of the support's footprint. A leg chain's radius is a reach along the bone, about
+  3 times that, and would let an adult's foot glide 5 cm. A foot that stands, rocks, rolls or pivots
+  adds nothing to it. The sum does not hang on how finely the clip is sampled, as one step does. A
+  run ends when the support leaves the floor (the stand rule's band), at a seated sample, at a pair
+  with no point on the floor at both samples, and at a step the slide rule reports, so one jump is
+  one finding. Only travel with the support down counts, within `SKIN_OF_EFFECTOR` of half its
+  footprint's breadth of its lowest height in the run, so what a low step travels in the air is no
+  drift. In a `loop` clip a run that reaches the last sample goes on from the loop's start.
+  What it does not find: a slide made while the foot also turns, step by step, about places in or near
+  its own patch, for each step alone could be a pivot; and a foot that slides a little above the
+  floor or bounces as it goes, which the stand rule finds past its band, outside a `lifts` window. What it can find wrongly: a foot that
+  comes down or leaves at full travel speed, with no slowing, on a clip sampled finely (from about
+  60 samples a second on an adult's foot), whose last millimetres of air count.
+- A clip that walks on the spot moves its planted feet backwards on purpose: the game moves the body.
+  It says so with `on_the_spot`, whose `velocity` is how the game moves the body. The slide and
+  drift rules then read each foot where the game shows it, so a foot that keeps pace with that
+  velocity stands still, and one that does not is found. A coverage line gives the velocity: a wrong
+  one can hide a slide at just that speed.
 - **stand**: gravity loads a standing body's supports, so one off the ground is held up by effort
   and lifts only on purpose. In a `stand` clip, at each sample
   outside the support's `lifts` windows (a step, a hop, with a why), the support's lowest point is
@@ -45,7 +67,7 @@ reference rig they give those lengths back.
   the sample nearest its `key`, a seat at the samples of its seat windows. Every using sample
   must lie in a show window. Being shown while unused is not a finding.
 
-The floor, slide and pop rules are judged only as they will be seen (a design call of this kit),
+The floor, slide, drift and pop rules are judged only as they will be seen (a design call of this kit),
 by the `view` of the rig's piece. A finding whose measured size (the depth under y 0, the travel
 of the planted foot, the jump of the loop) is smaller than one arcminute at `view.nearest_m`
 (`sight.seen_floor`) is dropped and counted in a coverage line per piece. The limits do not
@@ -57,13 +79,16 @@ Plants, one unit per measured item, built from the clip's samples and manifest a
 rule's verdict): sink one body vertex `CALIBRATION_FAIL` floor tolerances under y 0; slide one
 planted support sample by `CALIBRATION_FAIL` slide tolerances (away from the slide it already has),
 or, for a support that turns so fast that this leaves a place still, set it down as it stood a
-sample before and slide that;
+sample before and slide that; creep a support evenly over its longest planted run, by
+`CALIBRATION_FAIL` drift tolerances in all, or less in a short run, each step too short for the slide
+rule (or, where it
+turns or moves as it stands, hold it still for that run and creep that);
 lift one support by `CALIBRATION_FAIL` times its stand band at its first judged sample (a support
 sunk too far for that is set that high above the floor instead); move one vertex of the last sample
 `CALIBRATION_FAIL` pop tolerances from its start (away from where it is); narrow the prop's show
 windows so one using sample falls outside (or drop them all). A unit holds the faults to try, at
 the middle, first and last sample, and the gate keeps the first the rule catches. Under a view the
-floor, slide and pop plants move by `CALIBRATION_FAIL` times the larger of the tolerance and the
+floor, slide, drift and pop plants move by `CALIBRATION_FAIL` times the larger of the tolerance and the
 seen floor, so they stay visible. Each unit has a dummy: the same fault on a still copy of the clip
 under a new name. An item that already fails is skipped by the gate, and when that finding is
 allowed, the dummy shows that the rule still works. A fault no
@@ -71,11 +96,12 @@ candidate makes fail stops the run (`BlindCheck`).
 
 Coverage. A rule with nothing to measure in a clip is a plain `not applicable` line: no loop, no
 props, a clip seated at every sample for the slide rule, a rig that names no supports, a support
-never planted in two consecutive samples, a clip whose posture is not `stand` (stand), a support
+never planted in two consecutive samples (slide), or not in more than two where the slide limit is
+no larger than the drift limit (drift: the slide rule reads that one step), a clip whose posture is not `stand` (stand), a support
 lifted at every sample, a prop no hold, target, tool or seat uses, a loop that starts at its last
 sample (its seam has no jump). Missing data is `Unmeasured`: a clip
 with no samples or no rig, no body shells (floor, pop), no radius to measure by (no chain and no
-support to size it), a support with no sampled points or with a planted pair that has no point on
+support to size it), a support with no footprint at rest (drift), a support with no sampled points or with a planted pair that has no point on
 the floor at both samples, and, for the stand rule, a clip with no
 posture or a `stand` clip on a rig that names no supports.
 
@@ -99,10 +125,11 @@ from model_kit.core.manifest import Clip, Ref, RigSpec, anchor, seat_windows
 from model_kit.core.metagate import Finding, PlantUnit, Unmeasured
 from model_kit.core.scene import ClipSamples, RigRest, SceneCtx, due, rig_spec, with_clip_copy
 from model_kit.core.strips import convex_hull
-from model_kit.core.supports import body_radius, support_radius
+from model_kit.core.supports import body_radius, footprint_radius, support_radius
 from model_kit.core.targets import sample_at
 from model_kit.core.tolerances import (
     CALIBRATION_FAIL,
+    DRIFT_OF_EFFECTOR,
     FLOOR_OF_EFFECTOR,
     POP_OF_EFFECTOR,
     SKIN_OF_EFFECTOR,
@@ -110,7 +137,7 @@ from model_kit.core.tolerances import (
 )
 
 NAME = "clip-hygiene"
-FLOOR, SLIDE, STAND, POP, PROP = "floor", "slide", "stand", "pop", "prop"
+FLOOR, SLIDE, DRIFT, STAND, POP, PROP = "floor", "slide", "drift", "stand", "pop", "prop"
 RIGHT = np.array([1.0, 0.0, 0.0])  # the way a plant moves when there is no better direction
 
 
@@ -124,9 +151,14 @@ class _Clip:
     base: float | None
     radii: dict[str, float]  # support -> its own radius
     unsized: dict[str, str]  # support -> why it has no radius (a support with no footprint)
+    prints: dict[str, float]  # support -> half the breadth of its own footprint, for the drift rule
+    unprinted: dict[str, str]  # support -> why it has no footprint to measure
     # How the rig's piece will be seen, or None when it declares no `view`. It is shared by every
     # clip of the rig, and keeps the tally of what the floor dropped.
     sight: Sight | None = None
+    # Support -> what `_planted` read: the slide and the drift rule read the same steps.
+    read: dict[str, tuple[dict[int, np.ndarray], list[int]]] = dataclasses.field(
+        default_factory=dict)
 
     @property
     def floor(self) -> float:
@@ -139,6 +171,10 @@ class _Clip:
     def band(self, group: str) -> float:
         """How high a standing support's lowest point may be: the skin budget of its own radius."""
         return SKIN_OF_EFFECTOR * self.radii[group]
+
+    def seen_as(self, tolerance: float) -> float:
+        """The size a travel must pass to be a finding: the tolerance, or the seen floor if larger."""
+        return max(tolerance, 0.0 if self.sight is None else self.sight.floor)
 
     def lifted(self, group: str) -> np.ndarray:
         """Per sample: True inside a window where the clip lets this support leave the floor."""
@@ -154,6 +190,15 @@ class _Clip:
         if self.clip.seat is not None:
             mask[due(self.samples.times, seat_windows(self.clip))] = False
         return mask
+
+    def carried(self) -> np.ndarray:
+        """Per sample: how far the game has moved the body by then (S, 3), for a clip that walks
+        on the spot; 0 for any other clip."""
+        out = np.zeros((len(self.samples.times), 3))
+        if self.clip.on_the_spot is not None:
+            out[:, [0, 2]] = (self.samples.times[:, None] / self.clip.fps
+                              * np.array(self.clip.on_the_spot.velocity))
+        return out
 
     def body(self) -> np.ndarray:
         """Every body vertex of every sample: (S, V, 3)."""
@@ -178,16 +223,20 @@ def _prepare(ctx: SceneCtx, clip: Clip, sights: dict[str, Sight | None]) -> _Cli
     rest: RigRest | None = ctx.rests.get(ctx.rig_of_clip[clip.name])
     radii: dict[str, float] = {}
     unsized: dict[str, str] = {}
+    prints: dict[str, float] = {}
+    unprinted: dict[str, str] = {}
     for group in spec.supports:
-        try:
-            radii[group] = support_radius(spec, rest, group)
-        except Unmeasurable as err:
-            unsized[group] = str(err)
+        for read, sizes, lost in ((support_radius, radii, unsized),
+                                  (footprint_radius, prints, unprinted)):
+            try:
+                sizes[group] = read(spec, rest, group)
+            except Unmeasurable as err:
+                lost[group] = str(err)
     key = ctx.rig_of_clip[clip.name]
     if key not in sights:
         sights[key] = _sight(ctx, key)
     return _Clip(ctx, clip, samples, spec, body_radius(spec, rest, radii), radii, unsized,
-                 sights[key])
+                 prints, unprinted, sights[key])
 
 
 def _ids(c: _Clip, samples: frozenset[int]) -> list[int]:
@@ -210,7 +259,7 @@ def _seen(c: _Clip, item: str, size: float) -> bool:
 def _push(c: _Clip, tolerance: float) -> float:
     """How far a plant moves a body to break a rule: `CALIBRATION_FAIL` times the larger of the
     rule's tolerance and the seen floor, so the fault is a finding under a view too."""
-    return CALIBRATION_FAIL * max(tolerance, 0.0 if c.sight is None else c.sight.floor)
+    return CALIBRATION_FAIL * c.seen_as(tolerance)
 
 
 # --- the rules: what each measures -----------------------------------------------------------------
@@ -269,9 +318,13 @@ def _least_step(before: np.ndarray, after: np.ndarray, give: float) -> np.ndarra
 def _planted(c: _Clip, group: str) -> tuple[dict[int, np.ndarray], list[int]]:
     """({s: the step across the floor of the place that moves least, of the patch on the floor at
     both samples of the pair (s - 1, s)}, the pairs planted at both samples with no such patch).
-    Only pairs that stand at both samples."""
+    Only pairs that stand at both samples. Read once per clip and support."""
+    if group in c.read:
+        return c.read[group]
     pts = np.asarray(c.samples.groups[group], dtype=float)
     down = (pts[:, :, 1] <= c.planted_within(group)) & c.standing()[:, None]
+    if c.clip.on_the_spot is not None:  # where the game shows the foot; its height stays
+        pts = pts + c.carried()[:, None]
     give = SLIDE_OF_EFFECTOR * c.radii[group]  # less than this is no slide: the give of a skin
     steps: dict[int, np.ndarray] = {}
     rolled: list[int] = []
@@ -283,6 +336,7 @@ def _planted(c: _Clip, group: str) -> tuple[dict[int, np.ndarray], list[int]]:
             rolled.append(s)
             continue
         steps[s] = _least_step(pts[s - 1, both], pts[s, both], give)
+    c.read[group] = steps, rolled
     return steps, rolled
 
 
@@ -304,6 +358,96 @@ def _slide(c: _Clip, group: str, ids: list[int]) -> Finding | None:
     return Finding(NAME, f"{c.clip.name} slide {group}",
                    f"planted support moved {d:.4f} between frames {t[s - 1]:g} and {t[s]:g}, "
                    f"over the allowed {tol:.4f}", SLIDE)
+
+
+def _runs(c: _Clip, group: str) -> list[tuple[int, np.ndarray]]:
+    """Each unbroken planted run of a support: its first sample, and where the support has
+    drifted to at each of its samples (n, 2), from 0. A step the slide rule reports ends a run, and
+    so does a sample over the stand rule's `band`, where the support has left the floor.
+
+    Only travel with the support down counts: at both samples of the step within the skin budget of
+    its own footprint of its lowest height in the run (of the floor, when it sinks). What a foot
+    travels in the air on its way to and from the floor, or in a step low enough to count as planted, is
+    no drift. A run is cut back to its first and last sample that is down."""
+    steps, _ = _planted(c, group)
+    slides = c.seen_as(SLIDE_OF_EFFECTOR * c.radii[group])
+    low = np.asarray(c.samples.groups[group], dtype=float)[:, :, 1].min(axis=1)
+    on = low <= c.band(group)
+    pairs = [s for s in sorted(steps)
+             if on[s - 1] and on[s] and float(np.linalg.norm(steps[s])) <= slides]
+    found: list[tuple[int, np.ndarray]] = []
+    for run in np.split(np.array(pairs, dtype=int), np.nonzero(np.diff(pairs) > 1)[0] + 1):
+        if not len(run):
+            continue
+        high = low[run[0] - 1:run[-1] + 1]
+        down = high <= max(float(high.min()), 0.0) + SKIN_OF_EFFECTOR * c.prints[group]
+        went = np.array([steps[s][[0, 2]] for s in run]) * (down[1:] & down[:-1])[:, None]
+        path = np.concatenate([np.zeros((1, 2)), np.cumsum(went, axis=0)])
+        first, *_, last = at if len(at := np.nonzero(down)[0]) > 1 else (0, 0)
+        if last > first:
+            found.append((int(run[0]) - 1 + int(first), path[first:last + 1] - path[first]))
+    return found
+
+
+def _plants(c: _Clip, group: str) -> list[tuple[np.ndarray, np.ndarray]]:
+    """The planted runs as the clip plays, each as its samples and its path. The last sample of a
+    `loop` clip is its start again, so a run that reaches it goes on in the one planted there."""
+    runs = [(np.arange(first, first + len(path)), path) for first, path in _runs(c, group)]
+    if not c.clip.loop:
+        return runs
+    start, end = _loop_sample(c), len(c.samples.times) - 1
+    before = [run for run in runs if run[0][-1] == end]
+    after = [(ids[ids >= start], path[ids >= start]) for ids, path in runs
+             if ids[0] <= start < ids[-1]]
+    return runs + [(np.concatenate([a, b[1:]]), np.concatenate([p, p[-1] + q[1:] - q[0]]))
+                   for a, p in before for b, q in after]
+
+
+def _furthest(path: np.ndarray) -> tuple[float, int, int]:
+    """(distance, a, b): the two places of `path` (n, 2) furthest apart, a before b, as close in
+    time as the path has them."""
+    ring = convex_hull(path)
+    gaps = np.linalg.norm(ring[:, None] - ring[None], axis=2)
+    i, j = np.unravel_index(np.argmax(gaps), gaps.shape)
+    at_i, at_j = (np.nonzero((path == ring[k]).all(axis=1))[0] for k in (i, j))
+    after = np.searchsorted(at_j, at_i)  # the nearest of `at_j` is the one after or the one before
+    pairs = np.concatenate([np.stack([at_i, at_j[np.clip(k, 0, len(at_j) - 1)]], axis=1)
+                            for k in (after - 1, after)])
+    a, b = sorted(pairs[np.argmin(np.abs(pairs[:, 0] - pairs[:, 1]))].tolist())
+    return float(gaps[i, j]), a, b
+
+
+def _drift(c: _Clip, group: str, ids: list[int]) -> Finding | None:
+    """The furthest drift of a planted run. One made in a single step over the slide limit is the
+    slide rule's to judge."""
+    tol = DRIFT_OF_EFFECTOR * c.prints[group]
+    slide = SLIDE_OF_EFFECTOR * c.radii[group]
+    worst = None
+    for at, path in _plants(c, group):
+        if not np.isin(at, ids).any():
+            continue
+        d, a, b = _furthest(path)
+        if b == a + 1 and d > slide:
+            continue
+        if d > tol and (worst is None or d > worst[0]):
+            worst = (d, at[a], at[b], bool((np.diff(at[a:b + 1]) < 1).any()))
+    if worst is None or not _seen(c, f"{c.clip.name} drift {group}", worst[0]):
+        return None
+    d, a, b, looped = worst
+    t = c.samples.times
+    until = f"{t[b]:g}{' of the next loop' if looped else ''}"
+    return Finding(NAME, f"{c.clip.name} drift {group}",
+                   f"planted support drifted {d:.4f} between frames {t[a]:g} and {until} without "
+                   f"leaving the floor, over the allowed {tol:.4f}", DRIFT)
+
+
+def _creep(c: _Clip, group: str, steps: int) -> float | None:
+    """How far a plant creeps a support over a planted run of so many steps: `CALIBRATION_FAIL` times
+    what the drift rule lets pass, or, in a run too short for that, halfway from there to all that the
+    slide rule lets pass. None when the slide rule lets no more pass than this rule does."""
+    drift = c.seen_as(DRIFT_OF_EFFECTOR * c.prints[group])
+    slides = steps * c.seen_as(SLIDE_OF_EFFECTOR * c.radii[group])
+    return min(CALIBRATION_FAIL * drift, (drift + slides) / 2) if slides > drift else None
 
 
 def _judged(c: _Clip, group: str) -> list[int]:
@@ -394,6 +538,7 @@ class _Work:
 
     floor: bool = False
     slides: list[str] = dataclasses.field(default_factory=list)  # supports
+    drifts: list[str] = dataclasses.field(default_factory=list)  # supports
     stands: list[str] = dataclasses.field(default_factory=list)  # supports
     pop: bool = False
     props: list[str] = dataclasses.field(default_factory=list)
@@ -423,12 +568,15 @@ def _work(c: _Clip) -> _Work:
     supports = c.spec.supports
     if not c.standing().any():
         gap(SLIDE, "seated clip: it is seated at every sample", "slide")
+        gap(DRIFT, "seated clip: it is seated at every sample", "drift")
     elif not supports:
         gap(SLIDE, "the rig names no supports", "slide")
+        gap(DRIFT, "the rig names no supports", "drift")
     else:
         for group in supports:
             if (why := _support_gap(c, group)) is not None:
                 gap(SLIDE, why, f"slide {group}", measured=False)
+                gap(DRIFT, why, f"drift {group}", measured=False)
                 continue
             steps, rolled = _planted(c, group)
             if steps:
@@ -444,6 +592,23 @@ def _work(c: _Clip) -> _Work:
                     gap(SLIDE, why, f"slide {group}", measured=False)
             elif not steps:
                 gap(SLIDE, "the support is never planted in two samples in a row", f"slide {group}")
+            if group in c.unprinted:
+                gap(DRIFT, c.unprinted[group], f"drift {group}", measured=False)
+                continue
+            longest = max((len(path) - 1 for _, path in _runs(c, group)), default=0)
+            if not longest:
+                gap(DRIFT, "the support is never planted, and down, for two samples in a row "
+                           "with no slide between them", f"drift {group}")
+            elif _creep(c, group, longest) is None:
+                gap(DRIFT, "the support is never planted for more than two samples in a row, so the "
+                           "slide rule reads all of its travel", f"drift {group}")
+            else:
+                w.drifts.append(group)
+    if (spot := c.clip.on_the_spot) is not None:
+        w.lines.append(f"{NAME}: planted supports are read with the body moved by "
+                       f"({spot.velocity[0]:g}, {spot.velocity[1]:g}) units a second along x and z, as "
+                       f"`on_the_spot` says ({spot.why}); one that slides at just that speed reads "
+                       f"as still: {name}")
     # stand
     posture = c.clip.posture
     if posture is None:
@@ -502,6 +667,9 @@ def _findings(ctx: SceneCtx, only: Collection[str] | None, samples: frozenset[in
         for group in w.slides:
             if wanted(f"{clip.name} slide {group}"):
                 results.append(_slide(c, group, ids))
+        for group in w.drifts:
+            if wanted(f"{clip.name} drift {group}"):
+                results.append(_drift(c, group, ids))
         for group in w.stands:
             if wanted(f"{clip.name} stand {group}"):
                 results.append(_stand(c, group, ids))
@@ -578,6 +746,27 @@ def _slide_unit(c: _Clip, group: str) -> PlantUnit:
     return unit(f"{c.clip.name} slide {group}", cands, rule=SLIDE)
 
 
+def _drift_unit(c: _Clip, group: str) -> PlantUnit:
+    """Creep the support along its longest planted run (`_creep`), evenly over its steps, first the
+    way it already drifts, then the other way. A support that turns or moves on its own there may
+    take the creep up, so last it is held as it stood at the run's start (where the game shows it,
+    for a clip on the spot) and crept."""
+    first, path = max(_runs(c, group), key=lambda run: len(run[1]))
+    run = slice(first, first + len(path))
+    way = _direction(np.array([path[-1, 0] - path[0, 0], 0.0, path[-1, 1] - path[0, 1]]))
+    creep = (np.linspace(0.0, 1.0, len(path))[:, None, None]
+             * way * _creep(c, group, len(path) - 1))
+    points = np.asarray(c.samples.groups[group], dtype=float)
+    held = points[first] - (c.carried()[run] - c.carried()[first])[:, None]
+    cands = []
+    for moved in (points[run] + creep, points[run] - creep, held + creep):
+        pts = np.array(points)
+        pts[run] = moved
+        cands.append(("drifts", _with(c.ctx, c.clip.name, groups={**c.samples.groups, group: pts}),
+                      set(range(run.start, run.stop))))
+    return unit(f"{c.clip.name} drift {group}", cands, rule=DRIFT)
+
+
 def _stand_unit(c: _Clip, group: str) -> PlantUnit:
     """Lift the support `CALIBRATION_FAIL` bands at the first sample the rule judges; then, for a
     support sunk so far there that this leaves it under the band, set its lowest point
@@ -645,8 +834,8 @@ def _prop_unit(c: _Clip, prop_id: str) -> PlantUnit:
 
 def _still(c: _Clip) -> _Clip:
     """A copy of the clip under a new name that holds its first sample throughout, with the body and
-    each support raised or lowered onto the floor. No floor, slide, stand or pop fault of the real
-    clip is left in it."""
+    each support raised or lowered onto the floor, and that the game does not move. No floor, slide,
+    drift, stand or pop fault of the real clip is left in it."""
     def held(points: np.ndarray, low: float) -> np.ndarray:
         first = np.array(points[:1])
         first[..., 1] -= low
@@ -659,14 +848,16 @@ def _still(c: _Clip) -> _Clip:
         groups={k: held(v, float(np.min(np.asarray(v)[0, :, 1], initial=np.inf)))
                 for k, v in c.samples.groups.items()})
     name = free_name(c.ctx.clips, c.clip.name)
-    ctx = with_clip_copy(c.ctx, c.clip, samples, name)
-    return dataclasses.replace(c, ctx=ctx, clip=ctx.clips[name], samples=ctx.samples[name])
+    ctx = with_clip_copy(c.ctx, dataclasses.replace(c.clip, on_the_spot=None), samples, name)
+    return dataclasses.replace(c, ctx=ctx, clip=ctx.clips[name], samples=ctx.samples[name],
+                               read={})
 
 
 def _units(c: _Clip, w: _Work) -> Iterator[PlantUnit]:
     """The unit of each measured item, with the same fault on a still copy of the clip as its dummy:
     an allowed finding of the real clip then does not leave the rule untried."""
     makes = [*([_floor_unit] if w.floor else []), *(partial(_slide_unit, group=g) for g in w.slides),
+             *(partial(_drift_unit, group=g) for g in w.drifts),
              *(partial(_stand_unit, group=g) for g in w.stands), *([_pop_unit] if w.pop else []),
              *(partial(_prop_unit, prop_id=p) for p in w.props)]
     still = _still(c) if makes else c
@@ -680,7 +871,7 @@ class ClipHygiene:
     name = NAME
     kinds: frozenset[str] = frozenset()  # a clip check: it measures no piece's recipe
     reads = "clips"
-    rules = (FLOOR, SLIDE, STAND, POP, PROP)
+    rules = (FLOOR, SLIDE, DRIFT, STAND, POP, PROP)
 
     def plants(self, ctx: SceneCtx) -> list[PlantUnit]:
         units: list[PlantUnit] = []
@@ -712,7 +903,7 @@ class ClipHygiene:
 
     def _floor_lines(self, ctx: SceneCtx) -> list[str]:
         """The coverage line of the seen floor for each rig piece with a `view`: how many floor,
-        slide and pop findings it dropped for being smaller than the eye resolves. One unscoped
+        slide, drift and pop findings it dropped for being smaller than the eye resolves. One unscoped
         pass over every clip. None for a piece with no view."""
         sights: dict[str, Sight | None] = {}
         _findings(ctx, None, frozenset(), sights)

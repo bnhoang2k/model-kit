@@ -2,6 +2,28 @@
 
 Each version starts with a short list in plain words, then the details.
 
+## 0.5.0
+
+### In plain words
+
+- The gate no longer says `passed` when something it should have measured was missing or broken. A scene file that lacks a part, or that holds a value which is not a number, is refused with the file and the place. A run that found nothing to judge reads `partial`. So a scene that passed with 0.4.0 can stop now: build it again, and bake it again when the message names the bake.
+- A planted foot that slides slowly across the floor is now found: a man's foot may get about 1.7 cm from where it stood while it stays down, and no further. So a clip that passed with 0.4.0 can fail.
+- For a clip that walks or runs on the spot, you can now write down how fast the game moves the body. Its feet are then judged as the game shows them. Without that speed, such feet can read as sliding.
+
+### Details
+
+- `load_scene` refuses these, so `gate` and `bake` print `cannot start` with the file and end with exit code 2, and `save_scene` raises (a fault in an old `bake/` folder does not stop a new bake):
+  - a piece file that lacks a part the pack lists (before, only a part that a hold or a seat names), or that holds a part with no triangle;
+  - the samples of a clip that a rig poses, when they lack a bone or a contact group of the rig or a prop of the clip; samples that hold an empty one; and a body part with no triangle;
+  - a `bake.json` that lists no layer or no part in `uv_channel`, or that leaves out a still part of the baked .glb: each stands in `uv_channel` or in `unseen`;
+  - `NaN` or an infinity in the triangles, samples, rest shells, the baked .glb or any JSON file of the scene (`core/strict_json.py`). Every comparison with NaN is false, so a check that read one found no fault;
+  - `null`, text or `true` in place of a number in a rig's matrices, the materials table, and the lights and `uv_channel` of `bake.json`.
+- `seam-jump` says when a layer's picture is missing, of another size or holds pixels that are not numbers, so a run of it alone is `partial`.
+- `gate` prints `gate: skipped (no geometry in the scene): <pack>:<piece>` for a piece with no file, whatever checks run, and `gate: no check of this run had anything to judge in the scene, so nothing was measured` when that is so. Both make the run `partial`. `bend-quality` and `stress-poses` say when a rigged piece has no rig file, and the run is `partial`.
+- `clip-hygiene` has a new rule, `drift`: while a support stays planted, its steps across the floor are followed one after the other, and the two places furthest apart on that path may be at most `tolerances.DRIFT_OF_EFFECTOR` times half the breadth of its own footprint (`supports.footprint_radius`) apart: about 1.7 cm on a man's foot. As with the slide rule, a drift too small to see from the piece's nearest `view` distance is counted in a coverage line, not reported. A leg chain's `effector_radius` does not count here. In a looping clip a plant goes on over the join. A foot that stands, rocks, rolls or pivots adds nothing. A rig that names supports and has no rest file leaves the rule not measured, so the run is `partial`.
+- What `drift` does not find: a slide made while the foot also turns, even by a small part of a degree in each sample; and one made with the foot a few millimetres off the floor, steadily or again and again. In a `stand` clip the `stand` rule reports a foot that is off the floor by more than its limit, outside a `lifts` window. What `drift` can find wrongly: a foot that comes down or leaves low and at full speed, with no slowing, in a finely sampled clip (from about 50 to 60 samples a second); and a looping clip that snaps back at its join can count its slide twice.
+- A clip takes `on_the_spot`: `velocity`, two numbers along x and z in the pack's units per second, and a `why`. The slide and drift rules then read each foot where the game shows it, and a coverage line gives the speed. Take the speed from the game: one taken from a foot that slides hides the slide. A clip with a `seat` cannot have it.
+
 ## 0.4.0
 
 ### In plain words

@@ -9,8 +9,8 @@ each piece's parts from `ctx.pieces`, and builds its plants by changing a copy o
 A piece's parts are its geometry keys, in the order the geometry file holds them. The pack's
 part record, when there is one, gives a part its `role`, `shape`, `group` and `on`. A geometry
 part with no record is measured as a solid of the group "unlisted" that stands on nothing, so a
-scene with a thin manifest is still measured, and the gaps show in the findings. A part record
-with no geometry is not measured.
+scene with a thin manifest is still measured, and the gaps show in the findings. `load_scene`
+refuses a part record with no geometry, so no part of a loaded scene is left out here.
 
 A piece of a measured kind with no geometry in the scene is missing data: it is an `Unmeasured`
 coverage line, so the run is `partial`. A check that cannot show it can fail on a piece does not
@@ -178,6 +178,14 @@ def coverage(ctx: SceneCtx, check: str, kinds: Collection[str], *,
                   f"{v.key} {p.name}"
                   for v in measured_pieces(ctx, kinds) for p in v.parts if not p.solid]
     return lines
+
+
+def unrigged(ctx: SceneCtx, check: str) -> list[str]:
+    """An `Unmeasured` line for each rigged piece the scene holds no rig file for: a check that goes
+    from rig to rig would not see that the piece is there."""
+    return [Unmeasured(f"{check}: skipped (no rig file): {piece_key(pack.name, name)}")
+            for pack in ctx.packs.values() for name, piece in pack.pieces.items()
+            if piece.rig is not None and piece_key(pack.name, name) not in ctx.rigs]
 
 
 @dataclass

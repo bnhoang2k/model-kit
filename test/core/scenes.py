@@ -7,6 +7,7 @@ test needs.
 
 import json
 import tempfile
+from dataclasses import replace
 from functools import cache
 from pathlib import Path
 
@@ -172,6 +173,18 @@ def make_ctx(*, at=(0.5, 0.0, 0.0), chain="arm.R", ref=None, tool=None, dangle=N
                     pieces={"kit:Plate": PieceGeom("Plate", {"top": plate()})},
                     samples={"reach": clip_samples} if samples else {},
                     rigs={"kit:Doll": RIG}, rig_of_clip={"reach": "kit:Doll"})
+
+
+def whole(ctx: SceneCtx) -> SceneCtx:
+    """`make_ctx`'s scene with every bone and contact group its rig names and geometry for every
+    piece, as an exporter writes them: the gate calls a scene that lacks one no pass. The bones
+    added stand at rest."""
+    s, n = ctx.samples["reach"], len(TIMES)
+    bones = {b: np.tile(m, (n, 1, 1)) for b, m in RIG.rest.items()} | s.bones
+    groups = {g: bones[g][:, None, :3, 3] for g in ("hand.R", "foot.R")} | s.groups
+    pieces = {f"kit:{name}": PieceGeom(name, {"top": plate()}) for name in kit_pack().pieces}
+    return replace(ctx, samples={"reach": replace(s, bones=bones, groups=groups)},
+                   pieces=pieces | ctx.pieces)
 
 
 def matrix(position=(0.0, 0.0, 0.0), rot=None) -> np.ndarray:

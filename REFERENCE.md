@@ -39,7 +39,14 @@ holds the code that runs inside Blender; `model-kit` starts Blender itself, from
   A rule that no plant stands for is not proven, so the run reads `partial` and prints
   `<check>: no fault planted for these rules, so a blind one would not show: ...`; a `not applicable`
   line that names the rule is the one other answer. A check that plants nothing while the scene holds
-  something for it reads `partial` too. A blind run first finishes every check and prints its lines, then one
+  something for it reads `partial` too, and so does a run in which no check found anything to judge
+  (`gate: no check of this run had anything to judge ...`, for example a clip check on a scene with
+  no clip), or a scene that holds no geometry for a piece its pack lists (`gate: skipped (no
+  geometry in the scene): <pack>:<piece>`). A scene file that lacks a part, bone, contact group or
+  carried prop that the pack or the clip lists, a body part with no surface, a bake record that
+  leaves out a baked part, or a `NaN` or an infinity in any file but a picture is refused with its
+  name and place (`cannot start`, exit 2); `bake-files` and `seam-jump` report a light picture
+  that holds one. A blind run first finishes every check and prints its lines, then one
   `cannot start: BlindCheck: <check>: <item>; <check>: <item>` line naming every blind item. A
   blind run appends its timing rows too. Only a run on the whole scene is a pass. To iterate on
   one piece, add `--pieces <pack>:<piece>` (comma-separated keys; see [AGENTS.md](AGENTS.md)
@@ -114,7 +121,7 @@ All checks, by what they judge:
 | | `reach`, `solver-error`, `trace` | a clip target is out of reach, missed, or points at a stale spot |
 | | `overlap`, `stress-poses` | a posed body sinks into itself or a prop, in a clip or at a joint's range end |
 | | `bend-quality` | a limb loses girth or collapses as it bends |
-| | `clip-hygiene` | a clip slides, pops, floats off the floor or uses a hidden prop |
+| | `clip-hygiene` | a planted foot slides, fast or slowly, or a clip pops, floats off the floor or uses a hidden prop |
 | | `frames`, `sides`, `mirror-pair` | a point is read in the wrong frame, a hand is on the wrong side, or a mirrored clip is not mirrored |
 | | `no-fallback` | a build falls back to a guess when an anchor is missing |
 | Grown plants | `limb-seat`, `floor-organic` | a limb or leaf does not sit on its parent, or dips into the soil |
@@ -709,7 +716,8 @@ In a piece's `rig`:
   seat's point. `past_edge`, optional: the bones whose heads must lie past a seat's front edge, the
   knees of a person (`seat-fit`).
 - `supports`, optional: the contact groups that bear the body's weight when it stands (two feet, four
-  paws). Clip hygiene reads them instead of guessing the feet.
+  paws). Clip hygiene reads them instead of guessing the feet. How far one may slide while it stays
+  planted is read from the breadth of its own footprint in the rest file.
 - `joints`, optional: each bending joint's range of motion, by bone. `range_deg` gives a low and a high in
   degrees per axis, as euler angles in the bone's rest frame, and `why` cites the table or the
   design. A chain limit must lie inside its joint's range. `stress-poses` takes the joints to
@@ -743,6 +751,12 @@ In `clips.json`, on a clip:
 - `lifts`, optional: supports that may leave the floor in a `stand` clip, each with `support` (a contact
   group of `rig.supports`), `when` (frame windows inside the clip) and `why`. Outside them a
   loaded support rests on the floor (clip hygiene).
+- `on_the_spot`, optional: for a clip that walks or runs without leaving its place, how the game moves
+  the body while it plays: `velocity`, two numbers along x and z in the pack's units per second, and
+  a `why`. Clip hygiene then reads each planted foot where the game shows it, so a foot that keeps
+  pace stands still, and one that does not is a slide. Take the speed from the game, never from the
+  clip: a speed taken from a foot that slides hides the slide. A coverage line gives the speed used.
+  Not on a clip with a `seat`.
 
 In a layout file:
 

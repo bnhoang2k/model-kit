@@ -19,6 +19,7 @@ coverage: overlap: not applicable (no placed or carried piece): idle B
 coverage: overlap: not applicable (needs a carried prop and a placed piece): idle D
 coverage: solver-error: not applicable (keyed clip, no key targets): idle
 coverage: clip-hygiene: not applicable (the rig names no supports): idle slide
+coverage: clip-hygiene: not applicable (the rig names no supports): idle drift
 coverage: clip-hygiene: skipped (the rig names no supports): idle stand
 coverage: clip-hygiene: not applicable (no props): idle prop
 coverage: clip-hygiene: 0 under 1 arcmin at 1.3 m: chibi:chibi

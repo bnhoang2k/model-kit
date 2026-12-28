@@ -17,6 +17,7 @@ from model_kit.core.manifest import (
     Listed,
     Material,
     Mount,
+    OnTheSpot,
     Pack,
     Pattern,
     PieceLight,
@@ -550,6 +551,20 @@ def test_posture_and_lifts_round_trip(tmp_path):
         {"support": "foot.R", "when": [[5.0, 9.0], [12.0, 14.0]], "why": "a step"}]
     sat = data["clips"]["sit_idle"]
     assert sat["posture"] == "sit" and "lifts" not in sat
+    path = tmp_path / "clips.json"
+    path.write_text(json.dumps(data))
+    assert {c.name: c for c in load_clips(path)}["walk"] == walk
+
+
+def test_on_the_spot_round_trips(tmp_path):
+    clips = {c.name: c for c in load_clips(FIX / "shop.clips.json")}
+    walk = dataclasses.replace(
+        clips["sit_idle"], name="walk", seat=None, seat_when=None, mirror_of=None,
+        posture="stand", on_the_spot=OnTheSpot((0.0, 1.2), "the game walks the body forward"))
+    data = clips_json({**clips, "walk": walk})
+    assert data["clips"]["walk"]["on_the_spot"] == {
+        "velocity": [0.0, 1.2], "why": "the game walks the body forward"}
+    assert "on_the_spot" not in data["clips"]["sit_idle"]
     path = tmp_path / "clips.json"
     path.write_text(json.dumps(data))
     assert {c.name: c for c in load_clips(path)}["walk"] == walk

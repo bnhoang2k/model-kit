@@ -439,6 +439,16 @@ FLOOR_OF_EFFECTOR = 0.01 / SOLVER_REFERENCE_EFFECTOR_RADIUS
 # effector radius. Source: a slide tolerance of 0.02.
 SLIDE_OF_EFFECTOR = 0.02 / SOLVER_REFERENCE_EFFECTOR_RADIUS
 
+# How far a planted foot may drift across the floor while it stays planted, as a share of half the
+# breadth of its own footprint (`supports.footprint_radius`), never of a leg chain's
+# `effector_radius`, which is a reach along the bone. CHOICE: the slide limit's share, held over the
+# whole plant in place of one step. Friction holds a planted foot, so the travel allowed does not grow
+# with the time it stands. On an adult's foot (roughly 100 mm broad for a man and 90 mm for a woman)
+# it is about 17 mm and 15 mm. Checked against viewers: they notice foot sliding of less than
+# 21 mm in most conditions (Prazak, Hoyet and O'Sullivan, "Perceptual evaluation of footskate
+# cleanup", Symposium on Computer Animation 2011, abstract).
+DRIFT_OF_EFFECTOR = SLIDE_OF_EFFECTOR
+
 # How far a loop's last sample may sit from its start sample, at any body vertex, as a share of
 # the effector radius. Source: a pop tolerance of 0.01.
 POP_OF_EFFECTOR = 0.01 / SOLVER_REFERENCE_EFFECTOR_RADIUS
